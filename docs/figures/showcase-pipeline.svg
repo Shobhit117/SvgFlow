@@ -47,7 +47,7 @@
 <use xlink:href="#arrow_stealth" transform="translate(480.0000 179.0000) rotate(-90.0000) scale(1.0000 1.0000)" fill="#b91c1c" stroke="none" opacity="1"/>
 <text fill="#0f172a" transform="translate(485.2000 215.5000) rotate(0.0000)" dominant-baseline="middle" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13">no: iterate</text>
 <path d="M861.0000 113.6269 C883.1933 75.1870 802.6157 73.6878 816.7925 109.1293" stroke="#b91c1c" stroke-width="2" fill="none" opacity="1"/>
-<use xlink:href="#arrow_stealth" transform="translate(819.0000 113.6269) rotate(60.0000) scale(1.0000 1.0000)" fill="#b91c1c" stroke="none" opacity="1"/>
+<use xlink:href="#arrow_stealth" transform="translate(819.0000 113.6269) rotate(68.7809) scale(1.0000 1.0000)" fill="#b91c1c" stroke="none" opacity="1"/>
 <text fill="#0f172a" transform="translate(840.0000 77.4269) rotate(0.0000)" dominant-baseline="auto" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13">grid</text>
 <text fill="#64748b" transform="translate(470.0000 355.0000) rotate(0.0000)" dominant-baseline="middle" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14">solid: main flow    dashed: feedback loops</text>
 </svg>

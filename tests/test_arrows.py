@@ -61,16 +61,23 @@ class ArrowTests(unittest.TestCase):
         self.assertEqual(len(c.contents), 1)
         self.assertTrue(c.contents[0].startswith('<g opacity="0.5">'))
 
-    def test_curved_paths_and_arcs_use_end_tangent(self):
+    def test_curved_paths_and_arcs_use_head_secant(self):
         c = Canvas(100, 100)
-        c.addQuadraticPath([(0, 0), (100, 0)], [(50, 50)], directed=True)
-        self.assertAlmostEqual(_use_transform(c.contents[-1])[2], np.degrees(np.arctan2(-50, 50)), places=3)
-        # cubic whose last control point coincides with the end point
-        c.addCubicPath([(0, 0), (100, 0)], [(0, 100)], [(100, 0)], directed=True)
-        self.assertAlmostEqual(_use_transform(c.contents[-1])[2], np.degrees(np.arctan2(-100, 100)), places=3)
+        ctrl = [(0, 0), (50, 50), (100, 0)]
+        c.addQuadraticPath([ctrl[0], ctrl[2]], [ctrl[1]], directed=True)
+        back = c._trimBezier(ctrl, 10.5, at_end=True)[-1]
+        expected = np.degrees(np.arctan2(0 - back[1], 100 - back[0]))
+        self.assertAlmostEqual(_use_transform(c.contents[-1])[2], expected, places=3)
+        # Lookback=0 still returns the exact endpoint tangent, skipping coincident controls.
+        self.assertAlmostEqual(
+            c._tangentAngle([(0, 0), (0, 100), (100, 0), (100, 0)], at_end=True, lookback=0),
+            np.degrees(np.arctan2(-100, 100)),
+            places=3,
+        )
         c.addCircularArc(50, 50, 40, 0, 90, directed=True)
-        x, y, theta, _ = _use_transform(c.contents[-1])
-        self.assertAlmostEqual(theta, 180)
+        _, _, theta, _ = _use_transform(c.contents[-1])
+        head_sweep = 10.5 / 40 * 180 / np.pi
+        self.assertAlmostEqual(theta, 180 - head_sweep / 2, places=3)
 
     def test_flow_edges_accept_arrow_options(self):
         f = Flow(200, 400)

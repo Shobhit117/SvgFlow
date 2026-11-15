@@ -5,6 +5,6 @@
 <circle cx="90.0000" cy="125.0000" r="50.0000" fill="aliceblue" stroke="black" stroke-width="2" opacity="1"/>
 <text fill="black" transform="translate(90.0000 125.0000) rotate(0.0000)" dominant-baseline="middle" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="16">Wait</text>
 <path d="M65.0000 81.6987 C23.0038 8.9592 155.1697 8.3702 115.9938 79.9319" stroke="teal" stroke-width="2" fill="none" opacity="1"/>
-<use xlink:href="#arrow" transform="translate(115.5000 80.8327) rotate(120.0000) scale(1.0000 1.0000)" stroke="teal" stroke-width="2.0000" stroke-linejoin="round" stroke-linecap="round" fill="none" opacity="1"/>
+<use xlink:href="#arrow" transform="translate(115.4403 80.8009) rotate(116.1214) scale(1.0000 1.0000)" stroke="teal" stroke-width="2.0000" stroke-linejoin="round" stroke-linecap="round" fill="none" opacity="1"/>
 <text fill="black" transform="translate(90.0000 19.2987) rotate(0.0000)" dominant-baseline="auto" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="16">retry</text>
 </svg>

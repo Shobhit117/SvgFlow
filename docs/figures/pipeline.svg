@@ -25,6 +25,6 @@
 <use xlink:href="#arrow_stealth" transform="translate(110.0000 177.0000) rotate(-90.0000) scale(1.0000 1.0000)" fill="#0f766e" stroke="none" opacity="1"/>
 <text fill="black" transform="translate(206.2500 284.4000) rotate(0.0000)" dominant-baseline="auto" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14">retry</text>
 <path d="M682.6795 115.0000 C656.6218 69.8668 738.5701 68.3837 719.6107 110.5507" stroke="#0f766e" stroke-width="2" fill="none" opacity="1"/>
-<use xlink:href="#arrow_stealth" transform="translate(717.3205 115.0000) rotate(120.0000) scale(1.0000 1.0000)" fill="#0f766e" stroke="none" opacity="1"/>
+<use xlink:href="#arrow_stealth" transform="translate(717.3205 115.0000) rotate(113.8890) scale(1.0000 1.0000)" fill="#0f766e" stroke="none" opacity="1"/>
 <text fill="black" transform="translate(700.0000 73.4000) rotate(0.0000)" dominant-baseline="auto" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14">refresh</text>
 </svg>

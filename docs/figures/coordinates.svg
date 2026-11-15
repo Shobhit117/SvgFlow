@@ -18,6 +18,6 @@
 <circle cx="430.0000" cy="165.0000" r="4.0000" fill="#c2410c" stroke="none" stroke-width="1" opacity="1"/>
 <text fill="black" transform="translate(430.0000 230.0000) rotate(0.0000)" dominant-baseline="middle" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="15">circle: center</text>
 <path d="M 630.0000 150.0000 A 40.0000 40.0000 0 0 1 591.9992 189.9500" stroke="#c2410c" stroke-width="2" fill="none" opacity="1"/>
-<use xlink:href="#arrow" transform="translate(591.0000 190.0000) rotate(180.0000) scale(1.0000 1.0000)" stroke="#c2410c" stroke-width="2.0000" stroke-linejoin="round" stroke-linecap="round" fill="none" opacity="1"/>
+<use xlink:href="#arrow" transform="translate(590.9906 189.8629) rotate(172.1218) scale(1.0000 1.0000)" stroke="#c2410c" stroke-width="2.0000" stroke-linejoin="round" stroke-linecap="round" fill="none" opacity="1"/>
 <text fill="black" transform="translate(590.0000 230.0000) rotate(0.0000)" dominant-baseline="middle" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="15">90 degrees</text>
 </svg>

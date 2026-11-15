@@ -11,9 +11,9 @@
 <use xlink:href="#arrow" transform="translate(509.0000 160.0000) rotate(0.0000) scale(1.0000 1.0000)" stroke="gray" stroke-width="2.0000" stroke-linejoin="round" stroke-linecap="round" fill="none" opacity="1"/>
 <text fill="black" transform="translate(337.5000 153.6000) rotate(0.0000)" dominant-baseline="auto" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="16">straight</text>
 <path d="M156.6730 133.9214 Q342.7711 1.5850 513.9107 120.1518" stroke="royalblue" stroke-width="2" fill="none" opacity="1"/>
-<use xlink:href="#arrow_triangle" transform="translate(518.0081 123.0280) rotate(35.4171) scale(1.0000 1.0000)" fill="royalblue" stroke="none" opacity="1"/>
+<use xlink:href="#arrow_triangle" transform="translate(518.0081 123.0280) rotate(34.7121) scale(1.0000 1.0000)" fill="royalblue" stroke="none" opacity="1"/>
 <text fill="black" transform="translate(335.2163 58.0139) rotate(-1.7268)" dominant-baseline="auto" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="16">upper route</text>
 <path d="M518.0081 196.9720 Q345.7528 319.4647 158.3115 187.2391" stroke="teal" stroke-width="2" fill="none" opacity="1" stroke-dasharray="4"/>
-<use xlink:href="#arrow" transform="translate(157.4879 186.6581) rotate(215.4171) scale(1.0000 1.0000)" stroke="teal" stroke-width="2.0000" stroke-linejoin="round" stroke-linecap="round" fill="none" opacity="1"/>
+<use xlink:href="#arrow" transform="translate(157.4940 186.6495) rotate(214.8149) scale(1.0000 1.0000)" stroke="teal" stroke-width="2.0000" stroke-linejoin="round" stroke-linecap="round" fill="none" opacity="1"/>
 <text fill="black" transform="translate(335.2163 261.9861) rotate(1.7268)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="16">lower route</text>
 </svg>

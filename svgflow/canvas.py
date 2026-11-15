@@ -412,12 +412,19 @@ class Canvas:
         t = float(np.interp(distance, cum, ts))
         return cls._deCasteljau(ctrl, t)[1]
 
-    def _tangentAngle(self, ctrl: Sequence[Point], at_end: bool = True) -> Number:
+    def _tangentAngle(self, ctrl: Sequence[Point], at_end: bool = True, lookback: float = 0.0) -> Number:
         # Direction (degrees) in which a Bezier segment leaves its end (or start)
-        # point, skipping control points that coincide with it.
-        """Return a Bezier endpoint tangent angle, reversed at the start for an arrow."""
+        # point. When `lookback > 0` on a curved segment, returns the secant angle
+        # from the point `lookback` in arc length behind the tip to the tip so an
+        # arrowhead of that length sits symmetrically around the entering curve.
+        """Return a Bezier endpoint secant or tangent angle, reversed at the start."""
         pts = list(ctrl) if at_end else list(ctrl)[::-1]
         tip = pts[-1]
+        if lookback > 0 and len(ctrl) > 2:
+            trimmed = self._trimBezier(ctrl, lookback, at_end=at_end)
+            back = trimmed[-1] if at_end else trimmed[0]
+            if np.hypot(tip[0] - back[0], tip[1] - back[1]) > 1e-9:
+                return self._getRot(back[0], back[1], tip[0], tip[1])
         for p in reversed(pts[:-1]):
             if np.hypot(tip[0] - p[0], tip[1] - p[1]) > 1e-9:
                 return self._getRot(p[0], p[1], tip[0], tip[1])
@@ -432,14 +439,16 @@ class Canvas:
         arrow = None
         if start or end:
             style, scale, tip_back, line_back = self._arrowMetrics(thickness, arrow_size, arrow_style)
+            head_len = 10.0 * scale + tip_back
             arrow = (style, scale, tip_back)
             segments = [list(s) for s in segments]
+            end_seg, start_seg = segments[-1], segments[0]
             if end:
-                heads.append((*segments[-1][-1], self._tangentAngle(segments[-1], at_end=True)))
+                heads.append((*end_seg[-1], self._tangentAngle(end_seg, at_end=True, lookback=head_len)))
                 if not closed:
                     segments[-1] = self._trimBezier(segments[-1], line_back, at_end=True)
             if start:
-                heads.append((*segments[0][0], self._tangentAngle(segments[0], at_end=False)))
+                heads.append((*start_seg[0], self._tangentAngle(start_seg, at_end=False, lookback=head_len)))
                 if not closed:
                     segments[0] = self._trimBezier(segments[0], line_back, at_end=False)
         commands = {2: 'L', 3: 'Q', 4: 'C'}
@@ -676,14 +685,17 @@ class Canvas:
         t1, t2 = theta1, theta2
         if start or end:
             style, scale, tip_back, line_back = self._arrowMetrics(thickness, arrow_size, arrow_style)
+            head_len = 10.0 * scale + tip_back
             arrow = (style, scale, tip_back)
             # Trim by arc length, keeping at least 10% of the sweep.
-            trim = min(line_back / r * 180 / np.pi, 0.45 * abs(theta2 - theta1)) if r > 0 else 0
+            max_trim = 0.45 * abs(theta2 - theta1)
+            trim = min(line_back / r * 180 / np.pi, max_trim) if r > 0 else 0
+            head_sweep = min(head_len / r * 180 / np.pi, max_trim) if r > 0 else 0
             if end:
-                heads.append((*point(theta2), theta2 + 90 * sgn))
+                heads.append((*point(theta2), theta2 + 90 * sgn - sgn * head_sweep / 2))
                 t2 = theta2 - sgn * trim
             if start:
-                heads.append((*point(theta1), theta1 - 90 * sgn))
+                heads.append((*point(theta1), theta1 - 90 * sgn + sgn * head_sweep / 2))
                 t1 = theta1 + sgn * trim
         (x1, y1), (x2, y2) = point(t1), point(t2)
         largeArcFlag = 1 if abs(t2 - t1) > 180 else 0

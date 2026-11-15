@@ -7,5 +7,5 @@
 <use xlink:href="#arrow_stealth" transform="translate(210.0000 60.0000) rotate(0.0000) scale(1.5000 1.5000)" fill="black" stroke="none" opacity="1"/>
 <use xlink:href="#arrow_stealth" transform="translate(20.0000 60.0000) rotate(180.0000) scale(1.5000 1.5000)" fill="black" stroke="none" opacity="1"/>
 <path d="M 307.1108 48.0293 A 35.0000 35.0000 0 0 1 372.5338 47.0946" stroke="black" stroke-width="1" fill="none" opacity="1"/>
-<use xlink:href="#arrow_open" transform="translate(372.7182 47.5594) rotate(430.0000) scale(1.0000 1.0000)" stroke="black" stroke-width="1.0000" stroke-linejoin="round" stroke-linecap="round" fill="none" opacity="1"/>
+<use xlink:href="#arrow_open" transform="translate(372.6499 47.5903) rotate(421.4056) scale(1.0000 1.0000)" stroke="black" stroke-width="1.0000" stroke-linejoin="round" stroke-linecap="round" fill="none" opacity="1"/>
 </svg>

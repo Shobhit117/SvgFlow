@@ -3,8 +3,8 @@
 <path id="arrow" d="M-10 -5 Q-5 -0.5 0 0 Q-5 0.5 -10 5"/>
 </defs>
 <path d="M 54.8246 82.6384 A 80.0000 80.0000 0 0 1 204.0967 79.8392" stroke="royalblue" stroke-width="3" fill="none" opacity="1"/>
-<use xlink:href="#arrow" transform="translate(204.6624 81.2288) rotate(430.0000) scale(1.5000 1.5000)" stroke="royalblue" stroke-width="2.0000" stroke-linejoin="round" stroke-linecap="round" fill="none" opacity="1"/>
+<use xlink:href="#arrow" transform="translate(204.5200 81.2892) rotate(424.0914) scale(1.5000 1.5000)" stroke="royalblue" stroke-width="2.0000" stroke-linejoin="round" stroke-linecap="round" fill="none" opacity="1"/>
 <path d="M 466.1484 134.5240 A 80.0000 80.0000 0 1 0 313.8516 134.5240" stroke="teal" stroke-width="3" fill="none" opacity="1"/>
-<use xlink:href="#arrow" transform="translate(314.3116 135.9521) rotate(-290.0000) scale(1.5000 1.5000)" stroke="teal" stroke-width="2.0000" stroke-linejoin="round" stroke-linecap="round" fill="none" opacity="1"/>
-<use xlink:href="#arrow" transform="translate(465.6884 135.9521) rotate(110.0000) scale(1.5000 1.5000)" stroke="teal" stroke-width="2.0000" stroke-linejoin="round" stroke-linecap="round" fill="none" opacity="1"/>
+<use xlink:href="#arrow" transform="translate(314.4594 135.9067) rotate(-284.0914) scale(1.5000 1.5000)" stroke="teal" stroke-width="2.0000" stroke-linejoin="round" stroke-linecap="round" fill="none" opacity="1"/>
+<use xlink:href="#arrow" transform="translate(465.5406 135.9067) rotate(104.0914) scale(1.5000 1.5000)" stroke="teal" stroke-width="2.0000" stroke-linejoin="round" stroke-linecap="round" fill="none" opacity="1"/>
 </svg>

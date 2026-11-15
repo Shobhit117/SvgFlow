@@ -6,7 +6,7 @@
 <use xlink:href="#arrow" transform="translate(548.5000 90.0000) rotate(0.0000) scale(1.5000 1.5000)" stroke="royalblue" stroke-width="2.0000" stroke-linejoin="round" stroke-linecap="round" fill="none" opacity="1"/>
 <text fill="black" transform="translate(300.0000 83.6000) rotate(0.0000)" dominant-baseline="auto" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="16">straight connection</text>
 <path d="M52.6704 228.6188 Q300.0000 101.3812 547.3295 228.6188" stroke="teal" stroke-width="3" fill="none" opacity="1"/>
-<use xlink:href="#arrow" transform="translate(548.6692 229.3080) rotate(27.4744) scale(1.5000 1.5000)" stroke="teal" stroke-width="2.0000" stroke-linejoin="round" stroke-linecap="round" fill="none" opacity="1"/>
-<use xlink:href="#arrow" transform="translate(51.3308 229.3080) rotate(152.5256) scale(1.5000 1.5000)" stroke="teal" stroke-width="2.0000" stroke-linejoin="round" stroke-linecap="round" fill="none" opacity="1"/>
+<use xlink:href="#arrow" transform="translate(548.6609 229.3242) rotate(26.7791) scale(1.5000 1.5000)" stroke="teal" stroke-width="2.0000" stroke-linejoin="round" stroke-linecap="round" fill="none" opacity="1"/>
+<use xlink:href="#arrow" transform="translate(51.3391 229.3242) rotate(153.2209) scale(1.5000 1.5000)" stroke="teal" stroke-width="2.0000" stroke-linejoin="round" stroke-linecap="round" fill="none" opacity="1"/>
 <text fill="black" transform="translate(300.0000 155.4000) rotate(0.0000)" dominant-baseline="auto" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="16">curved connection</text>
 </svg>

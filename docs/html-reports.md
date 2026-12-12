@@ -53,7 +53,10 @@ report.addTab(DataFramePlots(runs, keys=["model", "seed"], x="epoch", y=["loss",
 report.save("review.html")
 ```
 
-The tab bar appears only when the report has more than one tab.
+The tab bar appears only when the report has more than one tab. It stays on a
+single row at any tab count: when tabs overflow horizontally (or when there are
+more than six tabs), `‹` / `›` scroll buttons, mouse-wheel horizontal
+scrolling, and a direct **Jump to tab** drop-down appear automatically.
 
 ## Options
 

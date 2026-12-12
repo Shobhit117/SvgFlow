@@ -11,11 +11,16 @@ thumbnail overview grid and browser print-to-PDF support.
 from __future__ import annotations
 
 import os
+from subprocess import CalledProcessError, run
+import tempfile
 from typing import Any, Literal, Sequence, TypeAlias
+from xml.sax.saxutils import escape as xml_escape
 
-from .canvas import Canvas, Color, Figure, Flow, FlowStyle, Number, PlotStyle
+from .canvas import Canvas, Color, ExportType, Figure, Flow, FlowStyle, Number, PlotStyle, font_face_css
 from .external_figures import ExecutablePaths, uniquify_svg_ids
 from .html_report import build_html_page
+from .inkscape_fonts import inkscape_font_env
+from .text_metrics import get_font
 
 SlideThemeName: TypeAlias = Literal[
     "default",
@@ -1106,3 +1111,91 @@ class Presentation:
         """Write :meth:`toHtml` to a UTF-8 ``.html`` file (parent directories must exist)."""
         with open(filename, "w", encoding="utf-8") as f:
             f.write(self.toHtml())
+
+    def _multipageSvgDocument(self, embed_fonts: bool = True) -> tuple[str, set[str]]:
+        """Assemble an Inkscape 1.2+ multi-page SVG document containing every slide."""
+        if not self._slides:
+            raise ValueError("the presentation has no slides; call addTitleSlide or addSlide first")
+        w0, h0 = self._slides[0][1].width, self._slides[0][1].height
+        pages: list[str] = []
+        defs: list[str] = []
+        groups: list[str] = []
+        fonts: set[str] = set()
+        separator = "\n<!--svgflow:defs-end-->\n"
+        y_offset = 0.0
+
+        for i, (label, canvas) in enumerate(self._slides):
+            w, h = float(canvas.width), float(canvas.height)
+            page_title = label or getattr(canvas, "title", None) or f"Slide {i + 1}"
+            safe_label = xml_escape(str(page_title), {'"': "&quot;"})
+            pages.append(
+                f'    <inkscape:page x="0" y="{y_offset:.4f}" width="{w}" height="{h}" '
+                f'id="sf_page_{i + 1}" inkscape:label="{safe_label}"/>'
+            )
+            sub_defs, sub_contents, sub_fonts = canvas._renderParts()
+            fonts |= sub_fonts
+            block = "\n".join(sub_defs) + separator + "\n".join(sub_contents)
+            block = uniquify_svg_ids(block, f"s{i}")
+            sub_defs_txt, sub_contents_txt = block.split(separator)
+            clip_id = f"sf_page_clip_{i}"
+            defs.append(f'<clipPath id="{clip_id}"><rect x="0" y="0" width="{w}" height="{h}"/></clipPath>')
+            if sub_defs_txt:
+                defs.append(sub_defs_txt)
+            groups.append(
+                f'<g transform="translate(0 {y_offset:.4f})" clip-path="url(#{clip_id})">\n'
+                f"{sub_contents_txt}\n</g>"
+            )
+            y_offset += h + 100.0
+
+        parts = [
+            f'<svg width="{w0}" height="{h0}" viewBox="0 0 {w0} {h0}" '
+            'xmlns="http://www.w3.org/2000/svg" '
+            'xmlns:xlink="http://www.w3.org/1999/xlink" '
+            'xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" '
+            'xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd">',
+            "  <sodipodi:namedview>",
+            *pages,
+            "  </sodipodi:namedview>",
+        ]
+        font_css = font_face_css(fonts) if embed_fonts else ""
+        if defs or font_css:
+            parts.append("<defs>")
+            if font_css:
+                parts.append(f"<style>\n{font_css}\n</style>")
+            parts.extend(defs)
+            parts.append("</defs>")
+        parts.extend(groups)
+        parts.append("</svg>")
+        return "\n".join(parts), fonts
+
+    def toMultipageSvg(self, *, embed_fonts: bool = True) -> str:
+        """Return an Inkscape 1.2+ multi-page SVG containing all slides as pages."""
+        return self._multipageSvgDocument(embed_fonts=embed_fonts)[0]
+
+    def export(self, filename: str | os.PathLike[str], export_type: Literal["pdf"] = "pdf") -> None:
+        """Export the entire presentation to a multi-page vector PDF via Inkscape (1.2+).
+
+        All slides are combined into a temporary multi-page SVG and converted in
+        a single Inkscape invocation, exposing any registered file-backed fonts
+        through a temporary fontconfig setup.
+        """
+        if export_type != "pdf":
+            raise ValueError(f"unexpected export type: {export_type!r}; Presentation.export supports 'pdf'")
+        svg_markup, fonts = self._multipageSvgDocument(embed_fonts=False)
+        executables = self.executables or self._slides[0][1].executables or ExecutablePaths()
+        out_path = os.path.abspath(os.fspath(filename))
+        with tempfile.TemporaryDirectory() as temp_dir:
+            svg_path = os.path.join(temp_dir, "deck.svg")
+            with open(svg_path, "w", encoding="utf-8") as f:
+                f.write(svg_markup)
+            with inkscape_font_env([get_font(name) for name in sorted(fonts)], executables.inkscape) as env:
+                try:
+                    run(
+                        [executables.inkscape, svg_path, "--export-type=pdf", f"--export-filename={out_path}"],
+                        check=True,
+                        capture_output=True,
+                        env=env,
+                    )
+                except CalledProcessError as e:
+                    raise RuntimeError(f"inkscape failed to export the presentation: {e.stderr.decode(errors='ignore')}")
+

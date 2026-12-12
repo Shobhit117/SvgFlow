@@ -103,7 +103,7 @@ control bar:
 - **Direct jump menu**: dropdown listing `1 / N · Slide Title` for instant navigation, synced with the URL hash (`talk.html#slide=3`).
 - **Slide overview grid**: click `⊞ Slides` or press `G` (`Esc` to close) to view thumbnails of all slides and click any slide to jump.
 - **Download & Fullscreen**: `⤓ SVG` downloads the active slide as a standalone `.svg`; `⛶` (or `F`) enters fullscreen where controls auto-hide when idle.
-- **Vector PDF export**: press `Ctrl+P` (`Cmd+P` on macOS) and choose *Save as PDF*—built-in `@media print` rules lay out one vector slide per landscape page.
+- **Vector PDF export**: export the entire deck from Python via Inkscape (1.2+) with `deck.export("talk.pdf")` (or open `talk.html` in a browser and use `Ctrl+P` → *Save as PDF*). `deck.toMultipageSvg()` also returns the Inkscape multi-page SVG document directly.
 
 See [`docs/examples/presentation_deck.py`](examples/presentation_deck.py) for a
 complete five-slide example.

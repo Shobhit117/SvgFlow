@@ -292,7 +292,7 @@ Create an empty deck with shared slide dimensions and default `SlideStyle`.
 
 [Source](../../svgflow/presentation.py)
 
-**Own methods/properties:** [slides](#presentation-slides), [addTitleSlide](#presentation-addtitleslide), [addSlide](#presentation-addslide), [toHtml](#presentation-tohtml), [save](#presentation-save).
+**Own methods/properties:** [slides](#presentation-slides), [addTitleSlide](#presentation-addtitleslide), [addSlide](#presentation-addslide), [toHtml](#presentation-tohtml), [save](#presentation-save), [toMultipageSvg](#presentation-tomultipagesvg), [export](#presentation-export).
 
 <a id="presentation-slides"></a>
 
@@ -386,5 +386,42 @@ Write `toHtml` to a UTF-8 `.html` file (parent directories must exist).
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
 | `filename` | `required` | `str \| os.PathLike[str]` |
+
+[Source](../../svgflow/presentation.py)
+
+<a id="presentation-tomultipagesvg"></a>
+
+## Presentation.toMultipageSvg
+
+```python
+Presentation.toMultipageSvg(*, embed_fonts: bool=True) -> str
+```
+
+Return an Inkscape 1.2+ multi-page SVG containing all slides as pages.
+
+| Parameter | Default | Type / calling convention |
+| --- | --- | --- |
+| `embed_fonts` | `True` | `bool (keyword-only)` |
+
+[Source](../../svgflow/presentation.py)
+
+<a id="presentation-export"></a>
+
+## Presentation.export
+
+```python
+Presentation.export(filename: str | os.PathLike[str], export_type: Literal['pdf']='pdf') -> None
+```
+
+Export the entire presentation to a multi-page vector PDF via Inkscape (1.2+).
+
+All slides are combined into a temporary multi-page SVG and converted in
+a single Inkscape invocation, exposing any registered file-backed fonts
+through a temporary fontconfig setup.
+
+| Parameter | Default | Type / calling convention |
+| --- | --- | --- |
+| `filename` | `required` | `str \| os.PathLike[str]` |
+| `export_type` | `'pdf'` | `Literal['pdf']` |
 
 [Source](../../svgflow/presentation.py)

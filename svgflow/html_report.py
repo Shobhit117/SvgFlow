@@ -26,10 +26,16 @@ body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, Hel
 header { padding: 20px 28px 8px; }
 h1 { margin: 0 0 4px; font-size: 1.6rem; font-weight: 650; }
 .sf-desc { margin: 4px 0 0; color: var(--muted); white-space: pre-line; }
-.sf-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 28px 0; border-bottom: 1px solid var(--line); }
-.sf-tabs button { font: inherit; padding: 8px 16px; border: 1px solid transparent; border-bottom: none; border-radius: 8px 8px 0 0; background: none; color: var(--muted); cursor: pointer; margin-bottom: -1px; }
+.sf-tabbar { display: flex; align-items: center; gap: 6px; padding: 8px 28px 0; border-bottom: 1px solid var(--line); }
+.sf-tabs { flex: 1; min-width: 0; display: flex; flex-wrap: nowrap; gap: 4px; overflow-x: auto; scrollbar-width: none; margin-bottom: -1px; }
+.sf-tabs::-webkit-scrollbar { display: none; }
+.sf-tabs button { flex-shrink: 0; white-space: nowrap; font: inherit; padding: 8px 16px; border: 1px solid transparent; border-bottom-color: var(--line); border-radius: 8px 8px 0 0; background: none; color: var(--muted); cursor: pointer; }
 .sf-tabs button:hover { color: var(--fg); }
-.sf-tabs button[aria-selected="true"] { color: var(--accent); background: var(--bg); border-color: var(--line); font-weight: 600; }
+.sf-tabs button[aria-selected="true"] { color: var(--accent); background: var(--bg); border-color: var(--line); border-bottom-color: var(--bg); font-weight: 600; }
+.sf-tab-arrow { flex-shrink: 0; font: inherit; width: 28px; height: 30px; margin-bottom: 4px; border: 1px solid #cbd5e1; border-radius: 6px; background: var(--card); color: var(--fg); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.sf-tab-arrow:hover:not(:disabled) { border-color: #94a3b8; }
+.sf-tab-arrow:disabled { color: #cbd5e1; cursor: default; }
+.sf-tab-jump { flex-shrink: 0; font: inherit; font-size: .86rem; height: 30px; margin-bottom: 4px; padding: 0 8px; max-width: 14rem; border: 1px solid #cbd5e1; border-radius: 6px; background: var(--card); color: var(--fg); cursor: pointer; }
 main { padding: 16px 28px 28px; }
 .sf-controls { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: flex-end; margin-bottom: 14px; }
 .sf-control { display: flex; flex-direction: column; gap: 4px; }
@@ -57,7 +63,11 @@ _JS = r"""
   var DATA = JSON.parse(document.getElementById("sf-data").textContent);
   var fontEl = document.getElementById("sf-fonts");
   var main = document.getElementById("sf-main");
+  var tabbar = document.getElementById("sf-tabbar");
   var nav = document.getElementById("sf-tabs");
+  var tabLeft = document.getElementById("sf-tab-left");
+  var tabRight = document.getElementById("sf-tab-right");
+  var tabJump = document.getElementById("sf-tab-jump");
   var views = [], tabButtons = [], active = 0;
 
   function el(tag, cls, text) {
@@ -163,17 +173,34 @@ _JS = r"""
     catch (e) { /* some browsers restrict history on file:// pages */ }
   }
 
+  function syncTabOverflow() {
+    if (!tabbar || tabbar.hidden) return;
+    var over = nav.scrollWidth > nav.clientWidth + 2;
+    tabLeft.hidden = tabRight.hidden = !over;
+    tabJump.hidden = !over && DATA.tabs.length <= 6;
+    if (over) {
+      tabLeft.disabled = nav.scrollLeft <= 1;
+      tabRight.disabled = nav.scrollLeft + nav.clientWidth >= nav.scrollWidth - 2;
+    }
+  }
+
   function activate(index) {
     active = index;
     views.forEach(function (v, i) { v.section.hidden = i !== index; });
     tabButtons.forEach(function (b, i) { b.setAttribute("aria-selected", String(i === index)); b.tabIndex = i === index ? 0 : -1; });
+    if (tabJump) tabJump.value = String(index);
     var view = views[index];
     if (!view.ready) { view.ready = true; refresh(view, 0); } else { writeHash(); }
+    syncTabOverflow();
+    if (tabButtons[index] && tabButtons[index].scrollIntoView) {
+      tabButtons[index].scrollIntoView({ block: "nearest", inline: "center" });
+    }
+    syncTabOverflow();
   }
 
   DATA.tabs.forEach(function (tab, i) { views.push(buildView(tab, i)); });
   if (DATA.tabs.length > 1) {
-    nav.hidden = false;
+    tabbar.hidden = false;
     DATA.tabs.forEach(function (tab, i) {
       var b = el("button", null, tab.name);
       b.type = "button"; b.setAttribute("role", "tab"); b.setAttribute("aria-controls", "sf-view-" + i);
@@ -183,7 +210,21 @@ _JS = r"""
         if (d) { var j = (i + d + tabButtons.length) % tabButtons.length; activate(j); tabButtons[j].focus(); }
       });
       tabButtons.push(b); nav.appendChild(b);
+      tabJump.appendChild(new Option((i + 1) + ". " + tab.name, String(i)));
     });
+    [[tabLeft, -1], [tabRight, 1]].forEach(function (pair) {
+      pair[0].addEventListener("click", function () {
+        nav.scrollBy({ left: pair[1] * Math.max(180, nav.clientWidth * 0.6), behavior: "smooth" });
+      });
+    });
+    nav.addEventListener("scroll", syncTabOverflow, { passive: true });
+    nav.addEventListener("wheel", function (e) {
+      if (nav.scrollWidth > nav.clientWidth + 2 && Math.abs(e.deltaY) > Math.abs(e.deltaX)) {
+        e.preventDefault(); nav.scrollLeft += e.deltaY;
+      }
+    }, { passive: false });
+    tabJump.addEventListener("change", function () { activate(parseInt(tabJump.value, 10) || 0); tabJump.blur(); });
+    window.addEventListener("resize", syncTabOverflow);
   }
 
   // Restore a shared selection from the URL fragment (#tab=..&key=value..).
@@ -276,7 +317,12 @@ class HtmlReport:
         footer = f"\n<footer>{html.escape(self.footer)}</footer>" if self.footer else ""
         body = (
             f"<header>\n<h1>{title}</h1>{desc}\n</header>\n"
-            '<nav class="sf-tabs" id="sf-tabs" role="tablist" hidden></nav>\n'
+            '<nav class="sf-tabbar" id="sf-tabbar" hidden>'
+            '<button type="button" class="sf-tab-arrow" id="sf-tab-left" title="Scroll tabs left" hidden>\u2039</button>'
+            '<div class="sf-tabs" id="sf-tabs" role="tablist"></div>'
+            '<button type="button" class="sf-tab-arrow" id="sf-tab-right" title="Scroll tabs right" hidden>\u203a</button>'
+            '<select class="sf-tab-jump" id="sf-tab-jump" aria-label="Jump to tab" title="Jump to tab" hidden></select>'
+            "</nav>\n"
             '<main id="sf-main"></main>'
             f"{footer}"
         )

@@ -147,6 +147,17 @@ class ReportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             report.addTab(DataFramePlots(table(), keys="a", x="x", y="y"), name="same")
 
+    def test_many_tabs_include_single_row_scroll_and_jump_controls(self):
+        report = HtmlReport("Many Tabs")
+        small = {"k": ["a", "a"], "x": [0, 1], "y": [1, 2]}
+        for i in range(15):
+            report.addTab(DataFramePlots(small, keys="k", x="x", y="y"), name=f"Tab {i}")
+        html, data = payload(report)
+        self.assertEqual(len(data["tabs"]), 15)
+        self.assertIn('id="sf-tab-jump"', html)
+        self.assertIn('id="sf-tab-left"', html)
+        self.assertIn('id="sf-tab-right"', html)
+
 
 if __name__ == "__main__":
     unittest.main()

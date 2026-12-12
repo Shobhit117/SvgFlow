@@ -1,6 +1,10 @@
 import json
+import os
 import re
+import shutil
+import tempfile
 import unittest
+import zlib
 
 from svgflow import Canvas, DataFramePlots, Figure, Flow, FlowStyle, Plot, PlotStyle, Presentation, Slide, SlideStyle
 
@@ -167,6 +171,39 @@ class SlideAndPresentationTests(unittest.TestCase):
             Presentation(aspect="21:9")  # type: ignore[arg-type]
         with self.assertRaises(TypeError):
             deck.addSlide(canvas=123)  # type: ignore[arg-type]
+
+    def test_multipage_svg_and_inkscape_pdf_export(self):
+        deck = Presentation("PDF Deck", theme="ocean")
+        deck.addTitleSlide(meta="v1")
+        s2 = deck.addSlide("Second", theme="midnight")
+        ax = s2.subplot(x_range=(0, 2), y_range=(0, 4))
+        ax.easyAxes(grid=True)
+        ax.addPlot([0, 2], [1, 3], label="line")
+        ax.addLegend()
+
+        mp_svg = deck.toMultipageSvg()
+        self.assertEqual(mp_svg.count("<inkscape:page "), 2)
+        ids = re.findall(r'\bid="([^"]+)"', mp_svg)
+        self.assertEqual(len(ids), len(set(ids)))
+
+        with self.assertRaises(ValueError):
+            deck.export("out.png", export_type="png")  # type: ignore[arg-type]
+
+        if shutil.which("inkscape") is None:
+            return
+        with tempfile.TemporaryDirectory() as d:
+            pdf_file = os.path.join(d, "deck.pdf")
+            deck.export(pdf_file)
+            with open(pdf_file, "rb") as f:
+                raw = f.read()
+        self.assertTrue(raw.startswith(b"%PDF-"))
+        counts = [int(c) for c in re.findall(rb"/Count\s+(\d+)", raw)]
+        for m in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", raw, re.S):
+            try:
+                counts.extend(int(c) for c in re.findall(rb"/Count\s+(\d+)", zlib.decompress(m.group(1))))
+            except Exception:
+                pass
+        self.assertIn(2, counts)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,173 @@
+import json
+import re
+import unittest
+
+from svgflow import Canvas, DataFramePlots, Figure, Flow, FlowStyle, Plot, PlotStyle, Presentation, Slide, SlideStyle
+
+
+def deck_payload(deck: Presentation) -> tuple[str, dict]:
+    html = deck.toHtml()
+    match = re.search(r'<script id="sf-data" type="application/json">(.*?)</script>', html, re.S)
+    return html, json.loads(match.group(1))
+
+
+class FigurePanelTests(unittest.TestCase):
+    def test_subflow_and_subcanvas_in_figure(self):
+        fig = Figure(400, 800, rows=1, cols=3, padding=10, wspace=10)
+        ax = fig.subplot(0, 0, x_range=(0, 5), y_range=(0, 5))
+        ax.addPlot([0, 5], [0, 5])
+        flow = fig.subflow(0, 1)
+        flow.addNode("a", 50, 80, label="A")
+        flow.addNode("b", 180, 80, label="B")
+        flow.addEdge("a", "b", directed=True)
+        sub = fig.subcanvas(0, 2, background="aliceblue")
+        sub.addCircle(40, 40, 15, color="gold")
+
+        # Only Plot children appear in fig.plots.
+        self.assertEqual(fig.plots, [ax])
+        svg = fig.toSvg()
+        self.assertIn("aliceblue", svg)
+        # Arrow defs from subflow are prefixed without colliding.
+        ids = re.findall(r'\bid="([^"]+)"', svg)
+        self.assertEqual(len(ids), len(set(ids)))
+
+        fx, fy, _, _ = fig.cellBox(0, 1)
+        self.assertEqual(fig.mapToFigure(flow, 50, 80), (fx + 50, fy + 80))
+
+    def test_place_canvas_scales_and_maps_coordinates(self):
+        inner = Flow(200, 400)
+        inner.addNode("n", 100, 100, label="Node")
+        fig = Figure(200, 200, rows=1, cols=1, padding=0)
+        returned = fig.placeCanvas(inner, 0, 0, fit=True)
+        self.assertIs(returned, inner)
+        # 400x200 fitted into 200x200 -> scale 0.5, centered vertically at y = 50.
+        self.assertAlmostEqual(fig.mapToFigure(inner, 100, 100)[0], 50.0)
+        self.assertAlmostEqual(fig.mapToFigure(inner, 100, 100)[1], 100.0)
+        self.assertIn("scale(0.5000)", fig.toSvg())
+
+        with self.assertRaises(ValueError):
+            fig.placeCanvas(fig)
+        with self.assertRaises(TypeError):
+            Figure(100, 100).placeCanvas("not a canvas")  # type: ignore[arg-type]
+
+
+class SlideAndPresentationTests(unittest.TestCase):
+    def test_slide_style_themes_and_copy(self):
+        self.assertGreaterEqual(len(SlideStyle.themes()), 14)
+        self.assertGreaterEqual(len(PlotStyle.themes()), 15)
+        self.assertGreaterEqual(len(FlowStyle.themes()), 14)
+        for name in SlideStyle.themes():
+            st = SlideStyle.theme(name)  # type: ignore[arg-type]
+            self.assertIsInstance(st.plot_style, PlotStyle)
+            self.assertIsInstance(st.flow_style, FlowStyle)
+
+        ocean = SlideStyle.theme("ocean", body_size=22)
+        self.assertEqual(ocean.body_size, 22)
+        self.assertEqual(ocean.accent_color, "#0284c7")
+        copied = ocean.copy(padding=60)
+        self.assertEqual(copied.padding, 60)
+        self.assertEqual(ocean.padding, 48)
+        with self.assertRaises(ValueError):
+            SlideStyle.theme("nonexistent")  # type: ignore[arg-type]
+
+    def test_dark_theme_propagates_ink_grid_and_legend_colors(self):
+        deck = Presentation("Dark Talk", theme="midnight")
+        s = deck.addSlide("Dark Plot", rows=1, cols=2)
+        ax = s.subplot(0, 0, x_range=(0, 4), y_range=(0, 10))
+        ax.easyAxes(grid=True)
+        ax.addPlot([0, 4], [2, 8], label="signal")
+        ax.addHLine(5, label="threshold")
+        ax.addAxisLabels("x", "y")
+        ax.addTitle("Night curve")
+        ax.addLegend()
+        flow = s.subflow(0, 1)
+        flow.addNode("a", 80, 100, label="Dark node")
+        svg = s.toSvg()
+        self.assertIn('fill="#0f172a"', svg)
+        self.assertIn('stroke="#e2e8f0"', svg)
+        self.assertIn('stroke="#475569"', svg)
+        self.assertIn('stroke="#38bdf8"', svg)
+
+        # DataFramePlots also accepts theme= (both palette names and dark slide themes).
+        df = {"k": ["a", "a"], "x": [0, 1], "y": [2, 5]}
+        dark_panel = DataFramePlots(df, keys="k", x="x", y="y", theme="dracula").panels()[0].canvas.toSvg()
+        self.assertIn('fill="#1e1b2e"', dark_panel)
+        nord_panel = DataFramePlots(df, keys="k", x="x", y="y", theme="nord").panels()[0].canvas.toSvg()
+        self.assertIn("#5e81ac", nord_panel)
+
+        with self.assertRaises(ValueError):
+            Presentation("Conflict", theme="ocean", style="slate")
+        with self.assertRaises(ValueError):
+            DataFramePlots(df, keys="k", x="x", y="y", theme="nord", style=PlotStyle())
+
+    def test_slide_bullets_textbox_and_cell_occupancy(self):
+        s = Slide(rows=1, cols=2, title="Overview", subtitle="Sub", footer="Foot", style="slate")
+        end_y = s.addBullets(
+            ["First item", ("Second item", ["Nested A", "Nested B"])],
+            row=0,
+            col=0,
+            title="Points",
+            card=True,
+        )
+        self.assertGreater(end_y, s.cellBox(0, 0)[1])
+        w, h = s.addTextBox("Metric\n\nDetails", row=0, col=1, title="Card", align="center", valign="center", card=True)
+        self.assertGreater(w, 0)
+        self.assertGreater(h, 0)
+        # Re-using an occupied text cell raises ValueError just like subplot().
+        with self.assertRaises(ValueError):
+            s.subplot(0, 0)
+        svg = s.toSvg()
+        for expected in ("Overview", "Sub", "Foot", "Points", "Nested A", "Metric"):
+            self.assertIn(expected, svg)
+
+    def test_presentation_html_is_self_contained_and_ids_unique(self):
+        deck = Presentation("My <Deck>", subtitle="Intro", aspect="4:3", style="warm")
+        self.assertEqual((deck.height, deck.width), (720, 960))
+        deck.addTitleSlide(meta="Author")
+
+        s2 = deck.addSlide("Data & Flow", rows=1, cols=2)
+        p = s2.subplot(0, 0)
+        p.addScatterPlot([0.2, 0.8], [0.3, 0.7], marker_type="cross")
+        f = s2.subflow(0, 1)
+        f.addNode("u", 60, 100, label="U")
+        f.addNode("v", 220, 100, label="V")
+        f.addEdge("u", "v", directed=True)
+
+        existing = Plot(300, 400)
+        existing.addScatterPlot([0.5], [0.5], marker_type="square")
+        deck.addSlide("Wrapped Plot", canvas=existing)
+
+        custom_slide = Slide(720, 960, title="Prebuilt Slide")
+        custom_slide.addTextBox("Ready")
+        deck.addSlide(canvas=custom_slide)
+
+        self.assertEqual(len(deck), 4)
+        html, data = deck_payload(deck)
+        self.assertIn("<title>My &lt;Deck&gt;</title>", html)
+        self.assertNotRegex(html, r"<(script|link|img)[^>]+(src|href)=")
+        self.assertEqual([item["t"] for item in data["slides"]], ["My <Deck>", "Data & Flow", "Wrapped Plot", "Prebuilt Slide"])
+
+        # All SVG IDs across all slides must be distinct in the embedded payload.
+        all_ids = []
+        for item in data["slides"]:
+            all_ids.extend(re.findall(r'\bid="([^"]+)"', item["s"]))
+        self.assertGreater(len(all_ids), 0)
+        self.assertEqual(len(all_ids), len(set(all_ids)))
+
+    def test_script_breakout_and_validation(self):
+        deck = Presentation("Safe")
+        with self.assertRaises(ValueError):
+            deck.toHtml()
+        s = deck.addSlide("</script><script>alert(1)</script>")
+        s.addBullets(["</script>"])
+        html = deck.toHtml()
+        self.assertEqual(html.count("</script>"), 2)
+
+        with self.assertRaises(ValueError):
+            Presentation(aspect="21:9")  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            deck.addSlide(canvas=123)  # type: ignore[arg-type]
+
+
+if __name__ == "__main__":
+    unittest.main()

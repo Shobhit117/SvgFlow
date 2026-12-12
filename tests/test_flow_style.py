@@ -158,15 +158,15 @@ class InkscapeFontTests(unittest.TestCase):
 
     @unittest.skipIf(_non_system_ttf() is None or shutil.which("inkscape") is None, "needs inkscape and a test font")
     def test_inkscape_pdf_uses_registered_font(self):
-        import pymupdf
         c = Canvas(60, 300)
         c.registerFont("InkTestFont2", _non_system_ttf())
         c.addText("Hello", 150, 30, font="InkTestFont2")
         with tempfile.TemporaryDirectory() as d:
             pdf = os.path.join(d, "t.pdf")
             c.export(pdf, "pdf")
-            fonts = [f[3] for f in pymupdf.open(pdf)[0].get_fonts()]
-        self.assertTrue(any("DejaVuSerif-Bold" in name for name in fonts), fonts)
+            with open(pdf, "rb") as f:
+                raw_pdf = f.read()
+        self.assertIn(b"DejaVuSerif-Bold", raw_pdf)
 
 
 if __name__ == "__main__":

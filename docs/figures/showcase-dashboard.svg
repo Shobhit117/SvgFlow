@@ -50,7 +50,7 @@
 <text fill="black" transform="translate(248.6430 249.4750) rotate(0.0000)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="12">Time (s)</text>
 <text fill="black" transform="translate(20.6720 128.1825) rotate(-90.0000)" dominant-baseline="middle" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="12">Amplitude</text>
 <text fill="black" transform="translate(248.6430 24.5600) rotate(0.0000)" dominant-baseline="auto" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13.8">Damped response ± band</text>
-<rect width="76.07599970817566" height="28.799999999999997" fill="white" stroke="silver" stroke-width="2" transform="translate(336.1775 42.3743) rotate(0.0000)" opacity="0.92" rx="10"/>
+<rect width="76.076" height="28.799999999999997" fill="white" stroke="silver" stroke-width="2" transform="translate(336.1775 42.3743) rotate(0.0000)" opacity="0.92" rx="10"/>
 <text fill="black" transform="translate(356.1775 49.5743) rotate(0.0000)" dominant-baseline="middle" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12"><tspan x="0" dy="0.0000em" textLength="49.3560" lengthAdjust="spacingAndGlyphs">response</tspan><tspan x="0" dy="1.2em" textLength="48.6960" lengthAdjust="spacingAndGlyphs">envelope</tspan></text>
 <line x1="341.1775" y1="49.5743" x2="351.1775" y2="49.5743" stroke="#2563eb" stroke-width="2.5" fill="none" opacity="1"/>
 <line x1="341.1775" y1="63.9743" x2="351.1775" y2="63.9743" stroke="#64748b" stroke-width="1.5" fill="none" opacity="1" stroke-dasharray="4"/>
@@ -81,18 +81,18 @@
 <text fill="black" transform="translate(62.6960 32.8400) rotate(0.0000)" dominant-baseline="middle" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="12">100</text>
 <line x1="66.8960" y1="32.8400" x2="74.3960" y2="32.8400" stroke="black" stroke-width="2" fill="none" opacity="1"/>
 <line x1="70.6460" y1="32.8400" x2="438.5000" y2="32.8400" stroke="gray" stroke-width="1" fill="none" opacity="0.45" stroke-dasharray="4"/>
-<rect width="26.275285741261072" height="118.22470000000003" fill="#2563eb" stroke="none" stroke-width="1" transform="translate(95.1696 105.3003) rotate(0.0000)" opacity="1" rx="0"/>
-<rect width="26.275285741261072" height="135.38635000000002" fill="#2563eb" stroke="none" stroke-width="1" transform="translate(182.7539 88.1387) rotate(0.0000)" opacity="1" rx="0"/>
-<rect width="26.275285741261072" height="104.87675000000003" fill="#2563eb" stroke="none" stroke-width="1" transform="translate(270.3382 118.6483) rotate(0.0000)" opacity="1" rx="0"/>
-<rect width="26.275285741261072" height="158.26855" fill="#2563eb" stroke="none" stroke-width="1" transform="translate(357.9225 65.2565) rotate(0.0000)" opacity="1" rx="0"/>
-<rect width="26.275285741261072" height="141.10690000000002" fill="#c2410c" stroke="none" stroke-width="1" transform="translate(124.9483 82.4181) rotate(0.0000)" opacity="1" rx="0"/>
-<rect width="26.275285741261072" height="152.54800000000003" fill="#c2410c" stroke="none" stroke-width="1" transform="translate(212.5325 70.9770) rotate(0.0000)" opacity="1" rx="0"/>
-<rect width="26.275285741261072" height="131.57265" fill="#c2410c" stroke="none" stroke-width="1" transform="translate(300.1168 91.9524) rotate(0.0000)" opacity="1" rx="0"/>
-<rect width="26.275285741261072" height="173.52335000000005" fill="#c2410c" stroke="none" stroke-width="1" transform="translate(387.7011 50.0016) rotate(0.0000)" opacity="1" rx="0"/>
+<rect width="26.275285714285687" height="118.22470000000003" fill="#2563eb" stroke="none" stroke-width="1" transform="translate(95.1696 105.3003) rotate(0.0000)" opacity="1" rx="0"/>
+<rect width="26.275285714285687" height="135.38635000000002" fill="#2563eb" stroke="none" stroke-width="1" transform="translate(182.7539 88.1387) rotate(0.0000)" opacity="1" rx="0"/>
+<rect width="26.275285714285687" height="104.87675000000003" fill="#2563eb" stroke="none" stroke-width="1" transform="translate(270.3382 118.6483) rotate(0.0000)" opacity="1" rx="0"/>
+<rect width="26.275285714285687" height="158.26855" fill="#2563eb" stroke="none" stroke-width="1" transform="translate(357.9225 65.2565) rotate(0.0000)" opacity="1" rx="0"/>
+<rect width="26.275285714285687" height="141.10690000000002" fill="#c2410c" stroke="none" stroke-width="1" transform="translate(124.9483 82.4181) rotate(0.0000)" opacity="1" rx="0"/>
+<rect width="26.275285714285687" height="152.54800000000003" fill="#c2410c" stroke="none" stroke-width="1" transform="translate(212.5325 70.9770) rotate(0.0000)" opacity="1" rx="0"/>
+<rect width="26.275285714285687" height="131.57265" fill="#c2410c" stroke="none" stroke-width="1" transform="translate(300.1168 91.9524) rotate(0.0000)" opacity="1" rx="0"/>
+<rect width="26.275285714285687" height="173.52335000000005" fill="#c2410c" stroke="none" stroke-width="1" transform="translate(387.7011 50.0016) rotate(0.0000)" opacity="1" rx="0"/>
 <text fill="black" transform="translate(254.5730 249.4750) rotate(0.0000)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="12">Group</text>
 <text fill="black" transform="translate(30.6800 128.1825) rotate(-90.0000)" dominant-baseline="middle" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="12">Score</text>
 <text fill="black" transform="translate(254.5730 24.5600) rotate(0.0000)" dominant-baseline="auto" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13.8">Grouped comparison</text>
-<rect width="71.4079997253418" height="28.799999999999997" fill="white" stroke="silver" stroke-width="2" transform="translate(84.0387 42.3743) rotate(0.0000)" opacity="0.92" rx="10"/>
+<rect width="71.408" height="28.799999999999997" fill="white" stroke="silver" stroke-width="2" transform="translate(84.0387 42.3743) rotate(0.0000)" opacity="0.92" rx="10"/>
 <text fill="black" transform="translate(104.0387 49.5743) rotate(0.0000)" dominant-baseline="middle" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12"><tspan x="0" dy="0.0000em" textLength="44.6880" lengthAdjust="spacingAndGlyphs">baseline</tspan><tspan x="0" dy="1.2em" textLength="30.0240" lengthAdjust="spacingAndGlyphs">tuned</tspan></text>
 <use xlink:href="#sp1_square" transform="translate(94.0387 49.5743) scale(1.0000 1.0000)" stroke="none" fill="#2563eb"/>
 <use xlink:href="#sp1_square" transform="translate(94.0387 63.9743) scale(1.0000 1.0000)" stroke="none" fill="#c2410c"/>
@@ -177,7 +177,7 @@
 <text fill="black" transform="translate(249.9810 249.4750) rotate(0.0000)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="12">Load</text>
 <text fill="black" transform="translate(30.6800 128.1825) rotate(-90.0000)" dominant-baseline="middle" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="12">Latency (ms)</text>
 <text fill="black" transform="translate(249.9810 24.5600) rotate(0.0000)" dominant-baseline="auto" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13.8">Linear trend</text>
-<rect width="102.7519995880127" height="28.799999999999997" fill="white" stroke="silver" stroke-width="2" transform="translate(309.6353 185.1908) rotate(0.0000)" opacity="0.92" rx="10"/>
+<rect width="102.752" height="28.799999999999997" fill="white" stroke="silver" stroke-width="2" transform="translate(309.6353 185.1908) rotate(0.0000)" opacity="0.92" rx="10"/>
 <text fill="black" transform="translate(329.6353 192.3908) rotate(0.0000)" dominant-baseline="middle" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12"><tspan x="0" dy="0.0000em" textLength="76.0320" lengthAdjust="spacingAndGlyphs">fit (slope 2.29)</tspan><tspan x="0" dy="1.2em" textLength="68.0280" lengthAdjust="spacingAndGlyphs">observations</tspan></text>
 <line x1="314.6353" y1="192.3908" x2="324.6353" y2="192.3908" stroke="#c2410c" stroke-width="2.5" fill="none" opacity="1"/>
 <circle cx="319.6353" cy="206.7908" r="5.0000" fill="#2563eb" stroke="none" stroke-width="1" opacity="1"/>
@@ -221,7 +221,7 @@
 <text fill="black" transform="translate(246.6450 249.4750) rotate(0.0000)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="12">Service time</text>
 <text fill="black" transform="translate(14.0000 128.1825) rotate(-90.0000)" dominant-baseline="middle" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="12">P(T ≤ t)</text>
 <text fill="black" transform="translate(246.6450 24.5600) rotate(0.0000)" dominant-baseline="auto" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13.8">Cumulative distributions</text>
-<rect width="69.39199993133545" height="43.199999999999996" fill="white" stroke="silver" stroke-width="2" transform="translate(342.6617 170.7908) rotate(0.0000)" opacity="0.92" rx="10"/>
+<rect width="69.392" height="43.199999999999996" fill="white" stroke="silver" stroke-width="2" transform="translate(342.6617 170.7908) rotate(0.0000)" opacity="0.92" rx="10"/>
 <text fill="black" transform="translate(362.6617 177.9908) rotate(0.0000)" dominant-baseline="middle" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="12"><tspan x="0" dy="0.0000em" textLength="22.0080" lengthAdjust="spacingAndGlyphs">light</tspan><tspan x="0" dy="1.2em" textLength="42.6720" lengthAdjust="spacingAndGlyphs">medium</tspan><tspan x="0" dy="1.2em" textLength="32.0160" lengthAdjust="spacingAndGlyphs">heavy</tspan></text>
 <line x1="347.6617" y1="177.9908" x2="357.6617" y2="177.9908" stroke="#2563eb" stroke-width="2.5" fill="none" opacity="1"/>
 <line x1="347.6617" y1="192.3908" x2="357.6617" y2="192.3908" stroke="#c2410c" stroke-width="2.5" fill="none" opacity="1"/>

@@ -17,7 +17,7 @@ from typing import Any, Callable, Iterable, Literal, Mapping, Sequence
 
 import numpy as np
 
-from .canvas import Canvas, Color, Plot, PlotStyle
+from .canvas import PALETTES, Canvas, Color, PaletteName, Plot, PlotStyle
 from .text_metrics import text_width
 
 PlotKind = Literal["line", "scatter", "line+markers", "step", "bar"]
@@ -292,6 +292,7 @@ class DataFramePlots:
         kind: PlotKind = "line",
         width: float = 640,
         height: float = 400,
+        theme: PaletteName | str | None = None,
         style: PlotStyle | None = None,
         title: str | Callable[[dict[str, Any]], str] | None = None,
         xlabel: str | None = None,
@@ -307,7 +308,7 @@ class DataFramePlots:
         y_range: tuple[float, float] | None = None,
         sort_keys: bool = True,
         sort_x: bool = True,
-        background: Color | None = "white",
+        background: Color | None = None,
         render: Callable[[dict[str, Any], dict[str, list[Any]]], Canvas] | None = None,
         name: str | None = None,
         description: str | None = None,
@@ -332,7 +333,22 @@ class DataFramePlots:
         if columns is not None and columns < 1:
             raise ValueError("columns must be a positive integer")
         self.kind, self.width, self.height = kind, width, height
-        self.style = style if style is not None else PlotStyle.scaled(14)
+        if theme is not None and style is not None:
+            raise ValueError("pass either theme or style, not both")
+        default_bg: Color | None = "white"
+        if theme is not None:
+            from .presentation import SLIDE_THEMES, SlideStyle
+            if theme in SLIDE_THEMES and (theme not in PALETTES or "plot_overrides" in SLIDE_THEMES[theme]):
+                ss = SlideStyle.theme(theme)  # type: ignore[arg-type]
+                resolved_style = ss.plot_style
+                default_bg = ss.background
+            else:
+                resolved_style = PlotStyle.theme(theme, base_size=14)  # type: ignore[arg-type]
+        elif style is not None:
+            resolved_style = style
+        else:
+            resolved_style = PlotStyle.scaled(14)
+        self.style = resolved_style
         self.title, self.xlabel, self.ylabel = title, xlabel, ylabel
         self.colors = list(colors) if colors is not None else None
         self.thickness, self.marker_scale = thickness, marker_scale
@@ -340,7 +356,8 @@ class DataFramePlots:
         self.grid, self.sharex, self.sharey = grid, sharex, sharey
         self.x_range, self.y_range = x_range, y_range
         self.sort_keys, self.sort_x = sort_keys, sort_x
-        self.background, self.render = background, render
+        self.background = default_bg if background is None else background
+        self.render = render
         self.name, self.description, self.columns = name, description, columns
 
         needed = None if render is not None else list(dict.fromkeys(self.keys + [x] + self.y))
@@ -454,7 +471,7 @@ class DataFramePlots:
         """Placeholder panel for a group without plottable data."""
         canvas = Canvas(self.height, self.width, background=self.background)
         if title:
-            canvas.addText(title, self.width / 2, self.style.outer_pad + self.style.title_size, size=self.style.title_size)
+            canvas.addText(title, self.width / 2, self.style.outer_pad + self.style.title_size, color=self.style.ink_color, size=self.style.title_size)
         canvas.addText("no data", self.width / 2, self.height / 2, color="gray", size=self.style.label_size)
         return canvas
 

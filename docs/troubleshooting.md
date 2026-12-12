@@ -9,10 +9,9 @@ repository root, using the interpreter that will run your drawing script.
 Verify `sys.executable` and `svgflow.__file__`. A script named `svgflow.py`
 can shadow the installed package; use a different filename.
 
-**`ModuleNotFoundError: pymupdf` or `numpy`**: install the project and its
-declared dependencies in that same environment. The import is `pymupdf`,
-even though the distribution name is `PyMuPDF`. Both are required for the
-current package import, including ordinary drawing.
+**`ModuleNotFoundError: numpy`**: install the project and its declared NumPy
+dependency in that same environment. NumPy is required for package import,
+including ordinary drawing.
 
 ## Empty, clipped, or misplaced drawings
 
@@ -94,8 +93,8 @@ explicitly for consistency.
 
 **Registered font unknown**: registry names differ from font-family names.
 Register the font in the same Python process, then pass `font=registry_name`
-or set the canvas default. `text_width` also accepts raw PyMuPDF built-in
-names, but `addText` expects a registered name.
+or set the canvas default. `text_width` also accepts raw Base-14 built-in
+names (such as `"helv"`), but `addText` expects a registered name.
 
 **Measured text differs from rendered text**: built-in metrics use PDF fonts
 while SVG uses viewer fallback fonts. Register actual files and all variants

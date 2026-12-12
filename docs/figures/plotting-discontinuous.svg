@@ -2,15 +2,15 @@
 <line x1="65.7370" y1="254.9500" x2="65.7370" y2="30.0300" stroke="black" stroke-width="1" fill="none" opacity="1"/>
 <line x1="61.6770" y1="250.8900" x2="584.0000" y2="250.8900" stroke="black" stroke-width="1" fill="none" opacity="1"/>
 <text fill="black" transform="translate(65.7370 259.5000) rotate(0.0000)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13">0</text>
-<text fill="black" transform="translate(194.0827 259.5000) rotate(0.0000)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13">pi/2</text>
-<line x1="194.0827" y1="246.8300" x2="194.0827" y2="254.9500" stroke="black" stroke-width="2" fill="none" opacity="1"/>
-<line x1="194.0827" y1="250.8900" x2="194.0827" y2="34.9100" stroke="gray" stroke-width="1" fill="none" opacity="0.45" stroke-dasharray="4"/>
+<text fill="black" transform="translate(194.0828 259.5000) rotate(0.0000)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13">pi/2</text>
+<line x1="194.0828" y1="246.8300" x2="194.0828" y2="254.9500" stroke="black" stroke-width="2" fill="none" opacity="1"/>
+<line x1="194.0828" y1="250.8900" x2="194.0828" y2="34.9100" stroke="gray" stroke-width="1" fill="none" opacity="0.45" stroke-dasharray="4"/>
 <text fill="black" transform="translate(322.4285 259.5000) rotate(0.0000)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13">pi</text>
 <line x1="322.4285" y1="246.8300" x2="322.4285" y2="254.9500" stroke="black" stroke-width="2" fill="none" opacity="1"/>
 <line x1="322.4285" y1="250.8900" x2="322.4285" y2="34.9100" stroke="gray" stroke-width="1" fill="none" opacity="0.45" stroke-dasharray="4"/>
-<text fill="black" transform="translate(450.7742 259.5000) rotate(0.0000)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13">3pi/2</text>
-<line x1="450.7742" y1="246.8300" x2="450.7742" y2="254.9500" stroke="black" stroke-width="2" fill="none" opacity="1"/>
-<line x1="450.7742" y1="250.8900" x2="450.7742" y2="34.9100" stroke="gray" stroke-width="1" fill="none" opacity="0.45" stroke-dasharray="4"/>
+<text fill="black" transform="translate(450.7743 259.5000) rotate(0.0000)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13">3pi/2</text>
+<line x1="450.7743" y1="246.8300" x2="450.7743" y2="254.9500" stroke="black" stroke-width="2" fill="none" opacity="1"/>
+<line x1="450.7743" y1="250.8900" x2="450.7743" y2="34.9100" stroke="gray" stroke-width="1" fill="none" opacity="0.45" stroke-dasharray="4"/>
 <text fill="black" transform="translate(579.1200 259.5000) rotate(0.0000)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13">2pi</text>
 <line x1="579.1200" y1="246.8300" x2="579.1200" y2="254.9500" stroke="black" stroke-width="2" fill="none" opacity="1"/>
 <line x1="579.1200" y1="250.8900" x2="579.1200" y2="34.9100" stroke="gray" stroke-width="1" fill="none" opacity="0.45" stroke-dasharray="4"/>

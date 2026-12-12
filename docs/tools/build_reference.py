@@ -6,7 +6,10 @@ import re
 import textwrap
 
 import svgflow
-from svgflow import Canvas, DataFramePlots, Figure, Flow, FlowStyle, HtmlReport, Plot, PlotStyle
+from svgflow import (
+    Canvas, DataFramePlots, Figure, Flow, FlowStyle, HtmlReport,
+    Plot, PlotStyle, Presentation, Slide, SlideStyle,
+)
 from svgflow import external_figures as external, inkscape_fonts as inkscape, text_metrics as metrics
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -16,6 +19,7 @@ GROUPS = {
     "figure": ("Figure", "figures.md", [Figure]),
     "flow": ("Flow and FlowStyle", "flow-diagrams.md", [FlowStyle, Flow]),
     "report": ("DataFramePlots and HtmlReport", "html-reports.md", [DataFramePlots, HtmlReport]),
+    "presentation": ("SlideStyle, Slide and Presentation", "presentations.md", [SlideStyle, Slide, Presentation]),
     "helpers": ("Fonts and external helpers", "composition-and-export.md", [
         svgflow.ExecutablePaths, svgflow.available_fonts, svgflow.register_font,
         svgflow.text_width, svgflow.wrap_text, svgflow.import_svg_from_file,
@@ -113,8 +117,10 @@ def render_all():
                   "| `SvgBackend` / `Backend` | `'inkscape'`, `'dvisvgm'`, `'pdf2svg'` |\n"
                   "| `ExportType` | `'png'`, `'pdf'` |\n"
                   "| `GradientSpread` | `'pad'`, `'reflect'`, `'repeat'` |\n"
-                  "| `PaletteName` | `'default'`, `'vibrant'`, `'pastel'`, `'colorblind'`, `'ocean'`, `'warm'`, `'monochrome'` |\n"
-                  "| `FlowThemeName` | `'default'`, `'ocean'`, `'forest'`, `'sunset'`, `'slate'`, `'lavender'`, `'minimal'` |\n"
+    "| `PaletteName` | " + ", ".join(f"`'{k}'`" for k in svgflow.PALETTES) + " |\n"
+    "| `FlowThemeName` | " + ", ".join(f"`'{k}'`" for k in svgflow.FLOW_THEMES) + " |\n"
+    "| `SlideThemeName` | " + ", ".join(f"`'{k}'`" for k in svgflow.SLIDE_THEMES) + " |\n"
+    "| `SlideAspect` | `'16:9'`, `'4:3'`, `'16:10'` |\n"
                   "| `NodeShape` | Shape tuple; see [flow guide](../flow-diagrams.md) |\n"]
         for obj in objects:
             parts.append(entry(obj, obj.__name__))

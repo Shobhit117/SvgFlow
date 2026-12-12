@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 from svgflow.external_figures import uniquify_svg_ids
 from svgflow import (FLOW_THEMES, PALETTES, Canvas, Figure, Flow, FlowStyle,
-                     Plot, PlotStyle)
+                     Plot, PlotStyle, Slide)
 
 OUTPUT = Path(__file__).resolve().parents[1] / "figures"
 INK, MUTED, GRID = "#0f172a", "#64748b", "#e2e8f0"
@@ -201,7 +201,11 @@ def pipeline():
 # --------------------------------------------------------------------------- #
 def themes():
     """Show every built-in plot palette and flow theme side by side."""
-    c = Canvas(700, 820, background="white")
+    names = list(FLOW_THEMES)
+    flow_label_y = 82 + len(PALETTES) * 34 + 24
+    flow_y0 = flow_label_y + 28
+    flow_rows = (len(names) + 3) // 4
+    c = Canvas(flow_y0 + flow_rows * 142 + 12, 820, background="white")
     c.addText("Built-in palettes and flow themes", 410, 28, size=22, weight="bold")
     c.addText("PlotStyle.theme(name)  \u2014  series colors cycle in order", 410, 56, size=14, color=MUTED)
     for i, (name, colors) in enumerate(PALETTES.items()):
@@ -209,19 +213,21 @@ def themes():
         c.addText(name, 20, y + 12, anchor="start", size=15, font="mono")
         for j, col in enumerate(colors):
             c.addRectangle(24, 50, 150 + j * 56, y, color=col, border="none", corner_radius=6)
-    c.addText("FlowStyle.theme(name)", 410, 346, size=14, color=MUTED)
-    names = list(FLOW_THEMES)
+    c.addText("FlowStyle.theme(name)", 410, flow_label_y, size=14, color=MUTED)
+    dark_bgs = {"midnight": "#0f172a", "carbon": "#18181b", "dracula": "#1e1b2e"}
     for i, name in enumerate(names):
         col, row = i % 4, i // 4
-        x0, y0 = 20 + col * 200, 380 + row * 150
+        x0, y0 = 20 + col * 200, flow_y0 + row * 142
+        if name in dark_bgs:
+            c.addRectangle(124, 190, x0, y0, color=dark_bgs[name], border="none", corner_radius=10)
         f = FlowStyle.theme(name, node_shape=("rectangle", 44, 76, 8), text_size=13, edge_text_size=11)
-        sub = Flow(120, 190, style=f)
+        sub = Flow(124, 190, style=f)
         sub.addNode("a", 50, 52, label="A")
         sub.addNode("b", 142, 52, label="B", shape=("circle", 22))
         sub.addEdge("a", "b", directed=True)
-        sub.addText(name, 95, 108, size=14, font="mono")
+        sub.addText(name, 95, 108, size=14, font="mono", color="#e2e8f0" if name in dark_bgs else "black")
         sid = f"theme{i}"
-        c._defSubFigure(sid, (0, 0, 190, 120), uniquify_svg_ids(sub.toSvg(), sid))
+        c._defSubFigure(sid, (0, 0, 190, 124), uniquify_svg_ids(sub.toSvg(), sid))
         c.addSubFig(sid, x0, y0, anchor="start", baseline="hanging")
     save(c, "showcase-themes")
 
@@ -266,11 +272,64 @@ def anatomy():
     save(p, "showcase-anatomy")
 
 
+# --------------------------------------------------------------------------- #
+# 6. Composite presentation slide
+# --------------------------------------------------------------------------- #
+def slide_preview():
+    """Compose a 16:9 presentation slide mixing a Flow diagram, bullets and a Plot."""
+    s = Slide(
+        720, 1280, rows=2, cols=2,
+        title="End-to-End Forecasting Pipeline",
+        subtitle="Flow diagram, wrapped bullets and shaded plot composed in one Slide SVG",
+        theme="ocean",
+        width_ratios=(1.05, 1.25),
+        height_ratios=(0.9, 1.3),
+        footer="SvgFlow Presentation · Single-file HTML deck",
+    )
+    flow = s.subflow(0, 0, colspan=2)
+    nodes = [
+        ("hist", 150, "Order History"),
+        ("pmf", 440, "Daily Demand\nPMF"),
+        ("conv", 740, "Lead-Time\nConvolution"),
+        ("rop", 1030, "Reorder Point\n(p95 / p99)"),
+    ]
+    for nid, cx, lbl in nodes:
+        flow.addNode(nid, cx, flow.height / 2, shape=("rectangle", 72, 200, 12), label=lbl)
+    for (a, _, _), (b, _, _) in zip(nodes, nodes[1:]):
+        flow.addEdge(a, b, directed=True)
+
+    s.addBullets(
+        [
+            "Daily demand and stochastic lead time are estimated independently.",
+            ("Exact compound tail via FFT convolution:", [
+                "41% lower p95 quantile error",
+                "Under 2 ms per SKU in pure Python",
+            ]),
+            "Exported as a zero-dependency single-file HTML slide deck.",
+        ],
+        row=1, col=0, title="Key Takeaways", card=True,
+    )
+
+    ax = s.subplot(1, 1, x_range=(80, 99.5), y_range=(40, 220))
+    ax.easyAxes(directed=False, grid=True, ticks_per_unit=0.018)
+    sl = np.linspace(80, 99, 30)
+    exact = 55 + 1.8 * (sl - 80) + 0.34 * (sl - 80) ** 2
+    gauss = 55 + 2.4 * (sl - 80) + 0.11 * (sl - 80) ** 2
+    ax.addFillBetween(sl, gauss, exact, opacity=0.18, label="tail gap")
+    ax.addPlot(sl, exact, thickness=2.8, label="exact convolution")
+    ax.addPlot(sl, gauss, thickness=2.4, dashed=True, label="Gaussian approx.")
+    ax.addAxisLabels("Target service level (%)", "Reorder point (units)")
+    ax.addTitle("Safety stock curve")
+    ax.addLegend(anchor="NW")
+    save(s, "showcase-slide")
+
+
 def main():
     """Regenerate every showcase figure."""
-    for draw in (demand_tails, dashboard, pipeline, themes, anatomy):
+    draws = (demand_tails, dashboard, pipeline, themes, anatomy, slide_preview)
+    for draw in draws:
         draw()
-    print(f"Wrote 5 showcase SVGs to {OUTPUT}")
+    print(f"Wrote {len(draws)} showcase SVGs to {OUTPUT}")
 
 
 if __name__ == "__main__":

@@ -138,9 +138,9 @@ print(available_fonts())  # default, mono, sans, serif (sorted; custom fonts may
 
 | Registry name | Measured using | SVG fallback family |
 | --- | --- | --- |
-| `default`, `sans` | PyMuPDF Helvetica faces | Helvetica, Arial, sans-serif |
-| `serif` | PyMuPDF Times faces | Times New Roman, Times, serif |
-| `mono` | PyMuPDF Courier faces | Courier New, Courier, monospace |
+| `default`, `sans` | Built-in Base-14 Helvetica metrics | Helvetica, Arial, sans-serif |
+| `serif` | Built-in Base-14 Times metrics | Times New Roman, Times, serif |
+| `mono` | Built-in Base-14 Courier metrics | Courier New, Courier, monospace |
 
 These metric fonts need no font files. SVG viewers use the CSS family chain,
 so actual built-in font rendering can differ from the measured face. For more
@@ -188,7 +188,7 @@ which can differ from measurement. Supply all used variants for best results.
 
 Only used font families are emitted in saved SVG CSS. With `embed=True`,
 file-backed faces are base64-embedded through `@font-face`; saved files can
-be much larger. Built-in PyMuPDF faces are never embedded. With `embed=False`,
+be much larger. Built-in Base-14 faces are never embedded. With `embed=False`,
 the browser must find a suitable installed family. Ensure you have the right
 to embed any font you distribute.
 

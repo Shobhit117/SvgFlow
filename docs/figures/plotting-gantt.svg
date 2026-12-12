@@ -39,24 +39,24 @@
 <text fill="black" transform="translate(112.7980 62.5080) rotate(0.0000)" dominant-baseline="middle" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="13">Specification</text>
 <line x1="117.3480" y1="62.5080" x2="125.4680" y2="62.5080" stroke="black" stroke-width="2" fill="none" opacity="1"/>
 <line x1="121.4080" y1="62.5080" x2="695.7370" y2="62.5080" stroke="gray" stroke-width="1" fill="none" opacity="0.45" stroke-dasharray="4"/>
-<rect width="123.07050009165489" height="24" fill="#2563eb" stroke="none" stroke-width="1" transform="translate(121.4080 50.5080) rotate(0.0000)" opacity="0.315" rx="5"/>
-<rect width="123.07050009165489" height="24" fill="#2563eb" stroke="none" stroke-width="1" transform="translate(121.4080 50.5080) rotate(0.0000)" opacity="0.9" rx="5"/>
+<rect width="123.07049999999997" height="24" fill="#2563eb" stroke="none" stroke-width="1" transform="translate(121.4080 50.5080) rotate(0.0000)" opacity="0.315" rx="5"/>
+<rect width="123.07049999999997" height="24" fill="#2563eb" stroke="none" stroke-width="1" transform="translate(121.4080 50.5080) rotate(0.0000)" opacity="0.9" rx="5"/>
 <text fill="white" transform="translate(182.9432 62.5080) rotate(0.0000)" dominant-baseline="middle" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="10.4" font-style="bold">100%</text>
-<rect width="205.1175001527582" height="24" fill="#c2410c" stroke="none" stroke-width="1" transform="translate(203.4550 105.7040) rotate(0.0000)" opacity="0.315" rx="5"/>
-<rect width="164.09400012220655" height="24" fill="#c2410c" stroke="none" stroke-width="1" transform="translate(203.4550 105.7040) rotate(0.0000)" opacity="0.9" rx="5"/>
+<rect width="205.1175" height="24" fill="#c2410c" stroke="none" stroke-width="1" transform="translate(203.4550 105.7040) rotate(0.0000)" opacity="0.315" rx="5"/>
+<rect width="164.09399999999994" height="24" fill="#c2410c" stroke="none" stroke-width="1" transform="translate(203.4550 105.7040) rotate(0.0000)" opacity="0.9" rx="5"/>
 <text fill="white" transform="translate(306.0137 117.7040) rotate(0.0000)" dominant-baseline="middle" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="10.4" font-style="bold">80%</text>
-<rect width="205.11750015275817" height="24" fill="#0f766e" stroke="none" stroke-width="1" transform="translate(326.5255 160.9000) rotate(0.0000)" opacity="0.315" rx="5"/>
-<rect width="102.55875007637911" height="24" fill="#0f766e" stroke="none" stroke-width="1" transform="translate(326.5255 160.9000) rotate(0.0000)" opacity="0.9" rx="5"/>
+<rect width="205.11750000000006" height="24" fill="#0f766e" stroke="none" stroke-width="1" transform="translate(326.5255 160.9000) rotate(0.0000)" opacity="0.315" rx="5"/>
+<rect width="102.55874999999997" height="24" fill="#0f766e" stroke="none" stroke-width="1" transform="translate(326.5255 160.9000) rotate(0.0000)" opacity="0.9" rx="5"/>
 <text fill="white" transform="translate(429.0842 172.9000) rotate(0.0000)" dominant-baseline="middle" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="10.4" font-style="bold">50%</text>
-<rect width="205.11750015275817" height="24" fill="#7c3aed" stroke="none" stroke-width="1" transform="translate(408.5725 216.0960) rotate(0.0000)" opacity="0.315" rx="5"/>
-<rect width="51.27937503818953" height="24" fill="#7c3aed" stroke="none" stroke-width="1" transform="translate(408.5725 216.0960) rotate(0.0000)" opacity="0.9" rx="5"/>
-<text fill="white" transform="translate(511.1313 228.0960) rotate(0.0000)" dominant-baseline="middle" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="10.4" font-style="bold">25%</text>
+<rect width="205.11749999999995" height="24" fill="#7c3aed" stroke="none" stroke-width="1" transform="translate(408.5725 216.0960) rotate(0.0000)" opacity="0.315" rx="5"/>
+<rect width="51.27937499999996" height="24" fill="#7c3aed" stroke="none" stroke-width="1" transform="translate(408.5725 216.0960) rotate(0.0000)" opacity="0.9" rx="5"/>
+<text fill="white" transform="translate(511.1312 228.0960) rotate(0.0000)" dominant-baseline="middle" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="10.4" font-style="bold">25%</text>
 <polygon points="613.6900,272.4920 624.4900,283.2920 613.6900,294.0920 602.8900,283.2920" fill="#d97706" stroke="white" stroke-width="1.0" opacity="0.9"/>
 <line x1="367.5490" y1="310.8900" x2="367.5490" y2="34.9100" stroke="#dc2626" stroke-width="1.8" fill="none" opacity="1" stroke-dasharray="4"/>
 <text fill="black" transform="translate(408.5725 339.0000) rotate(0.0000)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13">Timeline (weeks)</text>
 <text fill="black" transform="translate(21.0440 172.9000) rotate(-90.0000)" dominant-baseline="middle" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="13">Workstream</text>
 <text fill="black" transform="translate(408.5725 25.9400) rotate(0.0000)" dominant-baseline="auto" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14.95">Release roadmap Gantt chart</text>
-<rect width="95.17899986982346" height="15.6" fill="white" stroke="silver" stroke-width="2" transform="translate(566.8416 48.7090) rotate(0.0000)" opacity="0.92" rx="10"/>
-<text textLength="67.8990" lengthAdjust="spacingAndGlyphs" fill="black" transform="translate(586.8416 56.5090) rotate(0.0000)" dominant-baseline="middle" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13">Today (W6)</text>
-<line x1="571.8416" y1="56.5090" x2="581.8416" y2="56.5090" stroke="#dc2626" stroke-width="1.8" fill="none" opacity="1" stroke-dasharray="4"/>
+<rect width="95.179" height="15.6" fill="white" stroke="silver" stroke-width="2" transform="translate(566.8415 48.7090) rotate(0.0000)" opacity="0.92" rx="10"/>
+<text textLength="67.8990" lengthAdjust="spacingAndGlyphs" fill="black" transform="translate(586.8415 56.5090) rotate(0.0000)" dominant-baseline="middle" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13">Today (W6)</text>
+<line x1="571.8415" y1="56.5090" x2="581.8415" y2="56.5090" stroke="#dc2626" stroke-width="1.8" fill="none" opacity="1" stroke-dasharray="4"/>
 </svg>

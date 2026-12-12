@@ -21,7 +21,7 @@ python -m unittest discover -s tests -v
 ```
 
 The `-m` form works from the checkout without requiring an editable install;
-Python still needs the NumPy/PyMuPDF dependencies. After `pip install -e .`,
+Python still needs the NumPy dependency. After `pip install -e .`,
 you may also use the direct script commands shown in the guide.
 
 Paired example illustrations are generated directly from marked Markdown code

@@ -3,14 +3,17 @@
 
 # Keep source and packaging files.
 !/.gitignore
+!/LICENSE
 !/README.md
 !/pyproject.toml
 !/svgflow/
 /svgflow/*
 !/svgflow/__init__.py
+!/svgflow/_base14_metrics.py
 !/svgflow/canvas.py
 !/svgflow/dataframe_plots.py
 !/svgflow/html_report.py
+!/svgflow/presentation.py
 !/svgflow/external_figures.py
 !/svgflow/inkscape_fonts.py
 !/svgflow/text_metrics.py

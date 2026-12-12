@@ -36,9 +36,9 @@
 <text fill="black" transform="translate(370.0025 368.0000) rotate(0.0000)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14">Time</text>
 <text fill="black" transform="translate(22.7840 187.3525) rotate(-90.0000)" dominant-baseline="middle" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14">Response</text>
 <text fill="black" transform="translate(370.0025 27.3200) rotate(0.0000)" dominant-baseline="auto" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="16.1">An uncertainty band and a threshold</text>
-<rect width="90.50399931907654" height="50.39999999999999" fill="white" stroke="silver" stroke-width="2" transform="translate(90.9673 272.2878) rotate(0.0000)" opacity="0.92" rx="10"/>
-<text fill="black" transform="translate(110.9673 280.6877) rotate(0.0000)" dominant-baseline="middle" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="14"><tspan x="0" dy="0.0000em" textLength="62.6640" lengthAdjust="spacingAndGlyphs">±0.5 band</tspan><tspan x="0" dy="1.2em" textLength="35.0140" lengthAdjust="spacingAndGlyphs">mean</tspan><tspan x="0" dy="1.2em" textLength="57.5820" lengthAdjust="spacingAndGlyphs">threshold</tspan></text>
-<use xlink:href="#square" transform="translate(100.9673 280.6877) scale(1.0000 1.0000)" stroke="none" fill="royalblue"/>
-<line x1="95.9673" y1="297.4878" x2="105.9673" y2="297.4878" stroke="royalblue" stroke-width="3" fill="none" opacity="1"/>
-<line x1="95.9673" y1="314.2878" x2="105.9673" y2="314.2878" stroke="firebrick" stroke-width="1.5" fill="none" opacity="1" stroke-dasharray="4"/>
+<rect width="90.504" height="50.39999999999999" fill="white" stroke="silver" stroke-width="2" transform="translate(90.9674 272.2878) rotate(0.0000)" opacity="0.92" rx="10"/>
+<text fill="black" transform="translate(110.9674 280.6877) rotate(0.0000)" dominant-baseline="middle" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="14"><tspan x="0" dy="0.0000em" textLength="62.6640" lengthAdjust="spacingAndGlyphs">±0.5 band</tspan><tspan x="0" dy="1.2em" textLength="35.0140" lengthAdjust="spacingAndGlyphs">mean</tspan><tspan x="0" dy="1.2em" textLength="57.5820" lengthAdjust="spacingAndGlyphs">threshold</tspan></text>
+<use xlink:href="#square" transform="translate(100.9674 280.6877) scale(1.0000 1.0000)" stroke="none" fill="royalblue"/>
+<line x1="95.9674" y1="297.4878" x2="105.9674" y2="297.4878" stroke="royalblue" stroke-width="3" fill="none" opacity="1"/>
+<line x1="95.9674" y1="314.2878" x2="105.9674" y2="314.2878" stroke="firebrick" stroke-width="1.5" fill="none" opacity="1" stroke-dasharray="4"/>
 </svg>

@@ -60,7 +60,7 @@ The tab bar appears only when the report has more than one tab.
 | Option | Meaning |
 | --- | --- |
 | `kind` | `"line"` (default), `"scatter"`, `"line+markers"`, `"step"`, `"bar"` (grouped when there are several `y`) |
-| `width`, `height`, `style` | SVG size and `PlotStyle` of each plot |
+| `width`, `height`, `theme`, `style` | SVG size, preset name (any `PlotStyle.themes()` or `SlideStyle.themes()`, including dark `"midnight"`, `"carbon"`, `"dracula"`), or custom `PlotStyle` |
 | `title` | `None` = automatic (the keys the menus do not show), `""`, a format string such as `"{region}: {product}"`, or `callable(key_dict)` |
 | `xlabel`, `ylabel` | Axis labels; default to the column names (pass `""` for none) |
 | `sharex`, `sharey`, `x_range`, `y_range` | Common or explicit axis ranges |

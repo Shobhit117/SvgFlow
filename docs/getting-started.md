@@ -4,8 +4,8 @@
 
 ## Install
 
-SvgFlow requires Python 3.10+, NumPy 1.23+, and PyMuPDF 1.24.3+.
-The package declares these Python dependencies, so pip installs them together:
+SvgFlow requires Python 3.10+ and NumPy 1.23+ (no other Python packages needed).
+The package declares NumPy as its dependency, so pip installs them together:
 
 ```bash
 python -m pip install svgflow

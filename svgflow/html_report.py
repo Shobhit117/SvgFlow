@@ -198,6 +198,25 @@ _JS = r"""
 """
 
 
+def build_html_page(title: str, css: str, fonts: set[str], body: str, payload: dict[str, Any], js: str) -> str:
+    """Assemble a standalone UTF-8 HTML document with inline styles, font faces, JSON data and script."""
+    # Escaping "<" keeps "</script>" (and "<!--") inside data from ending the script block.
+    data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
+    safe_title = html.escape(title)
+    return (
+        "<!DOCTYPE html>\n"
+        '<html lang="en">\n<head>\n<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        f'<meta name="generator" content="SvgFlow">\n<title>{safe_title}</title>\n'
+        f"<style>{css}</style>\n"
+        f'<style id="sf-fonts">{font_face_css(fonts)}</style>\n'
+        f"</head>\n<body>\n{body}\n"
+        f'<script id="sf-data" type="application/json">{data}</script>\n'
+        f"<script>{js}</script>\n"
+        "</body>\n</html>\n"
+    )
+
+
 class HtmlReport:
     """A single, self-contained interactive HTML page of plots.
 
@@ -252,27 +271,16 @@ class HtmlReport:
         if not self._tabs:
             raise ValueError("the report has no tabs; call addTab first")
         payload, fonts = self._payload()
-        # Escaping "<" keeps "</script>" (and "<!--") inside data from ending the script block.
-        data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
         title = html.escape(self.title)
         desc = f'\n<p class="sf-desc">{html.escape(self.description)}</p>' if self.description else ""
         footer = f"\n<footer>{html.escape(self.footer)}</footer>" if self.footer else ""
-        return (
-            "<!DOCTYPE html>\n"
-            '<html lang="en">\n<head>\n<meta charset="utf-8">\n'
-            '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-            f'<meta name="generator" content="SvgFlow">\n<title>{title}</title>\n'
-            f"<style>{_CSS}</style>\n"
-            f'<style id="sf-fonts">{font_face_css(fonts)}</style>\n'
-            "</head>\n<body>\n"
+        body = (
             f"<header>\n<h1>{title}</h1>{desc}\n</header>\n"
             '<nav class="sf-tabs" id="sf-tabs" role="tablist" hidden></nav>\n'
             '<main id="sf-main"></main>'
-            f"{footer}\n"
-            f'<script id="sf-data" type="application/json">{data}</script>\n'
-            f"<script>{_JS}</script>\n"
-            "</body>\n</html>\n"
+            f"{footer}"
         )
+        return build_html_page(self.title, _CSS, fonts, body, payload, _JS)
 
     def save(self, filename: str | os.PathLike[str]) -> None:
         """Write :meth:`toHtml` to a UTF-8 file (parent directories must exist)."""

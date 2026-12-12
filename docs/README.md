@@ -33,6 +33,7 @@ flow edges. Read the guides below for each ingredient.
 | [Plotting](plotting.md) | Lines, scatter, bars, axes, ticks, legends, annotations and layout |
 | [Figures and subplots](figures.md) | Grids, spanning cells, ratios, common styles, cross-panel annotations |
 | [Interactive HTML reports](html-reports.md) | One plot per key combination of a table, hierarchical drop-downs, tabs, single-file output |
+| [HTML presentations](presentations.md) | Single-file SVG slide decks mixing bullets, plots and flow diagrams |
 | [Flow diagrams](flow-diagrams.md) | Node shapes, styles, curved edges, ports, elbow routing and loops |
 | [Composition, LaTeX and export](composition-and-export.md) | Importing SVGs, math, external programs, PNG/PDF output |
 | [Recipes](recipes.md) | Data bands, grouped/stacked bars, thresholds, category labels, reusable assets |
@@ -52,6 +53,7 @@ is easy to confuse, especially `height` before `width`.
 | [Figure](api/figure.md) | Grid construction and coordinate conversion |
 | [Flow and FlowStyle](api/flow.md) | Nodes, edges, routing and diagram style defaults |
 | [DataFramePlots and HtmlReport](api/report.md) | Table-to-plots grouping and single-file interactive HTML pages |
+| [SlideStyle, Slide and Presentation](api/presentation.md) | Slide layout helpers, themes and single-file HTML slide decks |
 | [Fonts and external helpers](api/helpers.md) | All other package exports and supporting font APIs |
 
 ## Run the examples

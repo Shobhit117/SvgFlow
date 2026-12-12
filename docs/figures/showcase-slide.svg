@@ -1,0 +1,89 @@
+<svg width="1280" height="720" viewBox="0 0 1280 720" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<path id="sp0_arrow_stealth" d="M0 0 L-10 -4.5 L-7 0 L-10 4.5 Z"/>
+<rect id="sp1_square" height="9" width="9" x="-4.5" y="-4.5"/>
+</defs>
+<rect width="1280" height="720" fill="#ffffff" stroke="none"/>
+<text fill="#0c4a6e" transform="translate(48.0000 48.0000) rotate(0.0000)" dominant-baseline="hanging" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="34" font-weight="bold">End-to-End Forecasting Pipeline</text>
+<text fill="#0369a1" transform="translate(48.0000 92.0800) rotate(0.0000)" dominant-baseline="hanging" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="18">Flow diagram, wrapped bullets and shaded plot composed in one Slide SVG</text>
+<line x1="48.0000" y1="126.8200" x2="1232.0000" y2="126.8200" stroke="#bae6fd" stroke-width="1.5" fill="none" opacity="1"/>
+<line x1="48.0000" y1="126.8200" x2="104.0000" y2="126.8200" stroke="#0284c7" stroke-width="3.5" fill="none" opacity="1"/>
+<text fill="#64748b" transform="translate(48.0000 695.0400) rotate(0.0000)" dominant-baseline="middle" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="13.0">SvgFlow Presentation · Single-file HTML deck</text>
+<g transform="translate(48.0000 146.5400)">
+<rect width="200" height="72" fill="aliceblue" stroke="#2563eb" stroke-width="2" transform="translate(50.0000 64.8941) rotate(0.0000)" opacity="1" rx="12"/>
+<text fill="#1e3a8a" transform="translate(150.0000 100.8941) rotate(0.0000)" dominant-baseline="middle" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="16">Order History</text>
+<rect width="200" height="72" fill="aliceblue" stroke="#2563eb" stroke-width="2" transform="translate(340.0000 64.8941) rotate(0.0000)" opacity="1" rx="12"/>
+<text fill="#1e3a8a" transform="translate(440.0000 100.8941) rotate(0.0000)" dominant-baseline="middle" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="16"><tspan x="0" dy="-0.6000em">Daily Demand</tspan><tspan x="0" dy="1.2em">PMF</tspan></text>
+<rect width="200" height="72" fill="aliceblue" stroke="#2563eb" stroke-width="2" transform="translate(640.0000 64.8941) rotate(0.0000)" opacity="1" rx="12"/>
+<text fill="#1e3a8a" transform="translate(740.0000 100.8941) rotate(0.0000)" dominant-baseline="middle" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="16"><tspan x="0" dy="-0.6000em">Lead-Time</tspan><tspan x="0" dy="1.2em">Convolution</tspan></text>
+<rect width="200" height="72" fill="aliceblue" stroke="#2563eb" stroke-width="2" transform="translate(930.0000 64.8941) rotate(0.0000)" opacity="1" rx="12"/>
+<text fill="#1e3a8a" transform="translate(1030.0000 100.8941) rotate(0.0000)" dominant-baseline="middle" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="16"><tspan x="0" dy="-0.6000em">Reorder Point</tspan><tspan x="0" dy="1.2em">(p95 / p99)</tspan></text>
+<line x1="250.0000" y1="100.8941" x2="335.0000" y2="100.8941" stroke="#0f766e" stroke-width="2" fill="none" opacity="1"/>
+<use xlink:href="#sp0_arrow_stealth" transform="translate(340.0000 100.8941) rotate(0.0000) scale(1.0000 1.0000)" fill="#0f766e" stroke="none" opacity="1"/>
+<line x1="540.0000" y1="100.8941" x2="635.0000" y2="100.8941" stroke="#0f766e" stroke-width="2" fill="none" opacity="1"/>
+<use xlink:href="#sp0_arrow_stealth" transform="translate(640.0000 100.8941) rotate(0.0000) scale(1.0000 1.0000)" fill="#0f766e" stroke="none" opacity="1"/>
+<line x1="840.0000" y1="100.8941" x2="925.0000" y2="100.8941" stroke="#0f766e" stroke-width="2" fill="none" opacity="1"/>
+<use xlink:href="#sp0_arrow_stealth" transform="translate(930.0000 100.8941) rotate(0.0000) scale(1.0000 1.0000)" fill="#0f766e" stroke="none" opacity="1"/>
+</g>
+<rect width="527.7391304347826" height="291.4718181818182" fill="#f0f9ff" stroke="#bae6fd" stroke-width="1.5" transform="translate(48.0000 372.3282) rotate(0.0000)" opacity="1" rx="12"/>
+<text fill="#0c4a6e" transform="translate(72.0000 396.3282) rotate(0.0000)" dominant-baseline="hanging" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="22" font-weight="bold">Key Takeaways</text>
+<circle cx="79.0000" cy="442.4282" r="3.2000" fill="#0284c7" stroke="none" stroke-width="1" opacity="1"/>
+<text fill="#0f172a" transform="translate(93.0000 434.8282) rotate(0.0000)" dominant-baseline="hanging" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="20.0"><tspan x="0" dy="0.0000em">Daily demand and stochastic lead time are</tspan><tspan x="0" dy="1.38em">estimated independently.</tspan></text>
+<circle cx="79.0000" cy="507.2282" r="3.2000" fill="#0284c7" stroke="none" stroke-width="1" opacity="1"/>
+<text fill="#0f172a" transform="translate(93.0000 499.6282) rotate(0.0000)" dominant-baseline="hanging" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="20.0">Exact compound tail via FFT convolution:</text>
+<circle cx="105.3000" cy="539.3482" r="2.3400" fill="none" stroke="#0284c7" stroke-width="1.6" opacity="1"/>
+<text fill="#0f172a" transform="translate(117.9000 532.5082) rotate(0.0000)" dominant-baseline="hanging" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="18.0">41% lower p95 quantile error</text>
+<circle cx="105.3000" cy="573.7882" r="2.3400" fill="none" stroke="#0284c7" stroke-width="1.6" opacity="1"/>
+<text fill="#0f172a" transform="translate(117.9000 566.9482) rotate(0.0000)" dominant-baseline="hanging" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="18.0">Under 2 ms per SKU in pure Python</text>
+<circle cx="79.0000" cy="608.9882" r="3.2000" fill="#0284c7" stroke="none" stroke-width="1" opacity="1"/>
+<text fill="#0f172a" transform="translate(93.0000 601.3882) rotate(0.0000)" dominant-baseline="hanging" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="20.0"><tspan x="0" dy="0.0000em">Exported as a zero-dependency single-file HTML</tspan><tspan x="0" dy="1.38em">slide deck.</tspan></text>
+<g transform="translate(603.7391 372.3282)">
+<line x1="81.0870" y1="243.5718" x2="81.0870" y2="31.7300" stroke="black" stroke-width="2" fill="none" opacity="1"/>
+<line x1="76.7120" y1="239.1968" x2="607.9969" y2="239.1968" stroke="black" stroke-width="2" fill="none" opacity="1"/>
+<text fill="black" transform="translate(81.0870 248.4718) rotate(0.0000)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14">80</text>
+<text fill="black" transform="translate(147.9665 248.4718) rotate(0.0000)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14">82.5</text>
+<line x1="147.9665" y1="234.8218" x2="147.9665" y2="243.5718" stroke="black" stroke-width="2" fill="none" opacity="1"/>
+<line x1="147.9665" y1="239.1968" x2="147.9665" y2="36.9800" stroke="gray" stroke-width="1" fill="none" opacity="0.45" stroke-dasharray="4"/>
+<text fill="black" transform="translate(214.8459 248.4718) rotate(0.0000)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14">85</text>
+<line x1="214.8459" y1="234.8218" x2="214.8459" y2="243.5718" stroke="black" stroke-width="2" fill="none" opacity="1"/>
+<line x1="214.8459" y1="239.1968" x2="214.8459" y2="36.9800" stroke="gray" stroke-width="1" fill="none" opacity="0.45" stroke-dasharray="4"/>
+<text fill="black" transform="translate(281.7254 248.4718) rotate(0.0000)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14">87.5</text>
+<line x1="281.7254" y1="234.8218" x2="281.7254" y2="243.5718" stroke="black" stroke-width="2" fill="none" opacity="1"/>
+<line x1="281.7254" y1="239.1968" x2="281.7254" y2="36.9800" stroke="gray" stroke-width="1" fill="none" opacity="0.45" stroke-dasharray="4"/>
+<text fill="black" transform="translate(348.6049 248.4718) rotate(0.0000)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14">90</text>
+<line x1="348.6049" y1="234.8218" x2="348.6049" y2="243.5718" stroke="black" stroke-width="2" fill="none" opacity="1"/>
+<line x1="348.6049" y1="239.1968" x2="348.6049" y2="36.9800" stroke="gray" stroke-width="1" fill="none" opacity="0.45" stroke-dasharray="4"/>
+<text fill="black" transform="translate(415.4844 248.4718) rotate(0.0000)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14">92.5</text>
+<line x1="415.4844" y1="234.8218" x2="415.4844" y2="243.5718" stroke="black" stroke-width="2" fill="none" opacity="1"/>
+<line x1="415.4844" y1="239.1968" x2="415.4844" y2="36.9800" stroke="gray" stroke-width="1" fill="none" opacity="0.45" stroke-dasharray="4"/>
+<text fill="black" transform="translate(482.3638 248.4718) rotate(0.0000)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14">95</text>
+<line x1="482.3638" y1="234.8218" x2="482.3638" y2="243.5718" stroke="black" stroke-width="2" fill="none" opacity="1"/>
+<line x1="482.3638" y1="239.1968" x2="482.3638" y2="36.9800" stroke="gray" stroke-width="1" fill="none" opacity="0.45" stroke-dasharray="4"/>
+<text fill="black" transform="translate(549.2433 248.4718) rotate(0.0000)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14">97.5</text>
+<line x1="549.2433" y1="234.8218" x2="549.2433" y2="243.5718" stroke="black" stroke-width="2" fill="none" opacity="1"/>
+<line x1="549.2433" y1="239.1968" x2="549.2433" y2="36.9800" stroke="gray" stroke-width="1" fill="none" opacity="0.45" stroke-dasharray="4"/>
+<text fill="black" transform="translate(71.8120 227.9626) rotate(0.0000)" dominant-baseline="middle" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="14">50</text>
+<line x1="76.7120" y1="227.9626" x2="85.4620" y2="227.9626" stroke="black" stroke-width="2" fill="none" opacity="1"/>
+<line x1="81.0870" y1="227.9626" x2="602.7469" y2="227.9626" stroke="gray" stroke-width="1" fill="none" opacity="0.45" stroke-dasharray="4"/>
+<text fill="black" transform="translate(71.8120 171.7912) rotate(0.0000)" dominant-baseline="middle" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="14">100</text>
+<line x1="76.7120" y1="171.7912" x2="85.4620" y2="171.7912" stroke="black" stroke-width="2" fill="none" opacity="1"/>
+<line x1="81.0870" y1="171.7912" x2="602.7469" y2="171.7912" stroke="gray" stroke-width="1" fill="none" opacity="0.45" stroke-dasharray="4"/>
+<text fill="black" transform="translate(71.8120 115.6199) rotate(0.0000)" dominant-baseline="middle" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="14">150</text>
+<line x1="76.7120" y1="115.6199" x2="85.4620" y2="115.6199" stroke="black" stroke-width="2" fill="none" opacity="1"/>
+<line x1="81.0870" y1="115.6199" x2="602.7469" y2="115.6199" stroke="gray" stroke-width="1" fill="none" opacity="0.45" stroke-dasharray="4"/>
+<text fill="black" transform="translate(71.8120 59.4485) rotate(0.0000)" dominant-baseline="middle" text-anchor="end" font-family="Helvetica, Arial, sans-serif" font-size="14">200</text>
+<line x1="76.7120" y1="59.4485" x2="85.4620" y2="59.4485" stroke="black" stroke-width="2" fill="none" opacity="1"/>
+<line x1="81.0870" y1="59.4485" x2="602.7469" y2="59.4485" stroke="gray" stroke-width="1" fill="none" opacity="0.45" stroke-dasharray="4"/>
+<polygon points="81.0870,222.3454 98.6140,220.5259 116.1411,218.6003 133.6681,216.5685 151.1951,214.4307 168.7222,212.1868 186.2492,209.8368 203.7762,207.3807 221.3033,204.8186 238.8303,202.1503 256.3573,199.3759 273.8844,196.4955 291.4114,193.5090 308.9384,190.4163 326.4655,187.2176 343.9925,183.9128 361.5195,180.5019 379.0466,176.9849 396.5736,173.3618 414.1006,169.6326 431.6277,165.7974 449.1547,161.8560 466.6817,157.8086 484.2088,153.6550 501.7358,149.3954 519.2628,145.0297 536.7899,140.5579 554.3169,135.9800 571.8439,131.2960 589.3710,126.5059 589.3710,46.0348 571.8439,56.7053 554.3169,67.0479 536.7899,77.0626 519.2628,86.7494 501.7358,96.1083 484.2088,105.1392 466.6817,113.8422 449.1547,122.2173 431.6277,130.2645 414.1006,137.9838 396.5736,145.3751 379.0466,152.4385 361.5195,159.1740 343.9925,165.5816 326.4655,171.6613 308.9384,177.4131 291.4114,182.8369 273.8844,187.9328 256.3573,192.7008 238.8303,197.1409 221.3033,201.2531 203.7762,205.0374 186.2492,208.4937 168.7222,211.6221 151.1951,214.4226 133.6681,216.8952 116.1411,219.0398 98.6140,220.8566 81.0870,222.3454" fill="#03045e" stroke="none" stroke-width="1" opacity="0.18"/>
+<path d="M81.0870 222.3454 L98.6140 220.8566 L116.1411 219.0398 L133.6681 216.8952 L151.1951 214.4226 L168.7222 211.6221 L186.2492 208.4937 L203.7762 205.0374 L221.3033 201.2531 L238.8303 197.1409 L256.3573 192.7008 L273.8844 187.9328 L291.4114 182.8369 L308.9384 177.4131 L326.4655 171.6613 L343.9925 165.5816 L361.5195 159.1740 L379.0466 152.4385 L396.5736 145.3751 L414.1006 137.9838 L431.6277 130.2645 L449.1547 122.2173 L466.6817 113.8422 L484.2088 105.1392 L501.7358 96.1083 L519.2628 86.7494 L536.7899 77.0626 L554.3169 67.0479 L571.8439 56.7053 L589.3710 46.0348" stroke="#0077b6" stroke-width="2.8" fill="none" opacity="1"/>
+<path d="M81.0870 222.3454 L98.6140 220.5259 L116.1411 218.6003 L133.6681 216.5685 L151.1951 214.4307 L168.7222 212.1868 L186.2492 209.8368 L203.7762 207.3807 L221.3033 204.8186 L238.8303 202.1503 L256.3573 199.3759 L273.8844 196.4955 L291.4114 193.5090 L308.9384 190.4163 L326.4655 187.2176 L343.9925 183.9128 L361.5195 180.5019 L379.0466 176.9849 L396.5736 173.3618 L414.1006 169.6326 L431.6277 165.7974 L449.1547 161.8560 L466.6817 157.8086 L484.2088 153.6550 L501.7358 149.3954 L519.2628 145.0297 L536.7899 140.5579 L554.3169 135.9800 L571.8439 131.2960 L589.3710 126.5059" stroke="#00b4d8" stroke-width="2.4" fill="none" opacity="1" stroke-dasharray="4"/>
+<text fill="black" transform="translate(341.9169 269.4718) rotate(0.0000)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14">Target service level (%)</text>
+<text fill="black" transform="translate(34.4600 138.0884) rotate(-90.0000)" dominant-baseline="middle" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="14">Reorder point (units)</text>
+<text fill="black" transform="translate(341.9169 27.3200) rotate(0.0000)" dominant-baseline="auto" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="16.1">Safety stock curve</text>
+<rect width="137.558" height="50.39999999999999" fill="white" stroke="silver" stroke-width="2" transform="translate(102.1700 47.0908) rotate(0.0000)" opacity="0.92" rx="10"/>
+<text fill="black" transform="translate(122.1700 55.4908) rotate(0.0000)" dominant-baseline="middle" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="14"><tspan x="0" dy="0.0000em" textLength="45.1360" lengthAdjust="spacingAndGlyphs">tail gap</tspan><tspan x="0" dy="1.2em" textLength="108.1640" lengthAdjust="spacingAndGlyphs">exact convolution</tspan><tspan x="0" dy="1.2em" textLength="109.7180" lengthAdjust="spacingAndGlyphs">Gaussian approx.</tspan></text>
+<use xlink:href="#sp1_square" transform="translate(112.1700 55.4908) scale(1.0000 1.0000)" stroke="none" fill="#03045e"/>
+<line x1="107.1700" y1="72.2908" x2="117.1700" y2="72.2908" stroke="#0077b6" stroke-width="2.8" fill="none" opacity="1"/>
+<line x1="107.1700" y1="89.0908" x2="117.1700" y2="89.0908" stroke="#00b4d8" stroke-width="2.4" fill="none" opacity="1" stroke-dasharray="4"/>
+</g>
+</svg>

@@ -34,8 +34,14 @@ NodeShape: TypeAlias = tuple[Any, ...] | str
 Port: TypeAlias = Literal["N", "S", "E", "W"]
 ArrowStyle: TypeAlias = Literal["curved", "open", "triangle", "stealth"]
 Directed: TypeAlias = bool | Literal["start", "end", "both"]
-PaletteName: TypeAlias = Literal["default", "vibrant", "pastel", "colorblind", "ocean", "warm", "monochrome"]
-FlowThemeName: TypeAlias = Literal["default", "ocean", "forest", "sunset", "slate", "lavender", "minimal"]
+PaletteName: TypeAlias = Literal[
+    "default", "vibrant", "pastel", "colorblind", "ocean", "warm", "monochrome",
+    "forest", "lavender", "rose", "sunset", "nord", "earth", "solarized", "neon",
+]
+FlowThemeName: TypeAlias = Literal[
+    "default", "ocean", "forest", "sunset", "slate", "lavender", "minimal",
+    "rose", "nord", "earth", "solarized", "midnight", "carbon", "dracula",
+]
 
 PALETTES: dict[str, tuple[Color, ...]] = {
     "default": ("#2563eb", "#c2410c", "#0f766e", "#7c3aed", "#d97706", "#db2777", "#16a34a", "#475569"),
@@ -45,6 +51,14 @@ PALETTES: dict[str, tuple[Color, ...]] = {
     "ocean": ("#03045e", "#0077b6", "#00b4d8", "#48cae4", "#0f766e", "#2dd4bf", "#1d4ed8", "#64748b"),
     "warm": ("#9b2226", "#ae2012", "#bb3e03", "#ca6702", "#ee9b00", "#e9d8a6", "#7f5539", "#bc6c25"),
     "monochrome": ("#111827", "#374151", "#6b7280", "#9ca3af", "#4b5563", "#d1d5db"),
+    "forest": ("#15803d", "#0f766e", "#65a30d", "#047857", "#b45309", "#0284c7", "#4d7c0f", "#334155"),
+    "lavender": ("#6d28d9", "#db2777", "#4f46e5", "#9333ea", "#0d9488", "#e11d48", "#2563eb", "#64748b"),
+    "rose": ("#e11d48", "#9f1239", "#db2777", "#c2410c", "#7c3aed", "#0284c7", "#be185d", "#64748b"),
+    "sunset": ("#c2410c", "#e11d48", "#d97706", "#7c2d12", "#9333ea", "#ea580c", "#0284c7", "#57534e"),
+    "nord": ("#5e81ac", "#bf616a", "#a3be8c", "#ebcb8b", "#b48ead", "#88c0d0", "#d08770", "#4c566a"),
+    "earth": ("#8c4a27", "#2f5d62", "#6b705c", "#b5838d", "#c99700", "#4a5759", "#7f5539", "#3d405b"),
+    "solarized": ("#268bd2", "#dc322f", "#859900", "#b58900", "#6c71c4", "#2aa198", "#cb4b16", "#d33682"),
+    "neon": ("#38bdf8", "#f472b6", "#34d399", "#fbbf24", "#a78bfa", "#fb7185", "#22d3ee", "#a3e635"),
 }
 
 FLOW_THEMES: dict[str, dict[str, Any]] = {
@@ -96,6 +110,62 @@ FLOW_THEMES: dict[str, dict[str, Any]] = {
         "edge_color": "dimgray",
         "edge_text_color": "black",
         "arrow_style": "open",
+    },
+    "rose": {
+        "node_color": "#fff1f2",
+        "node_border": "#e11d48",
+        "text_color": "#881337",
+        "edge_color": "#be123c",
+        "edge_text_color": "#4c0519",
+        "arrow_style": "stealth",
+    },
+    "nord": {
+        "node_color": "#eceff4",
+        "node_border": "#5e81ac",
+        "text_color": "#2e3440",
+        "edge_color": "#4c566a",
+        "edge_text_color": "#2e3440",
+        "arrow_style": "stealth",
+    },
+    "earth": {
+        "node_color": "#faf6f0",
+        "node_border": "#8c4a27",
+        "text_color": "#3e2723",
+        "edge_color": "#5c4033",
+        "edge_text_color": "#292524",
+        "arrow_style": "stealth",
+    },
+    "solarized": {
+        "node_color": "#eee8d5",
+        "node_border": "#268bd2",
+        "text_color": "#073642",
+        "edge_color": "#586e75",
+        "edge_text_color": "#073642",
+        "arrow_style": "stealth",
+    },
+    "midnight": {
+        "node_color": "#1e293b",
+        "node_border": "#38bdf8",
+        "text_color": "#f8fafc",
+        "edge_color": "#94a3b8",
+        "edge_text_color": "#e2e8f0",
+        "arrow_style": "stealth",
+    },
+    "carbon": {
+        "node_color": "#27272a",
+        "node_border": "#10b981",
+        "text_color": "#fafafa",
+        "edge_color": "#a1a1aa",
+        "edge_text_color": "#e4e4e7",
+        "arrow_style": "stealth",
+    },
+    "dracula": {
+        "node_color": "#2a2640",
+        "node_border": "#c084fc",
+        "text_color": "#f8f8f2",
+        "edge_color": "#bdb6d8",
+        "edge_text_color": "#f8f8f2",
+        "arrow_style": "stealth",
     },
 }
 
@@ -1135,11 +1205,13 @@ class PlotStyle:
       the last tick and its grid line never touch the arrowhead.
     """
 
-    def __init__(self, tick_size: Number = 16, label_size: Number = 16, title_size: Number = 18, *, tick_length: Number = 10, tick_pad: Number = 0.35, label_pad: Number = 0.5, title_pad: Number = 0.6, outer_pad: Number = 8, line_height: Number = 1.2, axis_gap: Number = 6, palette: PaletteName | Sequence[Color] = "default") -> None:
-        """Set text sizes, notch length and outer padding in user units.
+    def __init__(self, tick_size: Number = 16, label_size: Number = 16, title_size: Number = 18, *, tick_length: Number = 10, tick_pad: Number = 0.35, label_pad: Number = 0.5, title_pad: Number = 0.6, outer_pad: Number = 8, line_height: Number = 1.2, axis_gap: Number = 6, palette: PaletteName | Sequence[Color] = "default", ink_color: Color = "black", grid_color: Color = "gray", legend_bg: Color = "white", legend_border: Color = "silver") -> None:
+        """Set text sizes, notch length, colors and outer padding in user units.
 
         ``tick_pad``, ``label_pad`` and ``title_pad`` are font-size multipliers;
         ``line_height`` is used in text extent and automatic margin estimates.
+        ``ink_color``, ``grid_color``, ``legend_bg`` and ``legend_border`` supply
+        default axis/text, gridline and legend-box colors (for dark or tinted themes).
         See :class:`PlotStyle` for the spacing conventions.
         """
         self.tick_size = tick_size
@@ -1153,6 +1225,10 @@ class PlotStyle:
         self.line_height = line_height
         self.axis_gap = axis_gap
         self.palette = self._resolvePalette(palette)
+        self.ink_color = ink_color
+        self.grid_color = grid_color
+        self.legend_bg = legend_bg
+        self.legend_border = legend_border
 
     @staticmethod
     def _resolvePalette(palette: PaletteName | Sequence[Color]) -> tuple[Color, ...]:
@@ -1167,11 +1243,18 @@ class PlotStyle:
         return colors
 
     @classmethod
+    def themes(cls) -> list[str]:
+        """Return all built-in plot palette preset names."""
+        return list(PALETTES)
+
+    @classmethod
     def theme(cls, name: PaletteName = "default", base_size: Number | None = None, **overrides: Any) -> "PlotStyle":
         """Build a style using a named color palette preset (optionally scaled to ``base_size``).
 
         Available presets in :data:`PALETTES`: ``"default"``, ``"vibrant"``,
-        ``"pastel"``, ``"colorblind"``, ``"ocean"``, ``"warm"``, ``"monochrome"``.
+        ``"pastel"``, ``"colorblind"``, ``"ocean"``, ``"warm"``, ``"monochrome"``,
+        ``"forest"``, ``"lavender"``, ``"rose"``, ``"sunset"``, ``"nord"``,
+        ``"earth"``, ``"solarized"``, ``"neon"``.
         """
         if name not in PALETTES:
             raise ValueError(f"unknown theme {name!r}; available themes: {', '.join(PALETTES)}")
@@ -1367,17 +1450,19 @@ class Plot(Canvas):
         gap = self.style.axis_gap
         return gap + self._arrowLength(thickness, arrow_size, arrow_style) if directed else gap
 
-    def addAxes(self, color: Color = "black", thickness: Number = 1, directed: bool = False, *, arrow_size: Number = 1, arrow_style: ArrowStyle | None = None) -> None:
+    def addAxes(self, color: Color | None = None, thickness: Number = 1, directed: bool = False, *, arrow_size: Number = 1, arrow_style: ArrowStyle | None = None) -> None:
         """Draw axes along the bottom and left plot boundaries.
 
         Axes do not move to data value zero when the ranges include negatives.
         ``directed=True`` adds arrowheads; no ticks or grid lines are added.
+        ``color`` defaults to ``style.ink_color``.
 
         Each axis extends past the plot area by ``style.axis_gap`` plus the
         arrowhead length, so ticks and grid lines at the range maxima always
         end before the arrowhead starts. Both axes cross by half a tick notch
         at the origin.
         """
+        color = self.style.ink_color if color is None else color
         overhang = self._axisOverhang(directed, thickness, arrow_size, arrow_style)
         tail = self.style.tick_length / 2
         x_end = self.width - self.m_x + overhang
@@ -1387,19 +1472,20 @@ class Plot(Canvas):
         self.addLine(x1 = self.O_x, x2 = self.O_x, y1 = self.O_y + tail, y2 = y_end, color = color, thickness = thickness, directed=directed, arrow_size=arrow_size, arrow_style=arrow_style)
         self.addLine(y1 = self.O_y, y2 = self.O_y, x1 = self.O_x - tail, x2 = x_end, color = color, thickness = thickness, directed=directed, arrow_size=arrow_size, arrow_style=arrow_style)
 
-    def addTicksX(self, labels: Iterable[tuple[Number, Any]], color: Color = "black", notch_thickness: Number = 2, notch_length: Number | None = None, rotation: Number = 0, text_anchor: TextAnchor | None = None, text_size: Number | None = None, grid: bool = True, *, pad: Number | None = None) -> None:
+    def addTicksX(self, labels: Iterable[tuple[Number, Any]], color: Color | None = None, notch_thickness: Number = 2, notch_length: Number | None = None, rotation: Number = 0, text_anchor: TextAnchor | None = None, text_size: Number | None = None, grid: bool = True, *, pad: Number | None = None) -> None:
         """Add x-axis tick labels and optional vertical grid lines.
 
         Labels are placed ``pad`` below the outer end of the notch (default:
         ``style.tick_pad`` x font size). Rotated labels are anchored at their
         end (negative rotation) or start (positive rotation) so they hang off
-        the tick without overlapping the axis. ``text_size``/``notch_length``
+        the tick without overlapping the axis. ``text_size``/``notch_length``/``color``
         default to the plot's :class:`PlotStyle`.
 
         ``labels`` is an iterable of ``(data_value, display_text)`` pairs.
         Explicit ``pad`` uses user units. The minimum-range tick has a label
         but no notch/grid line. Draw ticks before :meth:`addAxisLabels`.
         """
+        color = self.style.ink_color if color is None else color
         size = self.style.tick_size if text_size is None else text_size
         notch_length = self.style.tick_length if notch_length is None else notch_length
         pad = self.style.tick_pad * size if pad is None else pad
@@ -1423,20 +1509,22 @@ class Plot(Canvas):
             if x != self._x:
                 self.addLine(x1 = x_tick, x2 = x_tick, y1 = y_tick - notch_length / 2, y2 = y_tick + notch_length / 2, color = color, thickness = notch_thickness)
                 if grid:
-                    self.addLine(x1 = x_tick, x2 = x_tick, y1 = self.O_y, y2 = self.m_y, color = "gray", thickness = 1, dashed = True, opacity = 0.45)
+                    self.addLine(x1 = x_tick, x2 = x_tick, y1 = self.O_y, y2 = self.m_y, color = self.style.grid_color, thickness = 1, dashed = True, opacity = 0.45)
         self._recordTickExtent('x', extent)
 
-    def addTicksY(self, labels: Iterable[tuple[Number, Any]], color: Color = "black", notch_thickness: Number = 2, notch_length: Number | None = None, rotation: Number = 0, text_baseline: TextBaseline = "middle", text_size: Number | None = None, grid: bool = True, *, pad: Number | None = None) -> None:
+    def addTicksY(self, labels: Iterable[tuple[Number, Any]], color: Color | None = None, notch_thickness: Number = 2, notch_length: Number | None = None, rotation: Number = 0, text_baseline: TextBaseline = "middle", text_size: Number | None = None, grid: bool = True, *, pad: Number | None = None) -> None:
         """Add y-axis tick labels and optional horizontal grid lines.
 
         Labels end ``pad`` to the left of the outer end of the notch (default:
         ``style.tick_pad`` x font size). Rotated labels are centred on the tick
-        with their rotated bounding box kept clear of the axis.
+        with their rotated bounding box kept clear of the axis. ``color``
+        defaults to ``style.ink_color``.
 
         ``labels`` is an iterable of ``(data_value, display_text)`` pairs.
         Explicit ``pad`` uses user units. The minimum-range tick has a label
         but no notch/grid line. Draw ticks before :meth:`addAxisLabels`.
         """
+        color = self.style.ink_color if color is None else color
         size = self.style.tick_size if text_size is None else text_size
         notch_length = self.style.tick_length if notch_length is None else notch_length
         pad = self.style.tick_pad * size if pad is None else pad
@@ -1457,7 +1545,7 @@ class Plot(Canvas):
             if y != self._y:
                 self.addLine(y1 = y_tick, y2 = y_tick, x1 = x_tick - notch_length / 2, x2 = x_tick + notch_length / 2, color = color, thickness = notch_thickness)
                 if grid:
-                    self.addLine(y1 = y_tick, y2 = y_tick, x1 = self.O_x, x2 = self.width - self.m_x, color = "gray", thickness = 1, dashed = True, opacity = 0.45)
+                    self.addLine(y1 = y_tick, y2 = y_tick, x1 = self.O_x, x2 = self.width - self.m_x, color = self.style.grid_color, thickness = 1, dashed = True, opacity = 0.45)
         self._recordTickExtent('y', extent)
 
     def addBar(self, x: Number, y: Number, bar_width: Number, _y: Number = 0, bar_color: Color = "orange", opacity: Number = 1, border: Color = "none", thickness: Number = 1, corner_radius: Number = 0) -> None:
@@ -1488,7 +1576,7 @@ class Plot(Canvas):
         width = abs(x2 - x1)
         self.addRectangle(height=bar_height, width=width, x=left, y=(y1 - bar_height / 2), color=bar_color, border=border, thickness=thickness, opacity=opacity, corner_radius=corner_radius)
 
-    def addAxisLabels(self, xlabel: str | None = None, ylabel: str | None = None, xsize: Number | None = None, ysize: Number | None = None, color: Color = "black", xpad: Number | None = None, ypad: Number | None = None, xrot: Number = 0, yrot: Number = 0, xlatex: bool = False, ylatex: bool = False) -> None:
+    def addAxisLabels(self, xlabel: str | None = None, ylabel: str | None = None, xsize: Number | None = None, ysize: Number | None = None, color: Color | None = None, xpad: Number | None = None, ypad: Number | None = None, xrot: Number = 0, yrot: Number = 0, xlatex: bool = False, ylatex: bool = False) -> None:
         """Add optional x- and y-axis labels.
 
         By default labels are placed just outside the tick labels already
@@ -1496,7 +1584,9 @@ class Plot(Canvas):
         after ``addTicksX``/``addTicksY``/``easyTicks``. ``xpad`` overrides the
         distance from the x axis to the top of the x label; ``ypad`` overrides
         the distance from the y axis to the centre line of the y label.
+        ``color`` defaults to ``style.ink_color``.
         """
+        color = self.style.ink_color if color is None else color
         xsize = self.style.label_size if xsize is None else xsize
         ysize = self.style.label_size if ysize is None else ysize
 
@@ -1529,8 +1619,9 @@ class Plot(Canvas):
                         warnings.warn(f"y axis label {ylabel!r} extends past the left edge of the canvas; increase the left margin (e.g. extra_margins=(30, 0, 0, 0) with auto margins, or an explicit origin) or reduce font sizes", stacklevel=2)
                 self.addText(ylabel, x_axis - ypad, y_mid, color=color, rotation=(yrot-90), baseline="middle", anchor="middle", size=ysize)
 
-    def addTitle(self, title: str, size: Number | None = None, color: Color = "black", pad: Number | None = None, latex: bool = False) -> None:
+    def addTitle(self, title: str, size: Number | None = None, color: Color | None = None, pad: Number | None = None, latex: bool = False) -> None:
         """Add a title ``pad`` above the plot area (default: ``style.title_pad`` x size)."""
+        color = self.style.ink_color if color is None else color
         size = self.style.title_size if size is None else size
         pad = self.style.title_pad * size if pad is None else pad
         x_mid, y_top = self.mapToCanvas((self._x + self.x_)/2, self.y_)
@@ -1653,12 +1744,14 @@ class Plot(Canvas):
         if label is not None:
             self.legend_items.append((label, {'type': 'bar', 'marker_type': 'square', 'marker_scale': 1, 'color': color}))
 
-    def addHLine(self, y: Number, x_min: Number | None = None, x_max: Number | None = None, color: Color = "black", thickness: Number = 1.5, dashed: bool = True, opacity: Number = 1, label: str | None = None) -> None:
+    def addHLine(self, y: Number, x_min: Number | None = None, x_max: Number | None = None, color: Color | None = None, thickness: Number = 1.5, dashed: bool = True, opacity: Number = 1, label: str | None = None) -> None:
         """Draw a horizontal data-space reference line at ``y``.
 
-        ``x_min`` and ``x_max`` default to the plot's full x-range endpoints.
+        ``x_min`` and ``x_max`` default to the plot's full x-range endpoints;
+        ``color`` defaults to ``style.ink_color``.
         A non-None ``label`` registers a line entry in :meth:`addLegend`.
         """
+        color = self.style.ink_color if color is None else color
         x0 = self._x if x_min is None else x_min
         x1 = self.x_ if x_max is None else x_max
         (cx0, cy) = self.mapToCanvas(x0, y)
@@ -1667,12 +1760,14 @@ class Plot(Canvas):
         if label is not None:
             self.legend_items.append((label, {'type': 'plot', 'color': color, 'thickness': thickness, 'opacity': opacity, 'dashed': dashed}))
 
-    def addVLine(self, x: Number, y_min: Number | None = None, y_max: Number | None = None, color: Color = "black", thickness: Number = 1.5, dashed: bool = True, opacity: Number = 1, label: str | None = None) -> None:
+    def addVLine(self, x: Number, y_min: Number | None = None, y_max: Number | None = None, color: Color | None = None, thickness: Number = 1.5, dashed: bool = True, opacity: Number = 1, label: str | None = None) -> None:
         """Draw a vertical data-space reference line at ``x``.
 
-        ``y_min`` and ``y_max`` default to the plot's full y-range endpoints.
+        ``y_min`` and ``y_max`` default to the plot's full y-range endpoints;
+        ``color`` defaults to ``style.ink_color``.
         A non-None ``label`` registers a line entry in :meth:`addLegend`.
         """
+        color = self.style.ink_color if color is None else color
         y0 = self._y if y_min is None else y_min
         y1 = self.y_ if y_max is None else y_max
         (cx, cy0) = self.mapToCanvas(x, y0)
@@ -1697,14 +1792,15 @@ class Plot(Canvas):
         vals = [abs(float(v)) for v in err_list][:count]
         return vals, vals
 
-    def addErrorBars(self, x: Iterable[Number], y: Iterable[Number], yerr: Iterable[Number] | Sequence[Iterable[Number]] | Number | None = None, xerr: Iterable[Number] | Sequence[Iterable[Number]] | Number | None = None, color: Color = "black", thickness: Number = 1.5, cap_size: Number = 6, opacity: Number = 1) -> None:
+    def addErrorBars(self, x: Iterable[Number], y: Iterable[Number], yerr: Iterable[Number] | Sequence[Iterable[Number]] | Number | None = None, xerr: Iterable[Number] | Sequence[Iterable[Number]] | Number | None = None, color: Color | None = None, thickness: Number = 1.5, cap_size: Number = 6, opacity: Number = 1) -> None:
         """Draw vertical and/or horizontal error bars at paired data points ``(x, y)``.
 
         ``yerr`` and ``xerr`` each accept a scalar symmetric error, a 1D
         sequence of symmetric errors, or a 2-sequence ``(low_errors, high_errors)``
         of asymmetric magnitudes. ``cap_size`` sets the total cap length in
-        canvas units (``0`` omits caps).
+        canvas units (``0`` omits caps). ``color`` defaults to ``style.ink_color``.
         """
+        color = self.style.ink_color if color is None else color
         pts = [(float(a), float(b)) for (a, b) in zip(x, y)]
         n = len(pts)
         y_bounds = self._normalizeErrors(yerr, n)
@@ -1835,7 +1931,7 @@ class Plot(Canvas):
         if label is not None:
             self.legend_items.append((label, {'type': 'bar', 'marker_type': 'square', 'marker_scale': 1, 'color': box_colors[0]}))
 
-    def addGantt(self, tasks: Iterable[tuple[Any, ...] | dict[str, Any]], *, bar_height: Number = 22, color: Color | Sequence[Color] | None = None, opacity: Number = 0.9, border: Color = "none", thickness: Number = 1, corner_radius: Number = 4, show_labels: bool = True, text_color: Color = "black", text_size: Number | None = None, grid: bool = True, show_durations: bool = False, label: str | None = None) -> None:
+    def addGantt(self, tasks: Iterable[tuple[Any, ...] | dict[str, Any]], *, bar_height: Number = 22, color: Color | Sequence[Color] | None = None, opacity: Number = 0.9, border: Color = "none", thickness: Number = 1, corner_radius: Number = 4, show_labels: bool = True, text_color: Color | None = None, text_size: Number | None = None, grid: bool = True, show_durations: bool = False, label: str | None = None) -> None:
         """Draw a horizontal Gantt chart from task intervals.
 
         Each item in ``tasks`` can be:
@@ -1909,6 +2005,7 @@ class Plot(Canvas):
                 raise ValueError("color sequence for addGantt must not be empty")
             row_colors = {name: palette_seq[idx % len(palette_seq)] for idx, name in enumerate(unique_names)}
 
+        text_color = self.style.ink_color if text_color is None else text_color
         if show_labels:
             y_ticks = [(name_to_y[name], name) for name in reversed(unique_names)]
             self.addTicksY(y_ticks, color=text_color, text_size=text_size, grid=grid)
@@ -2002,7 +2099,7 @@ class Plot(Canvas):
             raise ValueError(f"invalid legend anchor: {anchor}. supported anchor types are: 'NE', 'N', 'NW', 'W', 'E', 'SW', 'S', 'SE'")
         return (ax, ay)
         
-    def addLegend(self, anchor: LegendAnchor | None = 'NE', text_size: Number | None = None, text_color: Color = 'black', marker_scale: Number = 1, box_color: Color = 'white', box_border_color: Color = 'silver', box_opacity: Number = 0.92, position: Point | None = None) -> None:
+    def addLegend(self, anchor: LegendAnchor | None = 'NE', text_size: Number | None = None, text_color: Color | None = None, marker_scale: Number = 1, box_color: Color | None = None, box_border_color: Color | None = None, box_opacity: Number = 0.92, position: Point | None = None) -> None:
         """Draw a legend from previously labeled line, scatter and bar series.
 
         At least one labeled series is required. Entries are sorted by type
@@ -2010,10 +2107,15 @@ class Plot(Canvas):
         NE/N/NW/W/E/SW/S/SE inside the plot. ``position=(x, y)`` overrides it
         with a canvas-space reference near the box's top-left; the box begins
         ``5*marker_scale`` units left of x. Supply position if ``anchor=None``.
+        ``text_color``, ``box_color`` and ``box_border_color`` default to
+        ``style.ink_color``, ``style.legend_bg`` and ``style.legend_border``.
         Marker size and label size are independent. Draw last to keep it above
         the data; repeated calls add boxes rather than updating an old one.
         """
         text_size = self.style.tick_size if text_size is None else text_size
+        text_color = self.style.ink_color if text_color is None else text_color
+        box_color = self.style.legend_bg if box_color is None else box_color
+        box_border_color = self.style.legend_border if box_border_color is None else box_border_color
         self.legend_items.sort(key=lambda x: x[1]['type'])
         lines = [x[0] for x in self.legend_items]
 
@@ -2097,7 +2199,7 @@ class Plot(Canvas):
             result.append((float(v), lbl))
         return result
 
-    def easyTicks(self, color: Color = 'black', ticks_per_unit: Number = 0.01, notch_thickness: Number = 2, notch_length: Number | None = None, rot_x: Number = 0, rot_y: Number = 0, text_size: Number | None = None, grid: bool = False, *, nice: bool = True) -> None:
+    def easyTicks(self, color: Color | None = None, ticks_per_unit: Number = 0.01, notch_thickness: Number = 2, notch_length: Number | None = None, rot_x: Number = 0, rot_y: Number = 0, text_size: Number | None = None, grid: bool = False, *, nice: bool = True) -> None:
         """Draw automatically spaced ticks along both axes.
 
         ``ticks_per_unit`` is ticks per CANVAS unit, clamped to ``[0.005, 0.05]``.
@@ -2130,33 +2232,35 @@ class Plot(Canvas):
                 y_labels = [(y, f'{y:.2f}') for y in y_ticks]
             self.addTicksY(y_labels, color, notch_thickness, notch_length, rot_y, "middle", text_size, grid)
     
-    def easyAxes(self, color: Color = 'black', thickness: Number = 2, directed: bool = True, ticks_per_unit: Number = 0.01, notch_length: Number | None = None, rot_x: Number = 0, rot_y: Number = 0, text_size: Number | None = None, grid: bool = False, *, nice: bool = True, arrow_size: Number = 1, arrow_style: ArrowStyle | None = None) -> None:
+    def easyAxes(self, color: Color | None = None, thickness: Number = 2, directed: bool = True, ticks_per_unit: Number = 0.01, notch_length: Number | None = None, rot_x: Number = 0, rot_y: Number = 0, text_size: Number | None = None, grid: bool = False, *, nice: bool = True, arrow_size: Number = 1, arrow_style: ArrowStyle | None = None) -> None:
         """Draw axes and automatically chosen ticks."""
         self.addAxes(color, thickness, directed, arrow_size=arrow_size, arrow_style=arrow_style)
         self.easyTicks(color, ticks_per_unit, thickness, notch_length, rot_x, rot_y, text_size, grid, nice=nice)
 
 class _SubplotSlot:
     # Placeholder stored in Figure.contents marking where (in z-order) a
-    # subplot is rendered.
-    """Retain a live subplot and its position within figure drawing order."""
-    __slots__ = ("plot", "x", "y", "index")
+    # child canvas (Plot, Flow, Canvas, ...) is rendered.
+    """Retain a live child canvas and its transform within figure drawing order."""
+    __slots__ = ("plot", "x", "y", "index", "scale")
 
-    def __init__(self, plot: Plot, x: float, y: float, index: int) -> None:
-        """Store a subplot, figure-space offset and creation index for composition."""
-        self.plot, self.x, self.y, self.index = plot, x, y, index
+    def __init__(self, plot: Canvas, x: float, y: float, index: int, scale: float = 1.0) -> None:
+        """Store a child canvas, figure-space offset, creation index and scale factor."""
+        self.plot, self.x, self.y, self.index, self.scale = plot, x, y, index, scale
 
 
 class Figure(Canvas):
-    """A canvas holding a grid of :class:`Plot` subplots.
+    """A canvas holding a grid of :class:`Plot`, :class:`Flow` or :class:`Canvas` panels.
 
     The figure area (minus ``padding`` and an optional title band) is split
-    into ``rows`` x ``cols`` cells separated by ``wspace``/``hspace``. Each
-    call to :meth:`subplot` returns an ordinary :class:`Plot` sized to its
-    cell(s) and drawn in its own local coordinates; on save, every subplot is
-    translated into place and its SVG ids are prefixed so markers, gradients,
-    LaTeX glyphs, etc. never collide. The figure is itself a :class:`Canvas`,
-    so you can draw annotations (e.g. arrows between subplots) in figure
-    coordinates; use :meth:`mapToFigure` to convert subplot data coordinates.
+    into ``rows`` x ``cols`` cells separated by ``wspace``/``hspace``. Calls
+    to :meth:`subplot`, :meth:`subflow` and :meth:`subcanvas` return an
+    ordinary :class:`Plot`, :class:`Flow` or :class:`Canvas` sized to its
+    cell(s) and drawn in its own local coordinates; :meth:`placeCanvas` embeds
+    an existing canvas into a cell. On save, every panel is translated into
+    place and its SVG ids are prefixed so markers, gradients, LaTeX glyphs,
+    etc. never collide. The figure is itself a :class:`Canvas`, so you can draw
+    annotations (e.g. arrows between panels) in figure coordinates; use
+    :meth:`mapToFigure` to convert panel coordinates.
 
     ``style`` is the default :class:`PlotStyle` for all subplots. Subplots
     use ``origin="auto"``/``margins="auto"`` by default so that subplots
@@ -2169,38 +2273,51 @@ class Figure(Canvas):
         ``rows``/``cols`` must be positive. ``width_ratios`` and ``height_ratios``
         need one positive entry per column/row and divide space after gaps and
         padding. Invalid ratios or insufficient grid space raise ``ValueError``.
-        Create plots separately with :meth:`subplot` or :meth:`subplots`;
-        ``style`` supplies their defaults.
+        Create panels separately with :meth:`subplot`, :meth:`subplots`,
+        :meth:`subflow`, :meth:`subcanvas` or :meth:`placeCanvas`; ``style``
+        supplies subplot defaults.
         """
         Canvas.__init__(self, height, width, background=background, executables=executables)
-        if rows < 1 or cols < 1:
-            raise ValueError("rows and cols must both be >= 1")
-        width_ratios = [1] * cols if width_ratios is None else list(width_ratios)
-        height_ratios = [1] * rows if height_ratios is None else list(height_ratios)
-        if len(width_ratios) != cols or len(height_ratios) != rows:
-            raise ValueError("width_ratios must have `cols` entries and height_ratios must have `rows` entries")
-        if min(width_ratios) <= 0 or min(height_ratios) <= 0:
-            raise ValueError("width/height ratios must be positive")
-        self.rows, self.cols = rows, cols
         self.style = style if style is not None else PlotStyle()
-        self._slots: list[_SubplotSlot] = []
-        self._occupied: dict[tuple[int, int], int] = {}
+        self._validateGridArgs(rows, cols, width_ratios, height_ratios)
 
         top = padding
         if title is not None:
             size = round(1.25 * self.style.title_size, 2) if title_size is None else title_size
             _, h = self.addText(title, width / 2, top, size=size, baseline="hanging", valign="top")
             top += h + self.style.title_pad * size
-        grid_w = width - 2 * padding - wspace * (cols - 1)
-        grid_h = height - top - padding - hspace * (rows - 1)
+        self._initGrid(top, rows, cols, wspace, hspace, padding, width_ratios, height_ratios)
+
+    @staticmethod
+    def _validateGridArgs(rows: int, cols: int, width_ratios: Sequence[Number] | None, height_ratios: Sequence[Number] | None) -> tuple[list[Number], list[Number]]:
+        """Validate grid dimensions and positive cell ratios, returning normalized ratio lists."""
+        if rows < 1 or cols < 1:
+            raise ValueError("rows and cols must both be >= 1")
+        wr = [1] * cols if width_ratios is None else list(width_ratios)
+        hr = [1] * rows if height_ratios is None else list(height_ratios)
+        if len(wr) != cols or len(hr) != rows:
+            raise ValueError("width_ratios must have `cols` entries and height_ratios must have `rows` entries")
+        if min(wr) <= 0 or min(hr) <= 0:
+            raise ValueError("width/height ratios must be positive")
+        return wr, hr
+
+    def _initGrid(self, top: Number, rows: int, cols: int, wspace: Number, hspace: Number, padding: Number, width_ratios: Sequence[Number] | None, height_ratios: Sequence[Number] | None, bottom: Number | None = None) -> None:
+        """Partition the canvas area from ``top`` down to ``height - bottom`` into grid cells."""
+        wr, hr = self._validateGridArgs(rows, cols, width_ratios, height_ratios)
+        bottom_pad = padding if bottom is None else bottom
+        grid_w = self.width - 2 * padding - wspace * (cols - 1)
+        grid_h = self.height - top - bottom_pad - hspace * (rows - 1)
         if grid_w <= 0 or grid_h <= 0:
             raise ValueError("figure is too small for the requested padding/spacing")
-        col_w = [grid_w * r / sum(width_ratios) for r in width_ratios]
-        row_h = [grid_h * r / sum(height_ratios) for r in height_ratios]
+        self.rows, self.cols = rows, cols
+        self._slots: list[_SubplotSlot] = []
+        self._occupied: dict[tuple[int, int], int] = {}
+        col_w = [grid_w * r / sum(wr) for r in wr]
+        row_h = [grid_h * r / sum(hr) for r in hr]
         self._col_x = [padding + sum(col_w[:i]) + wspace * i for i in range(cols)]
         self._row_y = [top + sum(row_h[:i]) + hspace * i for i in range(rows)]
         self._col_w, self._row_h = col_w, row_h
-        self.wspace, self.hspace = wspace, hspace
+        self.wspace, self.hspace, self.padding = wspace, hspace, padding
 
     def cellBox(self, row: int, col: int, rowspan: int = 1, colspan: int = 1) -> tuple[float, float, float, float]:
         """Return ``(x, y, width, height)`` of a (possibly spanning) grid cell in figure coordinates."""
@@ -2213,7 +2330,24 @@ class Figure(Canvas):
         h = sum(self._row_h[row:row + rowspan]) + self.hspace * (rowspan - 1)
         return x, y, w, h
 
-    def subplot(self, row: int, col: int, rowspan: int = 1, colspan: int = 1, *, x_range: Point = (0, 1), y_range: Point = (0, 1), origin: Point | Literal["auto"] | None = "auto", margins: Point | Literal["auto"] | None = "auto", style: PlotStyle | None = None, extra_margins: Sequence[Number] = (0, 0, 0, 0)) -> Plot:
+    def _claimCells(self, row: int, col: int, rowspan: int, colspan: int) -> tuple[float, float, float, float, list[tuple[int, int]]]:
+        """Validate and check availability of a cell span, returning its box and cell list."""
+        x, y, w, h = self.cellBox(row, col, rowspan, colspan)
+        cells = [(r, c) for r in range(row, row + rowspan) for c in range(col, col + colspan)]
+        taken = [cell for cell in cells if cell in self._occupied]
+        if taken:
+            raise ValueError(f"grid cell(s) {taken} are already used by another subplot")
+        return x, y, w, h, cells
+
+    def _attachPanel(self, panel: Canvas, x: float, y: float, cells: Sequence[tuple[int, int]], scale: float = 1.0) -> None:
+        """Register ``panel`` in a new slot occupying ``cells`` and append it to ``contents``."""
+        slot = _SubplotSlot(panel, x, y, len(self._slots), scale)
+        for cell in cells:
+            self._occupied[cell] = slot.index
+        self._slots.append(slot)
+        self.contents.append(slot)
+
+    def subplot(self, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, x_range: Point = (0, 1), y_range: Point = (0, 1), origin: Point | Literal["auto"] | None = "auto", margins: Point | Literal["auto"] | None = "auto", style: PlotStyle | None = None, extra_margins: Sequence[Number] = (0, 0, 0, 0)) -> Plot:
         """Create a :class:`Plot` occupying the given grid cell(s) and return it.
 
         ``row``/``col`` are zero-based. ``origin``/``margins`` are in the
@@ -2224,21 +2358,61 @@ class Figure(Canvas):
         arrow-style and executable defaults are inherited at creation. Later
         drawing on the returned Plot is reflected in subsequent figure saves.
         """
-        x, y, w, h = self.cellBox(row, col, rowspan, colspan)
-        cells = [(r, c) for r in range(row, row + rowspan) for c in range(col, col + colspan)]
-        taken = [cell for cell in cells if cell in self._occupied]
-        if taken:
-            raise ValueError(f"grid cell(s) {taken} are already used by another subplot")
+        x, y, w, h, cells = self._claimCells(row, col, rowspan, colspan)
         plot = Plot(h, w, None, None, x_range, y_range, style=style if style is not None else self.style, extra_margins=extra_margins, executables=self.executables)
         plot.default_font = self.default_font
         plot.arrow_style = self.arrow_style
         plot._setLayout(origin, margins)  # re-run now that the figure's font is set
-        slot = _SubplotSlot(plot, x, y, len(self._slots))
-        for cell in cells:
-            self._occupied[cell] = slot.index
-        self._slots.append(slot)
-        self.contents.append(slot)
+        self._attachPanel(plot, x, y, cells)
         return plot
+
+    def subflow(self, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, style: FlowStyle | None = None, background: Color | None = None) -> Flow:
+        """Create a :class:`Flow` occupying the given grid cell(s) and return it.
+
+        ``row``/``col`` are zero-based. The returned :class:`Flow` is sized to
+        the cell's ``(height, width)``, inherits font, arrow-style and
+        executable defaults from this figure, and uses local cell coordinates.
+        """
+        x, y, w, h, cells = self._claimCells(row, col, rowspan, colspan)
+        flow = Flow(h, w, style=style, background=background, executables=self.executables)
+        flow.default_font = self.default_font
+        if style is None or style.arrow_style is None:
+            flow.arrow_style = self.arrow_style
+        self._attachPanel(flow, x, y, cells)
+        return flow
+
+    def subcanvas(self, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, background: Color | None = None) -> Canvas:
+        """Create a plain :class:`Canvas` occupying the given grid cell(s) and return it.
+
+        ``row``/``col`` are zero-based. The returned :class:`Canvas` is sized to
+        the cell's ``(height, width)`` and inherits font, arrow-style and
+        executable defaults from this figure.
+        """
+        x, y, w, h, cells = self._claimCells(row, col, rowspan, colspan)
+        canvas = Canvas(h, w, background=background, executables=self.executables)
+        canvas.default_font = self.default_font
+        canvas.arrow_style = self.arrow_style
+        self._attachPanel(canvas, x, y, cells)
+        return canvas
+
+    def placeCanvas(self, canvas: Canvas, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, fit: bool = True) -> Canvas:
+        """Place an existing :class:`Canvas` (``Plot``, ``Flow``, ``Figure`` ...) into grid cell(s).
+
+        When ``fit=True`` (default), ``canvas`` is scaled uniformly to fit
+        inside the cell while preserving its aspect ratio, and centered within
+        the cell. When ``fit=False``, ``canvas`` is centered at its native size.
+        Returns ``canvas``.
+        """
+        if not isinstance(canvas, Canvas):
+            raise TypeError("placeCanvas expects a Canvas instance (Canvas, Plot, Flow, Figure, ...)")
+        if canvas is self:
+            raise ValueError("cannot place a figure inside itself")
+        x, y, w, h, cells = self._claimCells(row, col, rowspan, colspan)
+        scale = min(w / canvas.width, h / canvas.height) if fit else 1.0
+        ox = x + (w - canvas.width * scale) / 2
+        oy = y + (h - canvas.height * scale) / 2
+        self._attachPanel(canvas, ox, oy, cells, scale=scale)
+        return canvas
 
     def subplots(self, *, x_range: Point = (0, 1), y_range: Point = (0, 1), style: PlotStyle | None = None) -> list[list[Plot]]:
         """Fill an empty grid and return a nested list ``axes[row][col]``.
@@ -2251,28 +2425,27 @@ class Figure(Canvas):
 
     @property
     def plots(self) -> list[Plot]:
-        """All subplots in creation order."""
-        return [slot.plot for slot in self._slots]
+        """All :class:`Plot` subplots in creation order."""
+        return [slot.plot for slot in self._slots if isinstance(slot.plot, Plot)]
 
-    def _slotOf(self, plot: Plot) -> _SubplotSlot:
-        """Find a subplot slot by identity, raising KeyError for foreign plots."""
+    def _slotOf(self, plot: Canvas) -> _SubplotSlot:
+        """Find a panel slot by identity, raising KeyError for foreign canvases."""
         for slot in self._slots:
             if slot.plot is plot:
                 return slot
         raise KeyError("plot is not a subplot of this figure")
 
-    def mapToFigure(self, plot: Plot, x: Number, y: Number, data: bool = True) -> Point:
-        """Convert a point of ``plot`` to figure coordinates.
+    def mapToFigure(self, plot: Canvas, x: Number, y: Number, data: bool = True) -> Point:
+        """Convert a point of a child panel (``Plot``, ``Flow`` or ``Canvas``) to figure coordinates.
 
-        With ``data=True`` (default) ``(x, y)`` are data coordinates; otherwise
-        they are the subplot's local canvas coordinates.
-
-        A plot belonging to another figure raises ``KeyError``.
+        When ``plot`` is a :class:`Plot` and ``data=True`` (default), ``(x, y)``
+        are data coordinates; otherwise they are the panel's local canvas
+        coordinates. A canvas belonging to another figure raises ``KeyError``.
         """
         slot = self._slotOf(plot)
-        if data:
+        if data and isinstance(plot, Plot):
             (x, y) = plot.mapToCanvas(x, y)
-        return (slot.x + x, slot.y + y)
+        return (slot.x + x * slot.scale, slot.y + y * slot.scale)
 
     def _renderParts(self) -> tuple[list[str], list[str], set[str]]:
         """Collect definitions, drawing markup and used fonts for final serialization."""
@@ -2289,7 +2462,12 @@ class Figure(Canvas):
             sub_defs_txt, sub_contents_txt = block.split(separator)
             if sub_defs_txt:
                 defs.append(sub_defs_txt)
-            contents.append(f'<g transform="translate({item.x:.4f} {item.y:.4f})">\n{sub_contents_txt}\n</g>')
+            transform = (
+                f'translate({item.x:.4f} {item.y:.4f})'
+                if abs(item.scale - 1.0) < 1e-9
+                else f'translate({item.x:.4f} {item.y:.4f}) scale({item.scale:.4f})'
+            )
+            contents.append(f'<g transform="{transform}">\n{sub_contents_txt}\n</g>')
             fonts |= sub_fonts
         return defs, contents, fonts
 
@@ -2338,11 +2516,18 @@ class FlowStyle:
         self.self_loop_size = self_loop_size
 
     @classmethod
+    def themes(cls) -> list[str]:
+        """Return all built-in flow theme preset names."""
+        return list(FLOW_THEMES)
+
+    @classmethod
     def theme(cls, name: FlowThemeName = "default", **overrides: Any) -> "FlowStyle":
         """Build a flow style from a named color preset in :data:`FLOW_THEMES`.
 
         Available presets: ``"default"``, ``"ocean"``, ``"forest"``, ``"sunset"``,
-        ``"slate"``, ``"lavender"``, ``"minimal"``. Keyword ``overrides`` replace
+        ``"slate"``, ``"lavender"``, ``"minimal"``, ``"rose"``, ``"nord"``,
+        ``"earth"``, ``"solarized"``, ``"midnight"``, ``"carbon"``, ``"dracula"``.
+        Keyword ``overrides`` replace
         any preset fields (e.g. ``node_shape=("rectangle", 60, 120, 10)``).
         """
         if name not in FLOW_THEMES:

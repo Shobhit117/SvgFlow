@@ -18,7 +18,7 @@ from typing import Any, Callable, Iterable, Literal, Mapping, Sequence
 import numpy as np
 
 from .canvas import PALETTES, Canvas, Color, PaletteName, Plot, PlotStyle
-from .text_metrics import text_width
+from .text_metrics import text_width, wrap_text
 
 PlotKind = Literal["line", "scatter", "line+markers", "step", "bar"]
 PLOT_KINDS = ("line", "scatter", "line+markers", "step", "bar")
@@ -119,11 +119,12 @@ def _from_seconds(s: float) -> _dt.datetime:
 
 
 def value_label(v: Any) -> str:
-    """Return the display text used for a key value in menus and titles."""
+    """Return the display text used for a key value in menus, sliders and titles."""
     if v is None:
         return MISSING_LABEL
     if isinstance(v, float):
-        return str(int(v)) if v.is_integer() and abs(v) < 1e15 else repr(v)
+        v = 0.0 if v == 0.0 else v
+        return str(int(v)) if v.is_integer() and abs(v) < 1e15 else f"{v:.12g}"
     if isinstance(v, _dt.datetime):
         if (v.hour, v.minute, v.second, v.microsecond) == (0, 0, 0, 0) and v.tzinfo is None:
             return v.date().isoformat()
@@ -255,10 +256,13 @@ class DataFramePlots:
     list of row dicts. ``keys`` are the grouping columns, in menu hierarchy
     order; ``x`` is one column and ``y`` one or more columns (one series each).
 
-    ``dropdowns`` is the number of leading key columns controlled by drop-down
-    menus in the HTML page (default: all keys, so exactly one plot is shown).
+    ``dropdowns`` is the number of leading key columns controlled by interactive
+    widgets in the HTML page (default: all keys, so exactly one plot is shown).
     With ``dropdowns=m < len(keys)``, the page shows every plot that matches
     the first ``m`` selections, one per combination of the remaining keys.
+    Pass ``sliders=True`` to render numeric controlled keys as slider bars
+    instead of drop-down menus, or ``sliders=["a", "b"]`` to choose specific
+    controlled key columns for slider bars.
 
     Built-in ``kind`` values are ``"line"``, ``"scatter"``,
     ``"line+markers"``, ``"step"`` and ``"bar"`` (grouped for several y
@@ -289,6 +293,7 @@ class DataFramePlots:
         x: str | None = None,
         y: str | Sequence[str] | None = None,
         dropdowns: int | None = None,
+        sliders: bool | str | Sequence[str] = False,
         kind: PlotKind = "line",
         width: float = 640,
         height: float = 400,
@@ -363,7 +368,29 @@ class DataFramePlots:
         needed = None if render is not None else list(dict.fromkeys(self.keys + [x] + self.y))
         self._columns = _table_columns(data, needed)
         self._nrows = len(next(iter(self._columns.values()), []))
+        self.sliders = self._resolveSliders(sliders)
         self._groups = self._group()
+
+    def _resolveSliders(self, sliders: bool | str | Sequence[str]) -> list[str]:
+        """Validate ``sliders`` and return the subset of controlled key columns rendered as sliders."""
+        controlled = self.keys[: self.dropdowns]
+        if sliders is False or sliders is None:
+            return []
+        if sliders is True:
+            out = []
+            for k in controlled:
+                vals = [v for v in self._columns[k] if v is not None]
+                if vals and all(_is_number(v) for v in vals):
+                    out.append(k)
+            return out
+        wanted = [sliders] if isinstance(sliders, str) else list(sliders)
+        for col in wanted:
+            if col not in self.keys:
+                raise ValueError(f"slider column {col!r} must also be listed in keys")
+            if col not in controlled:
+                raise ValueError(f"slider column {col!r} is outside the first dropdowns={self.dropdowns} controlled keys")
+        wanted_set = set(wanted)
+        return [k for k in controlled if k in wanted_set]
 
     # ------------------------------------------------------------------ #
     @property
@@ -536,9 +563,11 @@ class DataFramePlots:
         estimated = max(text_width(f"{v:.2f}", s.tick_size) for v in (ylo, yhi))
         widest_y = max((text_width(lbl, s.tick_size) for _, lbl in yticks), default=0.0)
         extra_left = max(0.0, widest_y - estimated)
+        title_lines = wrap_text(title, s.title_size, max(self.width - 2 * s.outer_pad, 120)) if title else []
+        extra_top = max(0, len(title_lines) - 1) * s.line_height * s.title_size
 
         plot = Plot(self.height, self.width, x_range=(xlo, xhi), y_range=(ylo, yhi), style=s,
-                    extra_margins=(extra_left, max(extra_bottom, 0.0), 0, 0), background=self.background)
+                    extra_margins=(extra_left, max(extra_bottom, 0.0), 0, extra_top), background=self.background)
         if self.colors:
             plot.style = s.copy(palette=self.colors)
         plot.addAxes(thickness=1.5)
@@ -554,8 +583,8 @@ class DataFramePlots:
 
         plot.addAxisLabels(self.x if self.xlabel is None else self.xlabel or None,
                            (self.y[0] if len(self.y) == 1 else None) if self.ylabel is None else self.ylabel or None)
-        if title:
-            plot.addTitle(title)
+        if title_lines:
+            plot.addTitle("\n".join(title_lines))
         if labelled and self.legend and plot.legend_items:
             plot.addLegend(anchor=self.legend)
         return plot

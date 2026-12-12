@@ -39,6 +39,29 @@ DataFramePlots(df, keys=["region", "product", "channel"], x="month", y="revenue"
 
 `dropdowns=0` shows every plot at once.
 
+### Slider bars for numeric parameters
+
+When some (or all) key columns represent numerical parameters—for example
+`a ∈ {0, 0.1, ..., 1.0}`, `b ∈ {1, 2, 3}`, `c ∈ {5, 10, 15, 20}`—pass
+`sliders=True` (converts every numeric controlled key into a slider bar while
+leaving string keys as drop-downs) or `sliders=["a", "b"]` to pick specific
+columns:
+
+```python
+DataFramePlots(
+    sweep_df,
+    keys=["waveform", "a", "b", "c"],   # "waveform" -> drop-down; a, b, c -> sliders
+    x="t",
+    y="signal",
+    sliders=True,
+    sharey=True,                         # fixed y-axis makes shape changes clear while dragging
+)
+```
+
+Each slider steps through that parameter's available values under the current
+parent selection, shows a live numeric readout badge, and updates the plot
+continuously as you drag (or click `‹` / `›`).
+
 The selection is stored in the URL fragment
 (`sales.html#region=Asia&product=Widget`), so a link can open the page at a
 specific plot. Each plot also has a button that downloads it as a standalone SVG.
@@ -63,6 +86,7 @@ scrolling, and a direct **Jump to tab** drop-down appear automatically.
 | Option | Meaning |
 | --- | --- |
 | `kind` | `"line"` (default), `"scatter"`, `"line+markers"`, `"step"`, `"bar"` (grouped when there are several `y`) |
+| `sliders` | `False` (default), `True` (all numeric controlled keys get slider bars), or column name(s) `["a", "b"]` |
 | `width`, `height`, `theme`, `style` | SVG size, preset name (any `PlotStyle.themes()` or `SlideStyle.themes()`, including dark `"midnight"`, `"carbon"`, `"dracula"`), or custom `PlotStyle` |
 | `title` | `None` = automatic (the keys the menus do not show), `""`, a format string such as `"{region}: {product}"`, or `callable(key_dict)` |
 | `xlabel`, `ylabel` | Axis labels; default to the column names (pass `""` for none) |

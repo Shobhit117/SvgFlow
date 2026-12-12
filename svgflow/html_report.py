@@ -26,6 +26,7 @@ body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, Hel
 header { padding: 20px 28px 8px; }
 h1 { margin: 0 0 4px; font-size: 1.6rem; font-weight: 650; }
 .sf-desc { margin: 4px 0 0; color: var(--muted); white-space: pre-line; }
+.sf-view > .sf-desc { margin: 2px 0 18px; }
 .sf-tabbar { display: flex; align-items: center; gap: 6px; padding: 8px 28px 0; border-bottom: 1px solid var(--line); }
 .sf-tabs { flex: 1; min-width: 0; display: flex; flex-wrap: nowrap; gap: 4px; overflow-x: auto; scrollbar-width: none; margin-bottom: -1px; }
 .sf-tabs::-webkit-scrollbar { display: none; }
@@ -37,8 +38,8 @@ h1 { margin: 0 0 4px; font-size: 1.6rem; font-weight: 650; }
 .sf-tab-arrow:disabled { color: #cbd5e1; cursor: default; }
 .sf-tab-jump { flex-shrink: 0; font: inherit; font-size: .86rem; height: 30px; margin-bottom: 4px; padding: 0 8px; max-width: 14rem; border: 1px solid #cbd5e1; border-radius: 6px; background: var(--card); color: var(--fg); cursor: pointer; }
 main { padding: 16px 28px 28px; }
-.sf-controls { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: flex-end; margin-bottom: 14px; }
-.sf-control { display: flex; flex-direction: column; gap: 4px; }
+.sf-controls { display: flex; flex-wrap: wrap; gap: 15px 20px; align-items: flex-end; margin-bottom: 16px; }
+.sf-control { display: flex; flex-direction: column; gap: 5px; max-width: 100%; }
 .sf-control label { font-size: .8rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
 .sf-picker { display: flex; }
 .sf-picker select { font: inherit; padding: 6px 10px; min-width: 9rem; max-width: 22rem; border: 1px solid #cbd5e1; border-radius: 0; background: var(--card); color: var(--fg); }
@@ -46,6 +47,16 @@ main { padding: 16px 28px 28px; }
 .sf-picker button:first-child { border-radius: 6px 0 0 6px; border-right: none; }
 .sf-picker button:last-child { border-radius: 0 6px 6px 0; border-left: none; }
 .sf-picker button:disabled { color: #cbd5e1; cursor: default; }
+.sf-label-row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.sf-val { font-size: .82rem; font-weight: 650; color: var(--accent); font-variant-numeric: tabular-nums; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 5px; padding: 0 6px; line-height: 1.35; }
+.sf-slider { display: flex; align-items: center; height: 33px; max-width: 100%; background: var(--card); border: 1px solid #cbd5e1; border-radius: 6px; }
+.sf-slider input[type="range"] { width: 10.5rem; max-width: calc(100vw - 8rem); margin: 0 9px; accent-color: var(--accent); cursor: pointer; }
+.sf-slider input[type="range"]:disabled { cursor: default; opacity: .45; }
+.sf-slider button { font: inherit; width: 2rem; height: 100%; border: none; background: transparent; color: var(--fg); cursor: pointer; }
+.sf-slider button:first-child { border-right: 1px solid #cbd5e1; border-radius: 5px 0 0 5px; }
+.sf-slider button:last-child { border-left: 1px solid #cbd5e1; border-radius: 0 5px 5px 0; }
+.sf-slider button:hover:not(:disabled) { background: #f1f5f9; }
+.sf-slider button:disabled { color: #cbd5e1; cursor: default; }
 .sf-status { color: var(--muted); font-size: .9rem; margin: 0 0 10px; }
 .sf-plots { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--sf-w)), 1fr)); }
 .sf-plots.sf-single { grid-template-columns: minmax(0, calc(var(--sf-w) * 1.4)); }
@@ -68,7 +79,7 @@ _JS = r"""
   var tabLeft = document.getElementById("sf-tab-left");
   var tabRight = document.getElementById("sf-tab-right");
   var tabJump = document.getElementById("sf-tab-jump");
-  var views = [], tabButtons = [], active = 0;
+  var views = [], tabButtons = [], active = 0, hashTimer = null;
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -100,51 +111,109 @@ _JS = r"""
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
   }
 
+  function pickFallback(opts, prev) {
+    if (!opts.length) return undefined;
+    if (prev !== undefined && prev !== null) {
+      var target = Number(prev);
+      if (!isNaN(target)) {
+        var best = opts[0], bestDist = Infinity;
+        for (var i = 0; i < opts.length; i++) {
+          var v = Number(opts[i]);
+          if (!isNaN(v) && Math.abs(v - target) < bestDist) { bestDist = Math.abs(v - target); best = opts[i]; }
+        }
+        if (bestDist < Infinity) return best;
+      }
+    }
+    return opts[0];
+  }
+
   function buildView(tab, index) {
     var section = el("section", "sf-view");
     section.id = "sf-view-" + index;
     section.setAttribute("role", "tabpanel");
     if (tab.description) section.appendChild(el("p", "sf-desc", tab.description));
-    var controls = el("div", "sf-controls"), selects = [], steppers = [];
+    var controls = el("div", "sf-controls"), widgets = [];
+    var sliderSet = new Set(tab.sliders || []);
     tab.keys.slice(0, tab.dropdowns).forEach(function (key, level) {
-      var box = el("div", "sf-control"), id = "sf-" + index + "-" + level;
+      var isSlider = sliderSet.has(key);
+      var box = el("div", isSlider ? "sf-control sf-control-slider" : "sf-control"), id = "sf-" + index + "-" + level;
       var label = el("label", null, key); label.htmlFor = id;
-      var picker = el("div", "sf-picker");
-      var prev = el("button", null, "\u2039"), next = el("button", null, "\u203a"), select = el("select");
+      var prev = el("button", null, "\u2039"), next = el("button", null, "\u203a");
       prev.type = next.type = "button"; prev.title = "Previous " + key; next.title = "Next " + key;
-      select.id = id;
-      select.addEventListener("change", function () { view.sel[level] = select.value; refresh(view, level + 1); });
-      [[prev, -1], [next, 1]].forEach(function (pair) {
-        pair[0].addEventListener("click", function () {
-          var i = select.selectedIndex + pair[1];
-          if (i >= 0 && i < select.options.length) { select.selectedIndex = i; select.dispatchEvent(new Event("change")); }
+
+      if (isSlider) {
+        var topRow = el("div", "sf-label-row"), valOut = el("output", "sf-val", "");
+        valOut.htmlFor = id;
+        topRow.append(label, valOut);
+        var wrap = el("div", "sf-slider"), range = el("input");
+        range.type = "range"; range.id = id; range.min = "0"; range.max = "0"; range.step = "1"; range.value = "0";
+        var w = { kind: "slider", input: range, val: valOut, prev: prev, next: next, opts: [] };
+        range.addEventListener("input", function () {
+          var idx = parseInt(range.value, 10) || 0;
+          if (w.opts[idx] !== undefined) { view.sel[level] = w.opts[idx]; refresh(view, level + 1, true); }
         });
-      });
-      picker.append(prev, select, next); box.append(label, picker); controls.appendChild(box);
-      selects.push(select); steppers.push([prev, next]);
+        range.addEventListener("change", function () { flushHash(); });
+        [[prev, -1], [next, 1]].forEach(function (pair) {
+          pair[0].addEventListener("click", function () {
+            var i = (parseInt(range.value, 10) || 0) + pair[1];
+            if (i >= 0 && i < w.opts.length) {
+              range.value = String(i); view.sel[level] = w.opts[i]; refresh(view, level + 1, false);
+            }
+          });
+        });
+        wrap.append(prev, range, next); box.append(topRow, wrap); controls.appendChild(box);
+        widgets.push(w);
+      } else {
+        var picker = el("div", "sf-picker"), select = el("select");
+        select.id = id;
+        var wSel = { kind: "select", input: select, prev: prev, next: next, opts: [] };
+        select.addEventListener("change", function () { view.sel[level] = select.value; refresh(view, level + 1, false); });
+        [[prev, -1], [next, 1]].forEach(function (pair) {
+          pair[0].addEventListener("click", function () {
+            var i = select.selectedIndex + pair[1];
+            if (i >= 0 && i < select.options.length) { select.selectedIndex = i; select.dispatchEvent(new Event("change")); }
+          });
+        });
+        picker.append(prev, select, next); box.append(label, picker); controls.appendChild(box);
+        widgets.push(wSel);
+      }
     });
-    if (selects.length) section.appendChild(controls);
+    if (widgets.length) section.appendChild(controls);
     var status = el("p", "sf-status"), plots = el("div", "sf-plots");
     plots.style.setProperty("--sf-w", tab.plotWidth + "px");
     if (tab.columns) plots.style.gridTemplateColumns = "repeat(" + tab.columns + ", minmax(0, 1fr))";
     section.append(status, plots);
     main.appendChild(section);
-    var view = { tab: tab, section: section, selects: selects, steppers: steppers, status: status, plots: plots, sel: [], ready: false };
+    var view = { tab: tab, section: section, widgets: widgets, status: status, plots: plots, sel: [], ready: false };
     return view;
   }
 
-  function refresh(view, fromLevel) {
+  function refresh(view, fromLevel, deferHash) {
     var tab = view.tab, m = tab.dropdowns;
     for (var i = fromLevel; i < m; i++) {
-      var opts = optionsAt(tab, view.sel, i), select = view.selects[i];
-      if (opts.indexOf(view.sel[i]) < 0) view.sel[i] = opts[0];
-      select.replaceChildren.apply(select, opts.map(function (o) { return new Option(o, o); }));
-      select.value = view.sel[i];
+      var opts = optionsAt(tab, view.sel, i), w = view.widgets[i];
+      w.opts = opts;
+      if (opts.indexOf(view.sel[i]) < 0) {
+        view.sel[i] = w.kind === "slider" ? pickFallback(opts, view.sel[i]) : opts[0];
+      }
+      if (w.kind === "slider") {
+        var idx = Math.max(0, opts.indexOf(view.sel[i]));
+        w.input.max = String(Math.max(0, opts.length - 1));
+        w.input.value = String(idx);
+        w.input.disabled = opts.length <= 1;
+        w.val.textContent = opts.length ? view.sel[i] : "";
+        w.input.title = opts.length > 1 ? (opts[0] + " \u2026 " + opts[opts.length - 1] + " (" + opts.length + " values)") : (opts[0] || "");
+      } else {
+        w.input.replaceChildren.apply(w.input, opts.map(function (o) { return new Option(o, o); }));
+        w.input.value = view.sel[i];
+      }
     }
     view.sel.length = m;
-    view.selects.forEach(function (s, i) {
-      view.steppers[i][0].disabled = s.selectedIndex <= 0;
-      view.steppers[i][1].disabled = s.selectedIndex >= s.options.length - 1;
+    view.widgets.forEach(function (w, idx) {
+      if (w.kind === "slider") w.val.textContent = w.opts.length ? view.sel[idx] : "";
+      var curIdx = w.kind === "slider" ? (parseInt(w.input.value, 10) || 0) : w.input.selectedIndex;
+      w.prev.disabled = curIdx <= 0;
+      w.next.disabled = curIdx >= w.opts.length - 1;
     });
     var shown = tab.panels.filter(function (p) { return prefixMatches(p, view.sel, m); });
     view.plots.replaceChildren();
@@ -160,6 +229,16 @@ _JS = r"""
     if (!shown.length) view.plots.appendChild(el("p", "sf-empty", "No plots for this selection."));
     view.status.textContent = m < tab.keys.length ? shown.length + (shown.length === 1 ? " plot" : " plots") : "";
     view.status.hidden = !view.status.textContent;
+    if (deferHash) {
+      clearTimeout(hashTimer);
+      hashTimer = setTimeout(writeHash, 120);
+    } else {
+      flushHash();
+    }
+  }
+
+  function flushHash() {
+    clearTimeout(hashTimer);
     writeHash();
   }
 
@@ -301,6 +380,7 @@ class HtmlReport:
                 "description": plots.description,
                 "keys": [str(k) for k in plots.keys],
                 "dropdowns": plots.dropdowns,
+                "sliders": [str(k) for k in plots.sliders],
                 "columns": plots.columns,
                 "plotWidth": plots.width,
                 "panels": panels,

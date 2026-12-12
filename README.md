@@ -102,7 +102,7 @@ f.save("optimization-flow.svg")
 
 ### 3. Interactive Dataframe HTML Reports (`DataFramePlots`, `HtmlReport`)
 
-Generate one plot per unique key combination with cascading hierarchical drop-downs (`dropdowns=m` shows all combinations of remaining keys as a grid) and multi-table tabs—all in one shareable HTML file (works with pandas/polars DataFrames, column dicts, or row dicts):
+Generate one plot per unique key combination with cascading hierarchical drop-downs, **parameter slider bars** (`sliders=True` or `sliders=["a", "b"]`), multi-plot grids (`dropdowns=m`), and multi-table tabs—all in one shareable HTML file (works with pandas/polars DataFrames, column dicts, or row dicts):
 
 ```python
 from svgflow import DataFramePlots, HtmlReport
@@ -115,9 +115,9 @@ report.addTab(
     name="Sales",
 )
 report.addTab(
-    DataFramePlots(runs_df, keys=["model", "seed"], x="epoch", y=["loss", "acc"],
-                   theme="ocean"),
-    name="Training",
+    DataFramePlots(sweep_df, keys=["a", "b", "c"], x="t", y="signal",
+                   sliders=True, sharey=True, theme="ocean"),
+    name="Parameter Sweep",
 )
 report.save("review.html")
 ```

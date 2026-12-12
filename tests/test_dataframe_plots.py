@@ -114,6 +114,8 @@ class AxisTests(unittest.TestCase):
 
     def test_value_label(self):
         self.assertEqual(value_label(2.0), "2")
+        self.assertEqual(value_label(0.1 * 3), "0.3")
+        self.assertEqual(value_label(-0.0), "0")
         self.assertEqual(value_label(None), "(missing)")
         self.assertEqual(value_label(dt.datetime(2024, 1, 2)), "2024-01-02")
 
@@ -157,6 +159,24 @@ class ReportTests(unittest.TestCase):
         self.assertIn('id="sf-tab-jump"', html)
         self.assertIn('id="sf-tab-left"', html)
         self.assertIn('id="sf-tab-right"', html)
+
+    def test_sliders_auto_and_explicit(self):
+        # In table(), keys are a (str), b (int), c (str).
+        auto = DataFramePlots(table(), keys=["a", "b", "c"], x="x", y="y", sliders=True)
+        self.assertEqual(auto.sliders, ["b"])
+        # Only the first `dropdowns` keys are interactive controls.
+        limited = DataFramePlots(table(), keys=["a", "b", "c"], x="x", y="y", dropdowns=1, sliders=True)
+        self.assertEqual(limited.sliders, [])
+
+        explicit = DataFramePlots(table(), keys=["a", "b", "c"], x="x", y="y", sliders=["b", "c"])
+        self.assertEqual(explicit.sliders, ["b", "c"])
+        _, data = payload(HtmlReport("Sliders").addTab(explicit, name="Sweep"))
+        self.assertEqual(data["tabs"][0]["sliders"], ["b", "c"])
+
+        with self.assertRaises(ValueError):
+            DataFramePlots(table(), keys=["a", "b"], x="x", y="y", sliders="unknown")
+        with self.assertRaises(ValueError):
+            DataFramePlots(table(), keys=["a", "b"], x="x", y="y", dropdowns=1, sliders="b")
 
 
 if __name__ == "__main__":

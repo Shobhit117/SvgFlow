@@ -1,4 +1,4 @@
-﻿"""Interactive, single-file HTML report from tables (no pandas required).
+"""Interactive, single-file HTML report from tables (no pandas required).
 
 Run from the repository root:
 
@@ -57,6 +57,27 @@ for year in [2024, 2025]:
             survey["no"].append(100 - yes)
 
 
+# --- Table 4: parameter sweep with slider bars -------------------------------
+waves = {"wave": [], "damping": [], "freq": [], "phase": [], "t": [], "signal": [], "envelope": []}
+ts = [round(i * 0.125, 3) for i in range(65)]  # 0 .. 8
+for wave in ["Damped cosine", "Square-modulated"]:
+    for damping in [0.0, 0.1, 0.2, 0.3, 0.4, 0.5]:
+        for freq in [1, 2, 3]:
+            for phase in [0.0, 0.8, 1.6]:
+                for t in ts:
+                    env = math.exp(-damping * t)
+                    osc = math.cos(freq * t + phase)
+                    if wave == "Square-modulated":
+                        osc *= 0.65 + 0.35 * math.cos(2.5 * freq * t)
+                    waves["wave"].append(wave)
+                    waves["damping"].append(damping)
+                    waves["freq"].append(freq)
+                    waves["phase"].append(phase)
+                    waves["t"].append(t)
+                    waves["signal"].append(round(env * osc, 4))
+                    waves["envelope"].append(round(env, 4))
+
+
 def histogram(key, rows):
     """Custom renderer: any svgflow Canvas can be a panel."""
     fig = Figure(300, 640, rows=1, cols=2, style=PlotStyle.scaled(12), background="white",
@@ -89,5 +110,10 @@ report.addTab(DataFramePlots(runs, keys=["model", "dataset", "seed"], x="epoch",
 report.addTab(DataFramePlots(survey, keys=["year", "team"], x="answer", y=["yes", "no"], kind="bar",
                              name="Survey (bars)", ylabel="% of answers"))
 report.addTab(DataFramePlots(runs, keys=["model", "dataset"], render=histogram, name="Custom render"))
+# Dropdown for wave type + slider bars for numeric parameters (damping, freq, phase).
+report.addTab(DataFramePlots(waves, keys=["wave", "damping", "freq", "phase"], x="t", y=["signal", "envelope"],
+                             sliders=True, y_range=(-1.1, 1.1), theme="ocean",
+                             name="Parameter sliders", ylabel="amplitude",
+                             description="Drag the sliders (or click \u2039 \u203a) to morph the curve in real time."))
 report.save("dataframe_report.html")
 print("wrote dataframe_report.html")

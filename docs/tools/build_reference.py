@@ -6,7 +6,7 @@ import re
 import textwrap
 
 import svgflow
-from svgflow import Canvas, Figure, Flow, FlowStyle, Plot, PlotStyle
+from svgflow import Canvas, DataFramePlots, Figure, Flow, FlowStyle, HtmlReport, Plot, PlotStyle
 from svgflow import external_figures as external, inkscape_fonts as inkscape, text_metrics as metrics
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -15,6 +15,7 @@ GROUPS = {
     "plot": ("Plot and PlotStyle", "plotting.md", [PlotStyle, Plot]),
     "figure": ("Figure", "figures.md", [Figure]),
     "flow": ("Flow and FlowStyle", "flow-diagrams.md", [FlowStyle, Flow]),
+    "report": ("DataFramePlots and HtmlReport", "html-reports.md", [DataFramePlots, HtmlReport]),
     "helpers": ("Fonts and external helpers", "composition-and-export.md", [
         svgflow.ExecutablePaths, svgflow.available_fonts, svgflow.register_font,
         svgflow.text_width, svgflow.wrap_text, svgflow.import_svg_from_file,
@@ -140,12 +141,12 @@ def render_all():
 
 
 def main():
-    """Write the five reference pages deterministically."""
+    """Write the reference pages deterministically."""
     for relative, content in render_all().items():
         path = ROOT / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8", newline="\n")
-    print("Generated 5 API reference pages.")
+    print(f"Generated {len(GROUPS)} API reference pages.")
 
 
 if __name__ == "__main__":

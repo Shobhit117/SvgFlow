@@ -656,16 +656,20 @@ their string forms refer to the same gradient.
 ## Canvas.toSvg
 
 ```python
-Canvas.toSvg() -> str
+Canvas.toSvg(*, embed_fonts: bool=True) -> str
 ```
 
 Return a complete SVG document without clearing the drawing.
 
 Includes definitions, embedded file-backed fonts and any subplots.
 No file is written; the string can be embedded in a web page or passed
-to another SVG consumer. The background remains transparent.
+to another SVG consumer. The background remains transparent unless
+`background` was set. `embed_fonts=False` omits the `@font-face`
+rules (e.g. when a host page declares them once for many SVGs).
 
-This callable takes no arguments.
+| Parameter | Default | Type / calling convention |
+| --- | --- | --- |
+| `embed_fonts` | `True` | `bool (keyword-only)` |
 
 [Source](../../svgflow/canvas.py)
 

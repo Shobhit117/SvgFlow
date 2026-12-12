@@ -110,6 +110,24 @@ ARROW_SHAPES: dict[str, tuple[str, bool]] = {
 
 NAMED_COLORS = {'none', 'aliceblue', 'antiquewhite', 'aqua', 'aquamarine', 'azure', 'beige', 'bisque', 'black', 'blanchedalmond', 'blue', 'blueviolet', 'brown', 'burlywood', 'cadetblue', 'chartreuse', 'chocolate', 'coral', 'cornflowerblue', 'cornsilk', 'crimson', 'cyan', 'darkblue', 'darkcyan', 'darkgoldenrod', 'darkgray', 'darkgreen', 'darkgrey', 'darkkhaki', 'darkmagenta', 'darkolivegreen', 'darkorange', 'darkorchid', 'darkred', 'darksalmon', 'darkseagreen', 'darkslateblue', 'darkslategray', 'darkslategrey', 'darkturquoise', 'darkviolet', 'deeppink', 'deepskyblue', 'dimgray', 'dimgrey', 'dodgerblue', 'firebrick', 'floralwhite', 'forestgreen', 'fuchsia', 'gainsboro', 'ghostwhite', 'gold', 'goldenrod', 'gray', 'green', 'greenyellow', 'grey', 'honeydew', 'hotpink', 'indianred', 'indigo', 'ivory', 'khaki', 'lavender', 'lavenderblush', 'lawngreen', 'lemonchiffon', 'lightblue', 'lightcoral', 'lightcyan', 'lightgoldenrodyellow', 'lightgray', 'lightgreen', 'lightgrey', 'lightpink', 'lightsalmon', 'lightseagreen', 'lightskyblue', 'lightslategray', 'lightslategrey', 'lightsteelblue', 'lightyellow', 'lime', 'limegreen', 'linen', 'magenta', 'maroon', 'mediumaquamarine', 'mediumblue', 'mediumorchid', 'mediumpurple', 'mediumseagreen', 'mediumslateblue', 'mediumspringgreen', 'mediumturquoise', 'mediumvioletred', 'midnightblue', 'mintcream', 'mistyrose', 'moccasin', 'navajowhite', 'navy', 'oldlace', 'olive', 'olivedrab', 'orange', 'orangered', 'orchid', 'palegoldenrod', 'palegreen', 'paleturquoise', 'palevioletred', 'papayawhip', 'peachpuff', 'peru', 'pink', 'plum', 'powderblue', 'purple', 'red', 'rosybrown', 'royalblue', 'saddlebrown', 'salmon', 'sandybrown', 'seagreen', 'seashell', 'sienna', 'silver', 'skyblue', 'slateblue', 'slategray', 'slategrey', 'snow', 'springgreen', 'steelblue', 'tan', 'teal', 'thistle', 'tomato', 'turquoise', 'violet', 'wheat', 'white', 'whitesmoke', 'yellow', 'yellowgreen'}
 
+def font_face_css(fonts: Iterable[str]) -> str:
+    """Return ``@font-face`` rules embedding every embeddable, file-backed font in ``fonts``."""
+    formats = {'.ttf': 'truetype', '.otf': 'opentype', '.woff': 'woff', '.woff2': 'woff2'}
+    variants = {BOLD: ('bold', 'normal'), ITALIC: ('normal', 'italic'), BOLD_ITALIC: ('bold', 'italic')}
+    rules = []
+    for name in sorted(fonts):
+        spec = get_font(name)
+        if not spec.embed:
+            continue
+        for variant, path in spec.file_faces().items():
+            weight, style = variants.get(variant, ('normal', 'normal'))
+            fmt = formats.get(os.path.splitext(path)[1].lower(), 'truetype')
+            with open(path, 'rb') as f:
+                data = base64.b64encode(f.read()).decode('ascii')
+            rules.append(f"@font-face {{ font-family: '{name}'; font-weight: {weight}; font-style: {style}; src: url(data:font/{fmt};base64,{data}) format('{fmt}'); }}")
+    return '\n'.join(rules)
+
+
 class Canvas:
     """Mutable SVG canvas.
 
@@ -269,22 +287,8 @@ class Canvas:
         return self.addText(list(lines), x, y, color, rotation, baseline, anchor, size, style, weight, **kwargs)
 
     def _fontFaceCss(self, fonts: Iterable[str] | None = None) -> str:
-        # Builds @font-face rules for every used, embeddable, file-backed font.
         """Return embedding CSS for used file-backed faces whose embed flag is set."""
-        formats = {'.ttf': 'truetype', '.otf': 'opentype', '.woff': 'woff', '.woff2': 'woff2'}
-        variants = {BOLD: ('bold', 'normal'), ITALIC: ('normal', 'italic'), BOLD_ITALIC: ('bold', 'italic')}
-        rules = []
-        for name in sorted(self.used_fonts if fonts is None else fonts):
-            spec = get_font(name)
-            if not spec.embed:
-                continue
-            for variant, path in spec.file_faces().items():
-                weight, style = variants.get(variant, ('normal', 'normal'))
-                fmt = formats.get(os.path.splitext(path)[1].lower(), 'truetype')
-                with open(path, 'rb') as f:
-                    data = base64.b64encode(f.read()).decode('ascii')
-                rules.append(f"@font-face {{ font-family: '{name}'; font-weight: {weight}; font-style: {style}; src: url(data:font/{fmt};base64,{data}) format('{fmt}'); }}")
-        return '\n'.join(rules)
+        return font_face_css(self.used_fonts if fonts is None else fonts)
 
     # ------------------------------------------------------------------ #
     # Strokes and arrowheads
@@ -877,16 +881,22 @@ class Canvas:
         bg = [f'<rect width="{self.width}" height="{self.height}" fill="{self.background}" stroke="none"/>'] if self.background and self.background != "none" else []
         return list(self.defs), bg + list(self.contents), set(self.used_fonts)
 
-    def toSvg(self) -> str:
+    def toSvg(self, *, embed_fonts: bool = True) -> str:
         """Return a complete SVG document without clearing the drawing.
 
         Includes definitions, embedded file-backed fonts and any subplots.
         No file is written; the string can be embedded in a web page or passed
-        to another SVG consumer. The background remains transparent.
+        to another SVG consumer. The background remains transparent unless
+        ``background`` was set. ``embed_fonts=False`` omits the ``@font-face``
+        rules (e.g. when a host page declares them once for many SVGs).
         """
+        return self._svgDocument(embed_fonts)[0]
+
+    def _svgDocument(self, embed_fonts: bool = True) -> tuple[str, set[str]]:
+        """Serialize the canvas and return ``(svg_markup, used_font_names)``."""
         defs, contents, fonts = self._renderParts()
         file_contents = [f'<svg width="{self.width}" height="{self.height}" viewBox="0 0 {self.width} {self.height}" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg">']
-        font_css = self._fontFaceCss(fonts)
+        font_css = self._fontFaceCss(fonts) if embed_fonts else ''
         if len(defs) > 0 or font_css:
             file_contents.append('<defs>')
             if font_css:
@@ -895,7 +905,7 @@ class Canvas:
             file_contents.append('</defs>')
         file_contents.extend(contents)
         file_contents.append('</svg>')
-        return '\n'.join(file_contents)
+        return '\n'.join(file_contents), fonts
 
     def save(self, filename: str | os.PathLike[str]) -> None:
         """Write :meth:`toSvg` to a UTF-8 file, replacing existing contents.

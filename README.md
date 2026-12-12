@@ -41,6 +41,7 @@ Built-in palettes and flow themes are listed in the
 - `Plot` helpers for axes, nice-interval ticks, lines, step plots, shaded bands (`addFillBetween`), reference lines (`addHLine`, `addVLine`), error bars (`addErrorBars`), scatter plots, vertical/horizontal bars, box-and-whisker plots (`addBoxPlot`), Gantt charts (`addGantt`), and legends, with color palettes (`PlotStyle.theme`) and flow themes (`FlowStyle.theme`)
 - Opaque backgrounds with `background="white"` on any canvas class
 - `Figure` grids of subplots with spanning cells and aligned plot areas
+- `DataFramePlots` + `HtmlReport`: one plot per key combination of a table, in a single self-contained interactive HTML page with hierarchical drop-downs and tabs ([guide](docs/html-reports.md))
 - Font-aware, automatic spacing of tick labels, axis labels, and titles
 - `Flow` helpers for connected nodes (`circle`, `rectangle`, `stadium`, `diamond`, `ellipse`, `parallelogram`), directed edges, orthogonal elbow routing, and self-edges
 - SVG subfigure imports

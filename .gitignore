@@ -9,6 +9,8 @@
 /svgflow/*
 !/svgflow/__init__.py
 !/svgflow/canvas.py
+!/svgflow/dataframe_plots.py
+!/svgflow/html_report.py
 !/svgflow/external_figures.py
 !/svgflow/inkscape_fonts.py
 !/svgflow/text_metrics.py

@@ -1,0 +1,600 @@
+"""One plot per key combination of a table, for interactive HTML reports.
+
+A table (pandas/polars DataFrame, dict of columns or list of row dicts) is
+split into groups by its *key* columns. Every group becomes one SVG plot of
+the *y* column(s) against the *x* column. :class:`HtmlReport` embeds the plots
+in a single, dependency-free HTML page with hierarchical drop-down menus.
+
+pandas is **not** required: any object supporting ``table[column]`` that
+returns a sequence works, as do plain Python containers.
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import math
+from typing import Any, Callable, Iterable, Literal, Mapping, Sequence
+
+import numpy as np
+
+from .canvas import Canvas, Color, Plot, PlotStyle
+from .text_metrics import text_width
+
+PlotKind = Literal["line", "scatter", "line+markers", "step", "bar"]
+PLOT_KINDS = ("line", "scatter", "line+markers", "step", "bar")
+MISSING_LABEL = "(missing)"
+
+_EPOCH = _dt.datetime(1970, 1, 1)
+_EPOCH_UTC = _dt.datetime(1970, 1, 1, tzinfo=_dt.timezone.utc)
+
+
+# --------------------------------------------------------------------------- #
+# Table normalisation
+# --------------------------------------------------------------------------- #
+
+def _column_values(col: Any) -> list[Any]:
+    """Convert a column (Series, array, list, ...) to a list of Python scalars."""
+    if hasattr(col, "to_list"):  # polars Series (and pandas >= 2 alias)
+        values = col.to_list()
+    elif getattr(getattr(col, "dtype", None), "kind", None) == "M" and hasattr(col, "astype") and not hasattr(col, "dt"):
+        values = col.astype("datetime64[us]").tolist()  # numpy datetime64 array
+    elif hasattr(col, "tolist"):
+        values = col.tolist()
+    else:
+        values = list(col)
+    return [_scalar(v) for v in values]
+
+
+def _scalar(v: Any) -> Any:
+    """Unwrap numpy scalars and normalise every flavour of missing value to ``None``."""
+    if isinstance(v, np.datetime64):
+        v = v.astype("datetime64[us]").item() if not np.isnat(v) else None
+    elif isinstance(v, np.generic):
+        v = v.item()
+    if v is None:
+        return None
+    try:
+        if v != v:  # NaN, NaT
+            return None
+    except (TypeError, ValueError):  # pandas.NA and friends refuse truthiness
+        return None
+    return v
+
+
+def _table_columns(data: Any, names: Sequence[str] | None) -> dict[str, list[Any]]:
+    """Return ``{name: values}`` for ``names`` (all columns when ``None``)."""
+    if isinstance(data, Mapping):
+        available = list(data.keys())
+        getter: Callable[[str], Any] = data.__getitem__
+    elif hasattr(data, "columns") and hasattr(data, "__getitem__"):  # pandas / polars DataFrame
+        available = [str(c) if not isinstance(c, str) else c for c in data.columns]
+        lookup = {str(c): c for c in data.columns}
+        getter = lambda name: data[lookup.get(name, name)]
+    elif isinstance(data, Iterable) and not isinstance(data, (str, bytes)):
+        rows = list(data)
+        if not all(isinstance(r, Mapping) for r in rows):
+            raise TypeError("a list-like table must contain one mapping (dict) per row")
+        available = list(dict.fromkeys(k for r in rows for k in r))
+        records = {name: [r.get(name) for r in rows] for name in available}
+        getter = records.__getitem__
+    else:
+        raise TypeError(f"unsupported table type {type(data).__name__}: pass a DataFrame, a dict of columns or a list of row dicts")
+    wanted = available if names is None else list(names)
+    missing = [n for n in wanted if n not in available]
+    if missing:
+        raise KeyError(f"column(s) {missing} not found; available columns: {available}")
+    columns = {name: _column_values(getter(name)) for name in wanted}
+    lengths = {len(v) for v in columns.values()}
+    if len(lengths) > 1:
+        raise ValueError(f"all columns must have the same length, got lengths {sorted(lengths)}")
+    return columns
+
+
+# --------------------------------------------------------------------------- #
+# Value helpers
+# --------------------------------------------------------------------------- #
+
+def _is_number(v: Any) -> bool:
+    """True for ints and floats, excluding booleans."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _is_datetime(v: Any) -> bool:
+    """True for ``datetime.date``/``datetime.datetime`` (incl. pandas Timestamps)."""
+    return isinstance(v, (_dt.datetime, _dt.date))
+
+
+def _to_seconds(v: _dt.date) -> float:
+    """Seconds since the Unix epoch; naive datetimes are treated as UTC wall time."""
+    if not isinstance(v, _dt.datetime):
+        v = _dt.datetime(v.year, v.month, v.day)
+    if v.tzinfo is not None:
+        return (v - _EPOCH_UTC).total_seconds()
+    return (v - _EPOCH).total_seconds()
+
+
+def _from_seconds(s: float) -> _dt.datetime:
+    """Inverse of :func:`_to_seconds` as a naive datetime."""
+    return _EPOCH + _dt.timedelta(seconds=float(s))
+
+
+def value_label(v: Any) -> str:
+    """Return the display text used for a key value in menus and titles."""
+    if v is None:
+        return MISSING_LABEL
+    if isinstance(v, float):
+        return str(int(v)) if v.is_integer() and abs(v) < 1e15 else repr(v)
+    if isinstance(v, _dt.datetime):
+        if (v.hour, v.minute, v.second, v.microsecond) == (0, 0, 0, 0) and v.tzinfo is None:
+            return v.date().isoformat()
+        return v.isoformat(sep=" ")
+    if isinstance(v, _dt.date):
+        return v.isoformat()
+    return str(v)
+
+
+def _sort_key(v: Any) -> tuple[int, Any]:
+    """Total order over mixed key values: numbers, dates, text, then missing."""
+    if v is None:
+        return (3, 0)
+    if isinstance(v, bool) or _is_number(v):
+        return (0, float(v))
+    if _is_datetime(v):
+        return (1, _to_seconds(v))
+    return (2, str(v))
+
+
+# --------------------------------------------------------------------------- #
+# Axis helpers
+# --------------------------------------------------------------------------- #
+
+def _nice_step(span: float, target: int) -> float:
+    """Smallest 1/2/2.5/5 x 10^k step giving at most about ``target`` intervals."""
+    raw = span / max(target, 1)
+    mag = 10.0 ** math.floor(math.log10(raw))
+    for mult in (1.0, 2.0, 2.5, 5.0, 10.0):
+        if raw <= mult * mag * (1 + 1e-9):
+            return mult * mag
+    return 10.0 * mag
+
+
+def _format_tick(v: float, step: float) -> str:
+    """Format a tick value with just enough decimals for ``step``."""
+    mantissa = step / 10.0 ** math.floor(math.log10(step))
+    decimals = max(0, int(-math.floor(math.log10(step))) + (1 if abs(mantissa - 2.5) < 1e-9 else 0))
+    if abs(v) >= 1e7 or decimals > 6:
+        return f"{v:.6g}"
+    label = f"{v:.{decimals}f}"
+    return "0" if label.strip("-0.") == "" else label
+
+
+def nice_axis(lo: float, hi: float, target: int = 6, *, include_zero: bool = False, snap: bool = True) -> tuple[float, float, list[tuple[float, str]]]:
+    """Return ``(lo, hi, ticks)`` for a numeric axis with round tick values.
+
+    ``snap=True`` widens the range to the nearest tick on each side.
+    Degenerate (single-value) ranges are widened symmetrically.
+    """
+    if include_zero:
+        lo, hi = min(lo, 0.0), max(hi, 0.0)
+    if hi - lo <= 1e-12 * max(1.0, abs(lo), abs(hi)):
+        pad = abs(lo) * 0.1 or 1.0
+        lo, hi = lo - pad, hi + pad
+    step = _nice_step(hi - lo, target)
+    if snap:
+        lo = math.floor(lo / step + 1e-9) * step
+        hi = math.ceil(hi / step - 1e-9) * step
+    k0, k1 = math.ceil(lo / step - 1e-9), math.floor(hi / step + 1e-9)
+    ticks = []
+    for k in range(k0, k1 + 1):
+        v = k * step
+        v = 0.0 if abs(v) < 1e-12 * step else v
+        ticks.append((v, _format_tick(v, step)))
+    return lo, hi, ticks
+
+
+_TIME_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 2 * 86400, 7 * 86400, 14 * 86400]
+_MONTH_STEPS = [1, 2, 3, 6, 12, 24, 60, 120, 240, 600]
+
+
+def datetime_ticks(lo: float, hi: float, target: int = 6) -> list[tuple[float, str]]:
+    """Ticks for an axis in epoch seconds, aligned to calendar units."""
+    span = hi - lo
+    raw = span / max(target, 1)
+    if raw <= _TIME_STEPS[-1]:
+        step = next((s for s in _TIME_STEPS if s >= raw), _TIME_STEPS[-1])
+        if step < 86400:
+            fmt = "%H:%M:%S" if step < 60 else "%H:%M"
+            if span > 86400:
+                fmt = "%m-%d " + fmt
+        else:
+            fmt = "%Y-%m-%d"
+        first = math.ceil(lo / step - 1e-9) * step
+        values = [first + i * step for i in range(int((hi - first) // step) + 1)]
+        return [(v, _from_seconds(v).strftime(fmt)) for v in values]
+    months = next((m for m in _MONTH_STEPS if m * 30.44 * 86400 >= raw), _MONTH_STEPS[-1])
+    fmt = "%Y" if months % 12 == 0 else "%Y-%m"
+    start = _from_seconds(lo)
+    index = start.year * 12 + start.month - 1
+    if (start.day, start.hour, start.minute, start.second) != (1, 0, 0, 0):
+        index += 1
+    index = math.ceil(index / months) * months
+    ticks = []
+    while True:
+        moment = _dt.datetime(index // 12, index % 12 + 1, 1)
+        s = _to_seconds(moment)
+        if s > hi + 1e-6:
+            break
+        ticks.append((s, moment.strftime(fmt)))
+        index += months
+    return ticks
+
+
+def _truncate(text: str, limit: int = 24) -> str:
+    """Shorten long category labels with an ellipsis."""
+    return text if len(text) <= limit else text[: limit - 1] + "\u2026"
+
+
+# --------------------------------------------------------------------------- #
+# Public classes
+# --------------------------------------------------------------------------- #
+
+class Panel:
+    """One rendered key combination: raw ``key`` values, their labels and the canvas."""
+
+    __slots__ = ("key", "labels", "canvas")
+
+    def __init__(self, key: tuple[Any, ...], labels: tuple[str, ...], canvas: Canvas) -> None:
+        """Store the raw key tuple, its display labels and the rendered canvas."""
+        self.key, self.labels, self.canvas = key, labels, canvas
+
+
+class DataFramePlots:
+    """Plots of ``y`` against ``x`` for every unique combination of ``keys``.
+
+    ``data`` is a pandas/polars DataFrame, a dict of equally long columns or a
+    list of row dicts. ``keys`` are the grouping columns, in menu hierarchy
+    order; ``x`` is one column and ``y`` one or more columns (one series each).
+
+    ``dropdowns`` is the number of leading key columns controlled by drop-down
+    menus in the HTML page (default: all keys, so exactly one plot is shown).
+    With ``dropdowns=m < len(keys)``, the page shows every plot that matches
+    the first ``m`` selections, one per combination of the remaining keys.
+
+    Built-in ``kind`` values are ``"line"``, ``"scatter"``,
+    ``"line+markers"``, ``"step"`` and ``"bar"`` (grouped for several y
+    columns). The x column may hold numbers, dates/datetimes or categories
+    (anything else, shown in order of first appearance). Missing y values
+    break lines into separate segments.
+
+    ``title`` is ``None`` (automatic: the key values that the drop-downs do not
+    already show, or all keys when every key has a drop-down), ``""`` (no
+    title), a format string using key column names (``"{region}: {product}"``)
+    or a callable ``title(key_dict) -> str``.
+
+    ``sharex``/``sharey`` give every plot the same axis range, which makes
+    switching between plots easier to compare. Explicit ``x_range``/``y_range``
+    override automatic ranges (data outside them is not clipped).
+
+    For full control pass ``render(key_dict, rows) -> Canvas``; ``rows`` is a
+    dict mapping every column of the table to the group's values (in table
+    order). Any :class:`Canvas` (``Plot``, ``Figure``, ``Flow`` ...) may be
+    returned; the built-in options above are then ignored.
+    """
+
+    def __init__(
+        self,
+        data: Any,
+        *,
+        keys: str | Sequence[str] = (),
+        x: str | None = None,
+        y: str | Sequence[str] | None = None,
+        dropdowns: int | None = None,
+        kind: PlotKind = "line",
+        width: float = 640,
+        height: float = 400,
+        style: PlotStyle | None = None,
+        title: str | Callable[[dict[str, Any]], str] | None = None,
+        xlabel: str | None = None,
+        ylabel: str | None = None,
+        colors: Sequence[Color] | None = None,
+        thickness: float = 2,
+        marker_scale: float = 0.8,
+        legend: Literal["NE", "N", "NW", "W", "E", "SW", "S", "SE"] | bool | None = "NE",
+        grid: bool = True,
+        sharex: bool = False,
+        sharey: bool = False,
+        x_range: tuple[float, float] | None = None,
+        y_range: tuple[float, float] | None = None,
+        sort_keys: bool = True,
+        sort_x: bool = True,
+        background: Color | None = "white",
+        render: Callable[[dict[str, Any], dict[str, list[Any]]], Canvas] | None = None,
+        name: str | None = None,
+        description: str | None = None,
+        columns: int | None = None,
+    ) -> None:
+        """Validate options and extract the needed columns (plots render lazily)."""
+        self.keys = [keys] if isinstance(keys, str) else list(keys)
+        self.y = [] if y is None else [y] if isinstance(y, str) else list(y)
+        self.x = x
+        if render is None:
+            if x is None or not self.y:
+                raise ValueError("pass x and y (or a custom render callable)")
+            if x in self.keys or set(self.y) & set(self.keys):
+                raise ValueError("x and y columns must not also be key columns")
+        if len(set(self.keys)) != len(self.keys):
+            raise ValueError("key columns must be unique")
+        self.dropdowns = len(self.keys) if dropdowns is None else int(dropdowns)
+        if not 0 <= self.dropdowns <= len(self.keys):
+            raise ValueError(f"dropdowns must be between 0 and the number of keys ({len(self.keys)})")
+        if kind not in PLOT_KINDS:
+            raise ValueError(f"unknown kind {kind!r}; choose one of {PLOT_KINDS}")
+        if columns is not None and columns < 1:
+            raise ValueError("columns must be a positive integer")
+        self.kind, self.width, self.height = kind, width, height
+        self.style = style if style is not None else PlotStyle.scaled(14)
+        self.title, self.xlabel, self.ylabel = title, xlabel, ylabel
+        self.colors = list(colors) if colors is not None else None
+        self.thickness, self.marker_scale = thickness, marker_scale
+        self.legend = ("NE" if legend is True else legend) or None
+        self.grid, self.sharex, self.sharey = grid, sharex, sharey
+        self.x_range, self.y_range = x_range, y_range
+        self.sort_keys, self.sort_x = sort_keys, sort_x
+        self.background, self.render = background, render
+        self.name, self.description, self.columns = name, description, columns
+
+        needed = None if render is not None else list(dict.fromkeys(self.keys + [x] + self.y))
+        self._columns = _table_columns(data, needed)
+        self._nrows = len(next(iter(self._columns.values()), []))
+        self._groups = self._group()
+
+    # ------------------------------------------------------------------ #
+    @property
+    def groupKeys(self) -> list[tuple[Any, ...]]:
+        """Unique key combinations in display order."""
+        return list(self._groups)
+
+    def __len__(self) -> int:
+        """Number of plots (unique key combinations)."""
+        return len(self._groups)
+
+    def _group(self) -> dict[tuple[Any, ...], list[int]]:
+        """Map each key combination to its row indices (missing keys -> ``None``)."""
+        key_cols = [self._columns[k] for k in self.keys]
+        groups: dict[tuple[Any, ...], list[int]] = {}
+        for i in range(self._nrows):
+            groups.setdefault(tuple(col[i] for col in key_cols), []).append(i)
+        if self.sort_keys:
+            groups = dict(sorted(groups.items(), key=lambda kv: tuple(_sort_key(v) for v in kv[0])))
+        return groups
+
+    def _titleFor(self, key: tuple[Any, ...]) -> str:
+        """Resolve the per-plot title option for one key combination."""
+        key_dict = dict(zip(self.keys, key))
+        if callable(self.title):
+            return str(self.title(key_dict))
+        if isinstance(self.title, str):
+            return self.title.format(**{k: value_label(v) for k, v in key_dict.items()}) if self.title else ""
+        shown = self.keys[self.dropdowns:] if self.dropdowns < len(self.keys) else self.keys
+        return " \u00b7 ".join(f"{k} = {value_label(key_dict[k])}" for k in shown)
+
+    def panels(self) -> list[Panel]:
+        """Render every key combination and return the :class:`Panel` list."""
+        if self.render is not None:
+            out = []
+            for key, idx in self._groups.items():
+                rows = {name: [col[i] for i in idx] for name, col in self._columns.items()}
+                canvas = self.render(dict(zip(self.keys, key)), rows)
+                if not isinstance(canvas, Canvas):
+                    raise TypeError("render must return an svgflow Canvas (Plot, Figure, Flow, ...)")
+                out.append(Panel(key, tuple(value_label(v) for v in key), canvas))
+            return out
+        return [Panel(key, tuple(value_label(v) for v in key), canvas) for key, canvas in zip(self._groups, self._renderDefault())]
+
+    # ------------------------------------------------------------------ #
+    # Built-in renderer
+    # ------------------------------------------------------------------ #
+
+    def _xKind(self) -> str:
+        """Classify the x column as ``"number"``, ``"datetime"`` or ``"category"``."""
+        values = [v for v in self._columns[self.x] if v is not None]
+        if values and all(_is_number(v) for v in values):
+            return "number"
+        if values and all(_is_datetime(v) for v in values):
+            return "datetime"
+        return "category"
+
+    def _renderDefault(self) -> list[Canvas]:
+        """Build the built-in plot for every group."""
+        x_kind = self._xKind()
+        xcol, ycols = self._columns[self.x], [self._columns[c] for c in self.y]
+        categories: list[str] = []
+        if x_kind == "category":
+            categories = list(dict.fromkeys(value_label(v) for v in xcol))
+            cat_index = {c: i for i, c in enumerate(categories)}
+
+        def xnum(v: Any) -> float | None:
+            """Map an x value to plot coordinates (None when missing)."""
+            if x_kind == "category":
+                return float(cat_index[value_label(v)])
+            if v is None:
+                return None
+            f = _to_seconds(v) if x_kind == "datetime" else float(v)
+            return f if math.isfinite(f) else None
+
+        def ynum(v: Any) -> float | None:
+            """Map a y value to a finite float (None when missing)."""
+            if not (isinstance(v, bool) or _is_number(v)):
+                return None  # missing or non-numeric
+            f = float(v)
+            return f if math.isfinite(f) else None
+
+        series_per_group = []
+        for idx in self._groups.values():
+            pts = [(xnum(xcol[i]), [ynum(c[i]) for c in ycols]) for i in idx]
+            pts = [p for p in pts if p[0] is not None]
+            if self.sort_x and x_kind != "category":
+                pts.sort(key=lambda p: p[0])
+            series_per_group.append(pts)
+
+        def extent(groups: list, axis: str) -> tuple[float, float] | None:
+            """Data min/max over ``groups`` along ``axis``, or None without data."""
+            vals = [p[0] for g in groups for p in g] if axis == "x" else [y for g in groups for p in g for y in p[1] if y is not None]
+            return (min(vals), max(vals)) if vals else None
+
+        shared_x = extent(series_per_group, "x") if self.sharex else None
+        shared_y = extent(series_per_group, "y") if self.sharey else None
+        if x_kind == "category" and self.sharex:
+            shared_x = (0.0, float(len(categories) - 1)) if categories else None
+        return [self._plotGroup(pts, x_kind, categories,
+                                shared_x or extent([pts], "x"), shared_y or extent([pts], "y"), title)
+                for pts, title in zip(series_per_group, map(self._titleFor, self._groups))]
+
+    def _emptyCanvas(self, title: str) -> Canvas:
+        """Placeholder panel for a group without plottable data."""
+        canvas = Canvas(self.height, self.width, background=self.background)
+        if title:
+            canvas.addText(title, self.width / 2, self.style.outer_pad + self.style.title_size, size=self.style.title_size)
+        canvas.addText("no data", self.width / 2, self.height / 2, color="gray", size=self.style.label_size)
+        return canvas
+
+    def _plotGroup(self, pts: list, x_kind: str, categories: list[str], xext: tuple[float, float] | None, yext: tuple[float, float] | None, title: str) -> Canvas:
+        """Render one group's series into a :class:`Plot`."""
+        if not pts or yext is None or xext is None:
+            return self._emptyCanvas(title)
+        s = self.style
+        approx_w = max(self.width - 6 * s.tick_size - 2 * s.label_size, 80)
+        approx_h = max(self.height - 3 * s.tick_size - 2 * s.label_size - 2 * s.title_size, 60)
+        extra_bottom = 0.0
+        rotation = 0
+        is_bar = self.kind == "bar"
+
+        # ---- x axis
+        if self.x_range is not None:
+            xlo, xhi = map(float, self.x_range)
+            xticks = nice_axis(xlo, xhi, max(2, int(approx_w / 90)), snap=False)[2] if x_kind == "number" else []
+        elif x_kind == "number":
+            xlo, xhi, xticks = nice_axis(*xext, max(2, int(approx_w / 90)), snap=False)
+        elif x_kind == "datetime":
+            xlo, xhi = xext
+            if xhi - xlo < 1:
+                xlo, xhi = xlo - 43200, xhi + 43200
+            sample_w = text_width("2000-00-00", s.tick_size)
+            xticks = []
+        else:
+            xlo, xhi = xext[0] - 0.5, xext[1] + 0.5
+            xticks = []
+        if is_bar and x_kind != "category" and self.x_range is None:
+            unique = sorted({p[0] for p in pts})
+            gap = min((b - a for a, b in zip(unique, unique[1:])), default=(xhi - xlo) or 1.0)
+            xlo, xhi = min(xlo, unique[0] - gap / 2), max(xhi, unique[-1] + gap / 2)
+            if x_kind == "number":
+                xticks = [t for t in nice_axis(xlo, xhi, max(2, int(approx_w / 90)), snap=False)[2]]
+        if x_kind == "datetime":
+            xticks = datetime_ticks(xlo, xhi, max(2, int(approx_w / (sample_w + 30))))
+            xticks = [t for t in xticks if xlo <= t[0] <= xhi]
+        if x_kind == "category":
+            first, last = math.ceil(xlo), math.floor(xhi)
+            shown = [(float(i), _truncate(categories[i])) for i in range(max(first, 0), min(last, len(categories) - 1) + 1)]
+            widest = max((text_width(lbl, s.tick_size) for _, lbl in shown), default=0.0)
+            slot = approx_w / max(len(shown), 1)
+            if widest > 0.9 * slot:
+                rotation = -40
+                every = max(1, math.ceil(1.6 * s.tick_size / slot))
+                extra_bottom = widest * math.sin(math.radians(40)) - s.tick_size * 0.5
+            else:
+                every = 1
+            xticks = shown[::every]
+
+        # ---- y axis
+        if self.y_range is not None:
+            ylo, yhi = map(float, self.y_range)
+            yticks = nice_axis(ylo, yhi, max(2, int(approx_h / 50)), snap=False)[2]
+        else:
+            ylo, yhi, yticks = nice_axis(*yext, max(2, int(approx_h / 50)), include_zero=is_bar)
+        yticks = [t for t in yticks if ylo - 1e-9 * abs(yhi - ylo) <= t[0] <= yhi + 1e-9 * abs(yhi - ylo)]
+
+        # Automatic margins assume two-decimal labels of the range ends;
+        # make room for wider real labels.
+        estimated = max(text_width(f"{v:.2f}", s.tick_size) for v in (ylo, yhi))
+        widest_y = max((text_width(lbl, s.tick_size) for _, lbl in yticks), default=0.0)
+        extra_left = max(0.0, widest_y - estimated)
+
+        plot = Plot(self.height, self.width, x_range=(xlo, xhi), y_range=(ylo, yhi), style=s,
+                    extra_margins=(extra_left, max(extra_bottom, 0.0), 0, 0), background=self.background)
+        if self.colors:
+            plot.style = s.copy(palette=self.colors)
+        plot.addAxes(thickness=1.5)
+        plot.addTicksX(xticks, notch_thickness=1.5, rotation=rotation, grid=self.grid and not is_bar)
+        plot.addTicksY(yticks, notch_thickness=1.5, grid=self.grid)
+
+        labelled = len(self.y) > 1
+        if is_bar:
+            self._drawBars(plot, pts, labelled)
+        else:
+            for j, name in enumerate(self.y):
+                self._drawSeries(plot, [(p[0], p[1][j]) for p in pts], name if labelled else None)
+
+        plot.addAxisLabels(self.x if self.xlabel is None else self.xlabel or None,
+                           (self.y[0] if len(self.y) == 1 else None) if self.ylabel is None else self.ylabel or None)
+        if title:
+            plot.addTitle(title)
+        if labelled and self.legend and plot.legend_items:
+            plot.addLegend(anchor=self.legend)
+        return plot
+
+    def _drawSeries(self, plot: Plot, xy: list[tuple[float, float | None]], label: str | None) -> None:
+        """Draw one series; ``None`` y values split lines into segments."""
+        color = plot.nextColor()
+        kind = self.kind
+        valid = [(x, y) for x, y in xy if y is not None]
+        if kind == "scatter" or not valid:
+            if valid:
+                plot.addScatterPlot([p[0] for p in valid], [p[1] for p in valid], color=color, marker_scale=self.marker_scale, label=label)
+            return
+        segments, current = [], []
+        for x, y in xy:
+            if y is None:
+                if current:
+                    segments.append(current)
+                current = []
+            else:
+                current.append((x, y))
+        if current:
+            segments.append(current)
+        step = "post" if kind == "step" else None
+        pending = label
+        for seg in segments:
+            if len(seg) >= 2:
+                plot.addPlot([p[0] for p in seg], [p[1] for p in seg], color=color, thickness=self.thickness, step=step, label=pending)
+                pending = None
+        isolated = [p for seg in segments if len(seg) == 1 for p in seg]
+        if kind == "line+markers":
+            plot.addScatterPlot([p[0] for p in valid], [p[1] for p in valid], color=color, marker_scale=self.marker_scale, label=pending)
+        elif isolated:
+            plot.addScatterPlot([p[0] for p in isolated], [p[1] for p in isolated], color=color, marker_scale=self.marker_scale, label=pending)
+
+    def _drawBars(self, plot: Plot, pts: list, labelled: bool) -> None:
+        """Draw (grouped) bars; bar widths adapt to the closest x spacing."""
+        n = len(self.y)
+        unique = sorted({p[0] for p in pts})
+        area_w = plot.width - plot.m_x - plot.O_x
+        per_unit = area_w / (plot.x_ - plot._x)
+        gap = min((b - a for a, b in zip(unique, unique[1:])), default=(plot.x_ - plot._x) / 2)
+        group_w = max(min(gap * per_unit * 0.8, area_w / 2), 2.0)
+        bar_w = group_w / n
+        baseline = 0.0 if plot._y <= 0 <= plot.y_ else plot._y
+        for j, name in enumerate(self.y):
+            offset = (-group_w / 2 + bar_w * (j + 0.5)) / per_unit
+            xs = [p[0] + offset for p in pts if p[1][j] is not None]
+            ys = [p[1][j] for p in pts if p[1][j] is not None]
+            if xs:
+                plot.addBarPlot(xs, ys, _y=baseline, color=plot.nextColor(), bar_width=bar_w * 0.92, label=name if labelled else None)
+
+    # ------------------------------------------------------------------ #
+    def save(self, filename: str, title: str = "Plots", **report_options: Any) -> None:
+        """Write a single-tab :class:`HtmlReport` containing these plots."""
+        from .html_report import HtmlReport
+        report = HtmlReport(title, **report_options)
+        report.addTab(self)
+        report.save(filename)

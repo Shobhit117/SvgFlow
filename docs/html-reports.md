@@ -1,0 +1,96 @@
+# Interactive HTML reports from tables
+
+[Documentation home](README.md)
+
+`DataFramePlots` turns a table into one plot per unique combination of its
+*key* columns. `HtmlReport` writes those plots into **one self-contained HTML
+file**: SVGs, data, CSS and JavaScript are all inline, with no CDN, external
+fonts, or extra files. You can e-mail the page, archive it, or open it offline.
+
+```python
+from svgflow import DataFramePlots, HtmlReport
+
+plots = DataFramePlots(
+    df,                                   # pandas/polars DataFrame, dict of columns or list of row dicts
+    keys=["region", "product", "channel"],  # menu hierarchy, in order
+    x="month",                            # numbers, dates/datetimes or categories
+    y=["revenue", "target"],              # one series per column
+)
+plots.save("sales.html", title="Sales dashboard")   # single-tab shortcut
+```
+
+## How the menus work
+
+The page has one drop-down per key column. The menus are hierarchical: after
+you pick `region = "Asia"`, the `product` menu lists only products that exist
+for Asia, and so on. The plot changes as soon as you pick a value. The â€¹ â€º
+buttons step through the values of a menu.
+
+`dropdowns=m` gives menus to the first `m` keys only. The page then shows every
+plot that matches the current selection, one for each combination of the
+remaining keys:
+
+```python
+DataFramePlots(df, keys=["region", "product", "channel"], x="month", y="revenue",
+               dropdowns=2,        # menus for region and product
+               sharey=True,        # same y range everywhere, which makes comparing easier
+               columns=2)          # fixed grid; omit to fit as many as the window allows
+```
+
+`dropdowns=0` shows every plot at once.
+
+The selection is stored in the URL fragment
+(`sales.html#region=Asia&product=Widget`), so a link can open the page at a
+specific plot. Each plot also has a button that downloads it as a standalone SVG.
+
+## Several tables: tabs
+
+```python
+report = HtmlReport("Quarterly review", description="Generated nightly")
+report.addTab(DataFramePlots(sales, keys=["region", "product"], x="month", y="revenue"), name="Sales")
+report.addTab(DataFramePlots(runs, keys=["model", "seed"], x="epoch", y=["loss", "accuracy"],
+                             dropdowns=1), name="Training")
+report.save("review.html")
+```
+
+The tab bar appears only when the report has more than one tab.
+
+## Options
+
+| Option | Meaning |
+| --- | --- |
+| `kind` | `"line"` (default), `"scatter"`, `"line+markers"`, `"step"`, `"bar"` (grouped when there are several `y`) |
+| `width`, `height`, `style` | SVG size and `PlotStyle` of each plot |
+| `title` | `None` = automatic (the keys the menus do not show), `""`, a format string such as `"{region}: {product}"`, or `callable(key_dict)` |
+| `xlabel`, `ylabel` | Axis labels; default to the column names (pass `""` for none) |
+| `sharex`, `sharey`, `x_range`, `y_range` | Common or explicit axis ranges |
+| `colors`, `thickness`, `marker_scale`, `legend`, `grid`, `background` | Appearance; `legend` is an anchor (`"NE"`, ...) or `None` |
+| `sort_keys`, `sort_x` | Sort menu values or keep table order; sort points by x |
+| `name`, `description` | Tab label and a short text shown above the menus |
+| `render` | `render(key_dict, rows) -> Canvas` for fully custom panels |
+
+Missing y values (`None`, `NaN`, `NaT`) leave gaps in lines. Missing key values
+show up in the menus as `(missing)`.
+
+### Custom panels
+
+`render` receives the key values and a dict of **all** columns, filtered to the
+rows of that group. It can return any `Canvas`, `Plot`, `Figure`, or `Flow`:
+
+```python
+def panel(key, rows):
+    fig = Figure(300, 640, rows=1, cols=2, title=f"{key['model']}", background="white")
+    ...
+    return fig
+
+DataFramePlots(df, keys=["model", "dataset"], render=panel)
+```
+
+## Size and limits
+
+Every plot is rendered ahead of time and stored in the file. Only the plots
+currently on screen are added to the page, so even thousands of panels switch
+quickly, but the file size grows with the number of plots (about 5 to 10 KB
+per line plot). Fonts registered with `register_font` are embedded only once
+per page. The full example is in
+[`docs/examples/dataframe_report.py`](examples/dataframe_report.py).

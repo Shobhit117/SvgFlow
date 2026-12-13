@@ -32,18 +32,18 @@ class AddTextTests(unittest.TestCase):
     def test_middle_baseline_centres_block(self):
         c = Canvas(100, 100)
         c.addText("a\nb\nc", 0, 0, line_height=1.2)
-        self.assertIn('dy="-1.2000em"', c.contents[-1])
+        self.assertIn('dy="-1.20em"', c.contents[-1])
 
     def test_valign_top_keeps_first_line_at_y(self):
         c = Canvas(100, 100)
         c.addText("a\nb", 0, 0, valign="top")
-        self.assertIn('dy="0.0000em"', c.contents[-1])
+        self.assertIn('dy="0.00em"', c.contents[-1])
 
     def test_text_top_baseline_emits_auto_for_cross_browser_consistency(self):
         c = Canvas(100, 100)
         c.addText("a\nb", 0, 0, baseline="text-top")
         self.assertIn('dominant-baseline="auto"', c.contents[-1])
-        self.assertIn('dy="-1.2000em"', c.contents[-1])
+        self.assertIn('dy="-1.20em"', c.contents[-1])
 
     def test_wrapping_respects_max_width(self):
         text = "the quick brown fox jumps over the lazy dog"

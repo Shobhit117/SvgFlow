@@ -51,6 +51,11 @@ ax.addAxisLabels("Lead time (days)", "Safety stock")
 deck.save("talk.html")
 ```
 
+Each slide's SVG is gzip-compressed by default and decompressed in the browser
+when the deck opens, starting with the slide being shown. Use
+`deck.save("talk.html", compress=False)` for plain markup. See
+[Compression](html-reports.md#compression).
+
 ## Composing a slide
 
 Because `Slide` inherits from `Figure` (and `Canvas`), every slide has an

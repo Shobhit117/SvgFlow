@@ -43,7 +43,7 @@ class TickSpacingTests(unittest.TestCase):
         widest = text_width("1,000,000", style.tick_size)
         # centre line = axis - (notch/2 + tick pad + widest + label pad + half label height)
         expected = 150 - (5 + 0.35 * 16 + widest + 0.5 * 16 + 0.5 * 16)
-        self.assertAlmostEqual(x, expected, places=3)
+        self.assertAlmostEqual(x, expected, places=2)
 
     def test_x_axis_label_sits_below_tick_labels(self):
         p = Plot(400, 400, origin=(60, 300), margins=(20, 20))
@@ -135,7 +135,7 @@ class FigureTests(unittest.TestCase):
             self.assertIn(f'xlink:href="#sp{i}_cross"', svg)
         self.assertNotIn('id="arrow"', svg)
         x1, _, _, _ = fig.cellBox(0, 1)
-        self.assertIn(f'<g transform="translate({x1:.4f}', svg)
+        self.assertIn(f'<g transform="translate({x1:.2f}', svg)
         # Figure-level content added after the subplots is drawn on top of them.
         self.assertGreater(svg.index("annotation"), svg.rindex("sp1_cross"))
 

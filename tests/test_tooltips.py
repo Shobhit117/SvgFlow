@@ -189,7 +189,7 @@ class ReportAndPresentationTooltipTests(unittest.TestCase):
             "note": ["</script><img src=x onerror=alert(1)>", "ok"],
         }
         report = HtmlReport("Tips").addTab(DataFramePlots(evil, keys="k", x="x", y="y", tooltips=["note"]))
-        r_html = report.toHtml()
+        r_html = report.toHtml(compress=False)
         self.assertIn(".sf-tooltip", r_html)
         self.assertIn("data-sf-tip", r_html)
         self.assertEqual(r_html.count("</script>"), 2)
@@ -198,7 +198,7 @@ class ReportAndPresentationTooltipTests(unittest.TestCase):
         s = deck.addSlide("Chart")
         ax = s.subplot(x_range=(0, 3), y_range=(0, 10))
         ax.addPlot([1, 2], [4, 8], label="trend", tooltip="</script>{y}")
-        d_html = deck.toHtml()
+        d_html = deck.toHtml(compress=False)
         self.assertIn(".sf-tooltip", d_html)
         self.assertEqual(d_html.count("</script>"), 2)
         match = re.search(r'<script id="sf-data" type="application/json">(.*?)</script>', d_html, re.S)
@@ -209,7 +209,7 @@ class ReportAndPresentationTooltipTests(unittest.TestCase):
         deck_off = Presentation("No Tips", tooltips=False)
         s_off = deck_off.addSlide("Chart")
         s_off.subplot().addScatterPlot([0.5], [0.5])
-        d_off_html = deck_off.toHtml()
+        d_off_html = deck_off.toHtml(compress=False)
         payload_off = json.loads(re.search(r'<script id="sf-data" type="application/json">(.*?)</script>', d_off_html, re.S).group(1))
         self.assertFalse(payload_off["tooltips"])
         self.assertEqual(_tips(payload_off["slides"][0]["s"]), [])

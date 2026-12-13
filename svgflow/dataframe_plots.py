@@ -749,9 +749,13 @@ class DataFramePlots:
                 plot.addBarPlot(xs, ys, _y=baseline, color=plot.nextColor(), bar_width=bar_w * 0.92, label=name if labelled else None, tooltip=tips)
 
     # ------------------------------------------------------------------ #
-    def save(self, filename: str, title: str = "Plots", **report_options: Any) -> None:
-        """Write a single-tab :class:`HtmlReport` containing these plots."""
+    def save(self, filename: str, title: str = "Plots", *, compress: bool = True, **report_options: Any) -> None:
+        """Write a single-tab :class:`HtmlReport` containing these plots.
+
+        Plots are gzip-compressed unless ``compress=False`` (see
+        :meth:`HtmlReport.toHtml`); other keywords go to :class:`HtmlReport`.
+        """
         from .html_report import HtmlReport
         report = HtmlReport(title, **report_options)
         report.addTab(self)
-        report.save(filename)
+        report.save(filename, compress=compress)

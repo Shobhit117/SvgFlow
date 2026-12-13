@@ -137,15 +137,19 @@ This callable takes no arguments.
 ## DataFramePlots.save
 
 ```python
-DataFramePlots.save(filename: str, title: str='Plots', **report_options: Any) -> None
+DataFramePlots.save(filename: str, title: str='Plots', *, compress: bool=True, **report_options: Any) -> None
 ```
 
 Write a single-tab `HtmlReport` containing these plots.
+
+Plots are gzip-compressed unless `compress=False` (see
+`HtmlReport.toHtml`); other keywords go to `HtmlReport`.
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
 | `filename` | `required` | `str` |
 | `title` | `'Plots'` | `str` |
+| `compress` | `True` | `bool (keyword-only)` |
 | `report_options` | `extra keyword arguments` | `Any` |
 
 [Source](../../svgflow/dataframe_plots.py)
@@ -207,12 +211,21 @@ Append a tab; `name` defaults to `plots.name` or `"Table N"`. Returns `self`.
 ## HtmlReport.toHtml
 
 ```python
-HtmlReport.toHtml() -> str
+HtmlReport.toHtml(*, compress: bool=True) -> str
 ```
 
 Return the complete HTML document as a string.
 
-This callable takes no arguments.
+By default (`compress=True`) every plot's SVG is gzip-compressed and
+base64-encoded (typically 4-8x smaller files). Plots are decompressed
+lazily by the browser the first time they are shown, so page start-up
+cost does not grow with the report. Requires a browser with
+`DecompressionStream` (Chrome/Edge 80+, Firefox 113+, Safari 16.4+).
+Pass `compress=False` to embed plain, greppable SVG markup instead.
+
+| Parameter | Default | Type / calling convention |
+| --- | --- | --- |
+| `compress` | `True` | `bool (keyword-only)` |
 
 [Source](../../svgflow/html_report.py)
 
@@ -221,13 +234,16 @@ This callable takes no arguments.
 ## HtmlReport.save
 
 ```python
-HtmlReport.save(filename: str | os.PathLike[str]) -> None
+HtmlReport.save(filename: str | os.PathLike[str], *, compress: bool=True) -> None
 ```
 
 Write `toHtml` to a UTF-8 file (parent directories must exist).
 
+Plots are gzip-compressed unless `compress=False`; see `toHtml`.
+
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
 | `filename` | `required` | `str \| os.PathLike[str]` |
+| `compress` | `True` | `bool (keyword-only)` |
 
 [Source](../../svgflow/html_report.py)

@@ -10,7 +10,7 @@ from svgflow import Canvas, DataFramePlots, Figure, Flow, FlowStyle, Plot, PlotS
 
 
 def deck_payload(deck: Presentation) -> tuple[str, dict]:
-    html = deck.toHtml()
+    html = deck.toHtml(compress=False)
     match = re.search(r'<script id="sf-data" type="application/json">(.*?)</script>', html, re.S)
     return html, json.loads(match.group(1))
 

@@ -27,7 +27,7 @@ def table():
 
 
 def payload(report):
-    html = report.toHtml()
+    html = report.toHtml(compress=False)
     match = re.search(r'<script id="sf-data" type="application/json">(.*?)</script>', html, re.S)
     return html, json.loads(match.group(1))
 

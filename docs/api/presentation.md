@@ -368,12 +368,20 @@ no new `title`/`subtitle` is requested, it is appended directly.
 ## Presentation.toHtml
 
 ```python
-Presentation.toHtml() -> str
+Presentation.toHtml(*, compress: bool=True) -> str
 ```
 
 Return the complete single-file HTML presentation as a string.
 
-This callable takes no arguments.
+By default (`compress=True`) every slide's SVG is gzip-compressed and
+base64-encoded; the browser decompresses the slides on load (the
+current slide first). Requires `DecompressionStream` support
+(Chrome/Edge 80+, Firefox 113+, Safari 16.4+). Pass
+`compress=False` to embed plain, greppable SVG markup instead.
+
+| Parameter | Default | Type / calling convention |
+| --- | --- | --- |
+| `compress` | `True` | `bool (keyword-only)` |
 
 [Source](../../svgflow/presentation.py)
 
@@ -382,14 +390,17 @@ This callable takes no arguments.
 ## Presentation.save
 
 ```python
-Presentation.save(filename: str | os.PathLike[str]) -> None
+Presentation.save(filename: str | os.PathLike[str], *, compress: bool=True) -> None
 ```
 
 Write `toHtml` to a UTF-8 `.html` file (parent directories must exist).
 
+Slides are gzip-compressed unless `compress=False`; see `toHtml`.
+
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
 | `filename` | `required` | `str \| os.PathLike[str]` |
+| `compress` | `True` | `bool (keyword-only)` |
 
 [Source](../../svgflow/presentation.py)
 

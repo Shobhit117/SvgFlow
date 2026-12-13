@@ -143,7 +143,31 @@ DataFramePlots(df, keys=["model", "dataset"], render=panel)
 
 Every plot is rendered ahead of time and stored in the file. Only the plots
 currently on screen are added to the page, so even thousands of panels switch
-quickly, but the file size grows with the number of plots (about 5 to 10 KB
-per line plot). Fonts registered with `register_font` are embedded only once
-per page. The full example is in
+quickly, but the file size grows with the number of plots (about 50 to 100 KB
+for a two-series, 200-point line plot with tooltips). Fonts registered with
+`register_font` are embedded only once per page. The full example is in
 [`docs/examples/dataframe_report.py`](examples/dataframe_report.py).
+
+### Compression
+
+By default every plot's SVG is gzip-compressed and base64-encoded inside the
+page. Plot SVG is very repetitive, so files are typically 5 to 7 times smaller
+(a 1,200-panel report: 132 MB plain, 20 MB compressed), and the page is still a
+single self-contained file. Each plot is decompressed by the browser's
+built-in `DecompressionStream` the first time it is shown, and the result is
+cached. Start-up time therefore does not grow with the number of plots
+(compressed reports actually show their first plot sooner, because the browser
+has far less HTML to parse), and decoding one plot takes 1 to 3 ms, about the
+same as drawing it. Compressed files need Chrome/Edge 80+, Firefox 113+ or
+Safari 16.4+.
+
+Pass `compress=False` to embed plain SVG markup instead, for example to grep
+or diff the HTML or to support older browsers:
+
+```python
+report.save("review.html", compress=False)
+plots.save("sales.html", title="Sales dashboard", compress=False)
+html = report.toHtml(compress=False)
+```
+
+The same option exists on `Presentation.save` / `Presentation.toHtml`.

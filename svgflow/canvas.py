@@ -381,7 +381,7 @@ class Canvas:
 
         def length_options(i: int) -> str:
             """Return SVG textLength constraints when measured-width fitting is enabled."""
-            return f' textLength="{widths[i]:.4f}" lengthAdjust="spacingAndGlyphs"' if fit_width else ''
+            return f' textLength="{widths[i]:.2f}" lengthAdjust="spacingAndGlyphs"' if fit_width else ''
 
         if n == 1:
             body = f'<text{length_options(0)}'
@@ -395,12 +395,12 @@ class Canvas:
                 first_dy = -(n - 1) * line_height
             else:  # top
                 first_dy = 0
-            spans = [f'<tspan x="0" dy="{first_dy:.4f}em"{length_options(0)}>{xml_escape(lines[0])}</tspan>']
+            spans = [f'<tspan x="0" dy="{first_dy:.2f}em"{length_options(0)}>{xml_escape(lines[0])}</tspan>']
             spans += [f'<tspan x="0" dy="{line_height}em"{length_options(i)}>{xml_escape(lines[i])}</tspan>' for i in range(1, n)]
             body = '<text'
             inner = ''.join(spans)
         dom_baseline = "auto" if baseline == "text-top" else baseline
-        self.contents.append(f'{body} fill="{color}" transform="translate({x:.4f} {y:.4f}) rotate({rotation:.4f})" dominant-baseline="{dom_baseline}" text-anchor="{anchor}" {text_options}>{inner}</text>')
+        self.contents.append(f'{body} fill="{color}" transform="translate({x:.2f} {y:.2f}) rotate({rotation:.2f})" dominant-baseline="{dom_baseline}" text-anchor="{anchor}" {text_options}>{inner}</text>')
         return (max(widths, default=0.0), n * line_height * size)
 
     def addMultiLineText(self, lines: Sequence[Any], x: Number, y: Number, color: Color = "black", rotation: Number = 0, baseline: TextBaseline = "middle", anchor: TextAnchor = "middle", size: Number = 16, style: str | None = None, weight: str | Number | None = None, **kwargs: Any) -> tuple[float, float]:
@@ -475,7 +475,7 @@ class Canvas:
             paint = f'fill="{color}" stroke="none"'
         else:
             paint = f'stroke="{color}" stroke-width="{thickness / scale:.4f}" stroke-linejoin="round" stroke-linecap="round" fill="none"'
-        return f'<use xlink:href="#{def_id}" transform="translate({x:.4f} {y:.4f}) rotate({theta:.4f}) scale({scale:.4f} {scale:.4f})" {paint} opacity="{opacity}"/>'
+        return f'<use xlink:href="#{def_id}" transform="translate({x:.2f} {y:.2f}) rotate({theta:.2f}) scale({scale:.4f} {scale:.4f})" {paint} opacity="{opacity}"/>'
 
     def addArrowhead(self, x: Number, y: Number, angle: Number, color: Color = 'black', thickness: Number = 1, opacity: Number = 1, arrow_size: Number = 1, arrow_style: ArrowStyle | None = None) -> None:
         """Draw a standalone arrowhead with its tip at ``(x, y)``.
@@ -579,11 +579,11 @@ class Canvas:
                 if not closed:
                     segments[0] = self._trimBezier(segments[0], line_back, at_end=False)
         commands = {2: 'L', 3: 'Q', 4: 'C'}
-        d = [f'M{segments[0][0][0]:.4f} {segments[0][0][1]:.4f}']
+        d = [f'M{segments[0][0][0]:.2f} {segments[0][0][1]:.2f}']
         for seg in segments:
             if len(seg) not in commands:
                 raise ValueError("path segments must have 2, 3 or 4 points")
-            d.append(commands[len(seg)] + ' '.join(f'{float(px):.4f} {float(py):.4f}' for (px, py) in seg[1:]))
+            d.append(commands[len(seg)] + ' '.join(f'{float(px):.2f} {float(py):.2f}' for (px, py) in seg[1:]))
         if closed:
             d.append('Z')
         self._emitStroke(f'<path d="{" ".join(d)}"', color, thickness, opacity, dashed, fill, heads, arrow)
@@ -611,7 +611,7 @@ class Canvas:
             if start:
                 heads.append((x1, y1, theta + 180))
                 (a1, b1) = self._trimBezier([(a1, b1), (a2, b2)], line_back, at_end=False)[0]
-        self._emitStroke(f'<line x1="{a1:.4f}" y1="{b1:.4f}" x2="{a2:.4f}" y2="{b2:.4f}"', color, thickness, opacity, dashed, 'none', heads, arrow)
+        self._emitStroke(f'<line x1="{a1:.2f}" y1="{b1:.2f}" x2="{a2:.2f}" y2="{b2:.2f}"', color, thickness, opacity, dashed, 'none', heads, arrow)
 
         if label is not None:
             # Keep the text upright-ish and offset it along *its own* "up"
@@ -699,7 +699,7 @@ class Canvas:
         is the fill, ``border`` the stroke (``"none"`` disables either),
         ``thickness`` is in user units and ``opacity`` normally lies in [0, 1].
         """
-        self.contents.append(f'<rect width="{width}" height="{height}" fill="{color}" stroke="{border}" stroke-width="{thickness}" transform="translate({x:.4f} {y:.4f}) rotate({rotation:.4f})" opacity="{opacity}" rx="{corner_radius}"/>')
+        self.contents.append(f'<rect width="{width}" height="{height}" fill="{color}" stroke="{border}" stroke-width="{thickness}" transform="translate({x:.2f} {y:.2f}) rotate({rotation:.2f})" opacity="{opacity}" rx="{corner_radius}"/>')
 
     def addCircle(self, x: Number, y: Number, radius: Number, color: Color = "none", border: Color = "black", thickness: Number = 1, opacity: Number = 1) -> None:
         """Add a circle centered at ``(x, y)`` with a user-unit radius.
@@ -707,7 +707,7 @@ class Canvas:
         ``color`` fills the shape; ``border`` and ``thickness`` set its outline.
         Use ``"none"`` for no fill or stroke. ``opacity`` applies to both.
         """
-        self.contents.append(f'<circle cx="{x:.4f}" cy="{y:.4f}" r="{radius:.4f}" fill="{color}" stroke="{border}" stroke-width="{thickness}" opacity="{opacity}"/>')
+        self.contents.append(f'<circle cx="{x:.2f}" cy="{y:.2f}" r="{radius:.2f}" fill="{color}" stroke="{border}" stroke-width="{thickness}" opacity="{opacity}"/>')
 
     def addEllipse(self, x: Number, y: Number, a: Number, b: Number, color: Color = "none", border: Color = "black", thickness: Number = 1, rotation: Number = 0, opacity: Number = 1) -> None:
         """Add an ellipse centered at ``(x, y)`` with radii ``a`` and ``b``.
@@ -716,7 +716,7 @@ class Canvas:
         clockwise ``rotation`` (degrees about the center). Fill/outline options
         match :meth:`addCircle`; dimensions are radii, not diameters.
         """
-        self.contents.append(f'<ellipse transform="translate({x:.4f} {y:.4f}) rotate({rotation:.4f})" rx="{a:.4f}" ry="{b:.4f}" fill="{color}" stroke="{border}" stroke-width="{thickness}" opacity="{opacity}"/>')
+        self.contents.append(f'<ellipse transform="translate({x:.2f} {y:.2f}) rotate({rotation:.2f})" rx="{a:.2f}" ry="{b:.2f}" fill="{color}" stroke="{border}" stroke-width="{thickness}" opacity="{opacity}"/>')
 
     def addPolygon(self, points: Sequence[Point], color: Color = "none", border: Color = "black", thickness: Number = 1, opacity: Number = 1) -> None:
         """Add a polygon through canvas-space ``(x, y)`` pairs in order.
@@ -724,7 +724,7 @@ class Canvas:
         The last point is joined to the first automatically. ``color`` sets
         the fill, ``border`` the outline, and ``opacity`` applies to both.
         """
-        p_str = [f'{float(p[0]):.4f},{float(p[1]):.4f}' for p in points]
+        p_str = [f'{float(p[0]):.2f},{float(p[1]):.2f}' for p in points]
         p_str = ' '.join(p_str)
         self.contents.append(f'<polygon points="{p_str}" fill="{color}" stroke="{border}" stroke-width="{thickness}" opacity="{opacity}"/>')
     
@@ -827,7 +827,7 @@ class Canvas:
         (x1, y1), (x2, y2) = point(t1), point(t2)
         largeArcFlag = 1 if abs(t2 - t1) > 180 else 0
         sweepFlag = 0 if sgn < 0 else 1
-        self._emitStroke(f'<path d="M {x1:.4f} {y1:.4f} A {r:.4f} {r:.4f} 0 {largeArcFlag} {sweepFlag} {x2:.4f} {y2:.4f}"', color, thickness, opacity, dashed, fill, heads, arrow)
+        self._emitStroke(f'<path d="M {x1:.2f} {y1:.2f} A {r:.2f} {r:.2f} 0 {largeArcFlag} {sweepFlag} {x2:.2f} {y2:.2f}"', color, thickness, opacity, dashed, fill, heads, arrow)
     
     def _getRotShift(self, W: Number, H: Number, scale: Number, rot: Number, baseline: PositionBaseline, anchor: TextAnchor) -> Point:
         # Outputs how much we should shift a rectangle before applying rotation in order to obtain the same effect as changing the axis of rotation.
@@ -926,13 +926,13 @@ class Canvas:
 
         # define the gradient:
         x1, y1, x2, y2 = 100 * x1, 100 * y1, 100 * x2, 100 * y2
-        grad = [f'<linearGradient id="grad_{grad_id}" x1="{x1:.4f}%" y1="{y1:.4f}%" x2="{x2:.4f}%" y2="{y2:.4f}%" spreadMethod="{spread_method}">\n']
+        grad = [f'<linearGradient id="grad_{grad_id}" x1="{x1:.2f}%" y1="{y1:.2f}%" x2="{x2:.2f}%" y2="{y2:.2f}%" spreadMethod="{spread_method}">\n']
         if stop_opacities is None:
             for (stop_point, stop_color) in zip(stop_points, stop_colors):
                 grad.append(f'<stop offset="{100*stop_point:.2f}%" stop-color="{stop_color}"/>\n')
         else:
             for (stop_point, stop_color, stop_opacity) in zip(stop_points, stop_colors, stop_opacities):
-                grad.append(f'<stop offset="{100*stop_point:.2f}%" stop-color="{stop_color}" stop-opacity="{stop_opacity:.4f}"/>\n')
+                grad.append(f'<stop offset="{100*stop_point:.2f}%" stop-color="{stop_color}" stop-opacity="{stop_opacity:.2f}"/>\n')
         
         grad.append('</linearGradient>')
         grad = ''.join(grad)
@@ -973,13 +973,13 @@ class Canvas:
 
         # define the gradient:
         cx, cy, fx, fy, r = 100*cx, 100*cy, 100*fx, 100*fy, 100*r
-        grad = [f'<radialGradient id="grad_{grad_id}" cx="{cx:.4f}%" cy="{cy:.4f}%" r="{r:.4f}%" fx="{fx:.4f}%" fy="{fy:.4f}%" spreadMethod="{spread_method}">']
+        grad = [f'<radialGradient id="grad_{grad_id}" cx="{cx:.2f}%" cy="{cy:.2f}%" r="{r:.2f}%" fx="{fx:.2f}%" fy="{fy:.2f}%" spreadMethod="{spread_method}">']
         if stop_opacities is None:
             for (stop_point, stop_color) in zip(stop_points, stop_colors):
                 grad.append(f'<stop offset="{100*stop_point:.2f}%" stop-color="{stop_color}"/>\n')
         else:
             for (stop_point, stop_color, stop_opacity) in zip(stop_points, stop_colors, stop_opacities):
-                grad.append(f'<stop offset="{100*stop_point:.2f}%" stop-color="{stop_color}" stop-opacity="{stop_opacity:.4f}"/>\n')
+                grad.append(f'<stop offset="{100*stop_point:.2f}%" stop-color="{stop_color}" stop-opacity="{stop_opacity:.2f}"/>\n')
         
         grad.append('</radialGradient>')
         grad = ''.join(grad)
@@ -1172,7 +1172,7 @@ class Canvas:
             scale_x = scale
             scale_y = scale
         
-        self.contents.append(f'<use xlink:href="#fig_{fig_id}" transform="translate({x:.4f} {y:.4f}) rotate({rot:.4f}) scale({scale_x:.4f} {scale_y:.4f})"/>')
+        self.contents.append(f'<use xlink:href="#fig_{fig_id}" transform="translate({x:.2f} {y:.2f}) rotate({rot:.2f}) scale({scale_x:.4f} {scale_y:.4f})"/>')
     
     def _computeInteresctionWithConvexPolygon(self, x: Number, y: Number, theta: Number, points: Sequence[Point]) -> Point:
         # Computes the point of intersection of the ray: <x+r*cos(theta), y+r*sin(theta) | r >= 0> with the polygon defined by the given points.
@@ -1691,12 +1691,12 @@ class Plot(Canvas):
             if not self.is_cross_def_included:
                 self.defs.append('<path id="cross" d="M-5 5 L5 -5 M5 5 L-5 -5"/>')
                 self.is_cross_def_included = True
-            self.contents.append(f'<use xlink:href="#cross" transform="translate({x:.4f} {y:.4f}) scale({size:.4f} {size:.4f})" stroke="{color}" stroke-width="2" fill="none"/>')
+            self.contents.append(f'<use xlink:href="#cross" transform="translate({x:.2f} {y:.2f}) scale({size:.2f} {size:.2f})" stroke="{color}" stroke-width="2" fill="none"/>')
         elif marker_type == 'square':
             if not self.is_square_def_included:
                 self.defs.append('<rect id="square" height="9" width="9" x="-4.5" y="-4.5"/>')
                 self.is_square_def_included = True
-            self.contents.append(f'<use xlink:href="#square" transform="translate({x:.4f} {y:.4f}) scale({size:.4f} {size:.4f})" stroke="none" fill="{color}"/>')
+            self.contents.append(f'<use xlink:href="#square" transform="translate({x:.2f} {y:.2f}) scale({size:.2f} {size:.2f})" stroke="none" fill="{color}"/>')
         else:
             raise ValueError(f"invalid marker type {marker_type}: supported markers are: circle, cross, square")
 
@@ -1987,7 +1987,7 @@ class Plot(Canvas):
                 if body:
                     (cx, cy) = self.mapToCanvas(xi, yi)
                     attrs = _tooltip_attrs(body, header=hdr, color=color, cls="sf-hit", series_id=sid, xy=(float(cx), float(cy)))
-                    self.contents.append(f'<circle cx="{cx:.4f}" cy="{cy:.4f}" r="{hit_r:.2f}" fill="{hit_fill}" fill-opacity="0" stroke="none"{attrs}/>')
+                    self.contents.append(f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{hit_r:.2f}" fill="{hit_fill}" fill-opacity="0" stroke="none"{attrs}/>')
 
         if label is not None:
             self.legend_items.append((label, {'type': 'plot', 'color': color, 'thickness': thickness, 'opacity': opacity, 'dashed': dashed, 'sid': sid}))
@@ -2975,9 +2975,9 @@ class Figure(Canvas):
             if sub_defs_txt:
                 defs.append(sub_defs_txt)
             transform = (
-                f'translate({item.x:.4f} {item.y:.4f})'
+                f'translate({item.x:.2f} {item.y:.2f})'
                 if abs(item.scale - 1.0) < 1e-9
-                else f'translate({item.x:.4f} {item.y:.4f}) scale({item.scale:.4f})'
+                else f'translate({item.x:.2f} {item.y:.2f}) scale({item.scale:.4f})'
             )
             contents.append(f'<g transform="{transform}">\n{sub_contents_txt}\n</g>')
             fonts |= sub_fonts
@@ -3515,19 +3515,19 @@ class Flow(Canvas):
     def _roundedPathData(points: Sequence[Point], radius: Number) -> str:
         # SVG path data for a polyline whose corners are rounded with quadratic curves.
         """Build path data with quadratic rounded corners bounded by segment lengths."""
-        d = [f'M{points[0][0]:.4f} {points[0][1]:.4f}']
+        d = [f'M{points[0][0]:.2f} {points[0][1]:.2f}']
         for i in range(1, len(points) - 1):
             (ax, ay), (bx, by), (cx, cy) = points[i - 1], points[i], points[i + 1]
             l1 = np.hypot(bx - ax, by - ay)
             l2 = np.hypot(cx - bx, cy - by)
             r = min(radius, l1 / 2, l2 / 2)
             if r <= 0 or l1 == 0 or l2 == 0:
-                d.append(f'L{bx:.4f} {by:.4f}')
+                d.append(f'L{bx:.2f} {by:.2f}')
                 continue
             sx, sy = bx - (bx - ax) / l1 * r, by - (by - ay) / l1 * r
             ex, ey = bx + (cx - bx) / l2 * r, by + (cy - by) / l2 * r
-            d.append(f'L{sx:.4f} {sy:.4f} Q{bx:.4f} {by:.4f} {ex:.4f} {ey:.4f}')
-        d.append(f'L{points[-1][0]:.4f} {points[-1][1]:.4f}')
+            d.append(f'L{sx:.2f} {sy:.2f} Q{bx:.2f} {by:.2f} {ex:.2f} {ey:.2f}')
+        d.append(f'L{points[-1][0]:.2f} {points[-1][1]:.2f}')
         return ' '.join(d)
 
     def addElbowEdge(self, node1: str, node2: str, from_port: Port | None = None, to_port: Port | None = None, waypoints: Sequence[Point] | None = None, label: Any | None = None, label_segment: int | Literal['longest'] = 'longest', stub: Number | None = None, corner_radius: Number | None = None, color: Color | None = None, thickness: Number | None = None, dashed: bool = False, directed: Directed = True, opacity: Number = 1, text_color: Color | None = None, text_size: Number | None = None, text_style: str | None = None, arrow_size: Number | None = None, latex: bool = False, *, arrow_style: ArrowStyle | None = None) -> list[Point]:

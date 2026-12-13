@@ -67,7 +67,7 @@ class ArrowTests(unittest.TestCase):
         c.addQuadraticPath([ctrl[0], ctrl[2]], [ctrl[1]], directed=True)
         back = c._trimBezier(ctrl, 10.5, at_end=True)[-1]
         expected = np.degrees(np.arctan2(0 - back[1], 100 - back[0]))
-        self.assertAlmostEqual(_use_transform(c.contents[-1])[2], expected, places=3)
+        self.assertAlmostEqual(_use_transform(c.contents[-1])[2], expected, places=2)
         # Lookback=0 still returns the exact endpoint tangent, skipping coincident controls.
         self.assertAlmostEqual(
             c._tangentAngle([(0, 0), (0, 100), (100, 0), (100, 0)], at_end=True, lookback=0),

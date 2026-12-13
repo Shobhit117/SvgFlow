@@ -62,10 +62,10 @@ class ElbowEdgeTests(unittest.TestCase):
 
 
 class BugFixTests(unittest.TestCase):
-    def test_polygon_y_has_four_decimals(self):
+    def test_polygon_y_has_two_decimals(self):
         c = Canvas(10, 10)
         c.addPolygon([(1, 2), (3, 4), (5, 6)])
-        self.assertIn("1.0000,2.0000", c.contents[-1])
+        self.assertIn("1.00,2.00", c.contents[-1])
 
     def test_curved_line_zero_curvature_forwards_arrow_size(self):
         c = Canvas(10, 10)

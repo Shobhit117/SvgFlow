@@ -18,7 +18,7 @@ from xml.sax.saxutils import escape as xml_escape
 
 from .canvas import Canvas, Color, ExportType, Figure, Flow, FlowStyle, Number, PlotStyle, font_face_css
 from .external_figures import ExecutablePaths, uniquify_svg_ids
-from .html_report import build_html_page
+from .html_report import build_html_page, svg_field
 from .inkscape_fonts import inkscape_font_env
 from .text_metrics import get_font
 
@@ -728,7 +728,7 @@ _DECK_JS = r"""
 (function () {
   "use strict";
   var SF = window.__sf;
-  var DATA = JSON.parse(document.getElementById("sf-data").textContent);
+  var DATA = SF.data;
   var stage = document.getElementById("sf-stage");
   var deck = document.getElementById("sf-deck");
   var prevBtn = document.getElementById("sf-prev");
@@ -760,15 +760,21 @@ _DECK_JS = r"""
     return "Slide " + (idx + 1) + (s.t ? " \u00b7 " + s.t : "");
   }
 
+  // Run fn(svg) with a slide's markup, decoding it first when compressed.
+  function withSlideSvg(idx, fn) {
+    var s = slides[idx]; if (!s) return;
+    SF.withSvgs([s], function (svgs) { fn(svgs[0]); });
+  }
+
   var cards = slides.map(function (s, i) {
     var art = el("article", "sf-slide");
     art.style.setProperty("--w", s.w);
     art.style.setProperty("--h", s.h);
     art.dataset.index = String(i);
     var frame = el("div", "sf-frame");
-    frame.innerHTML = s.s;
+    art._frame = frame;
     frame.addEventListener("dblclick", function (e) {
-      if (gridOpen) return;
+      if (gridOpen || typeof s.s !== "string") return;
       if (e.target && e.target.closest && e.target.closest(".sf-leg-hit")) return;
       var svgEl = frame.querySelector("svg");
       var focus = svgEl ? SF.focusBoxFromEvent(svgEl, e) : null;
@@ -812,8 +818,8 @@ _DECK_JS = r"""
   }
 
   function openCurrentZoom() {
-    var s = slides[cur]; if (!s) return;
-    SF.openLightbox(s.s, slideTitle(cur), null, slideBaseName(cur));
+    var idx = cur;
+    withSlideSvg(idx, function (svg) { SF.openLightbox(svg, slideTitle(idx), null, slideBaseName(idx)); });
   }
 
   function toggleFullscreen() {
@@ -837,9 +843,9 @@ _DECK_JS = r"""
   jump.addEventListener("change", function () { setGrid(false); go(parseInt(jump.value, 10) || 0); jump.blur(); });
   gridBtn.addEventListener("click", function () { setGrid(!gridOpen); });
   zoomBtn.addEventListener("click", openCurrentZoom);
-  cpPngBtn.addEventListener("click", function () { if (slides[cur]) SF.copyPng(slides[cur].s, slideBaseName(cur), cpPngBtn); });
-  dlPngBtn.addEventListener("click", function () { if (slides[cur]) SF.downloadPng(slides[cur].s, slideBaseName(cur), dlPngBtn); });
-  dlBtn.addEventListener("click", function () { if (slides[cur]) SF.downloadSvg(slides[cur].s, slideBaseName(cur)); });
+  cpPngBtn.addEventListener("click", function () { var i = cur; withSlideSvg(i, function (svg) { SF.copyPng(svg, slideBaseName(i), cpPngBtn); }); });
+  dlPngBtn.addEventListener("click", function () { var i = cur; withSlideSvg(i, function (svg) { SF.downloadPng(svg, slideBaseName(i), dlPngBtn); }); });
+  dlBtn.addEventListener("click", function () { var i = cur; withSlideSvg(i, function (svg) { SF.downloadSvg(svg, slideBaseName(i)); }); });
   fsBtn.addEventListener("click", toggleFullscreen);
   document.addEventListener("fullscreenchange", bumpActivity);
   document.addEventListener("mousemove", bumpActivity);
@@ -885,7 +891,18 @@ _DECK_JS = r"""
     return (!isNaN(n) && n >= 1) ? n - 1 : 0;
   }
   window.addEventListener("hashchange", function () { go(readHash()); });
-  go(readHash());
+  var first = readHash();
+  go(first);
+  // Fill slide frames, starting with the slide being shown. Plain decks fill
+  // synchronously; compressed decks decode each slide in the background.
+  var order = [];
+  for (var k = 0; k < total; k++) order.push((Math.min(first, total - 1) + k) % total);
+  order.forEach(function (idx) {
+    var frame = cards[idx]._frame;
+    SF.withSvgs([slides[idx]], function (svgs) { frame.innerHTML = svgs[0]; }, function (err) {
+      frame.textContent = "Could not load slide: " + (err && err.message || err);
+    });
+  });
 })();
 """
 
@@ -1113,7 +1130,7 @@ class Presentation:
         self._slides.append((title, slide))
         return slide
 
-    def _payload(self) -> tuple[dict[str, Any], set[str]]:
+    def _payload(self, compress: bool = False) -> tuple[dict[str, Any], set[str]]:
         """Serialize every slide to ID-uniquified inline SVG and collect used fonts."""
         slides, fonts = [], set()
         for i, (label, canvas) in enumerate(self._slides):
@@ -1123,22 +1140,32 @@ class Presentation:
                 "t": label or getattr(canvas, "title", None) or "",
                 "w": canvas.width,
                 "h": canvas.height,
-                "s": uniquify_svg_ids(svg, f"s{i}"),
+                **svg_field(uniquify_svg_ids(svg, f"s{i}"), compress),
             })
         return {"title": self.title, "tooltips": self.tooltips, "slides": slides}, fonts
 
-    def toHtml(self) -> str:
-        """Return the complete single-file HTML presentation as a string."""
+    def toHtml(self, *, compress: bool = True) -> str:
+        """Return the complete single-file HTML presentation as a string.
+
+        By default (``compress=True``) every slide's SVG is gzip-compressed and
+        base64-encoded; the browser decompresses the slides on load (the
+        current slide first). Requires ``DecompressionStream`` support
+        (Chrome/Edge 80+, Firefox 113+, Safari 16.4+). Pass
+        ``compress=False`` to embed plain, greppable SVG markup instead.
+        """
         if not self._slides:
             raise ValueError("the presentation has no slides; call addTitleSlide or addSlide first")
-        payload, fonts = self._payload()
+        payload, fonts = self._payload(compress)
         print_page = f"\n@media print {{ @page {{ size: {self.width}px {self.height}px; margin: 0; }} }}\n"
         return build_html_page(self.title, _DECK_CSS + print_page, fonts, _DECK_BODY, payload, _DECK_JS)
 
-    def save(self, filename: str | os.PathLike[str]) -> None:
-        """Write :meth:`toHtml` to a UTF-8 ``.html`` file (parent directories must exist)."""
+    def save(self, filename: str | os.PathLike[str], *, compress: bool = True) -> None:
+        """Write :meth:`toHtml` to a UTF-8 ``.html`` file (parent directories must exist).
+
+        Slides are gzip-compressed unless ``compress=False``; see :meth:`toHtml`.
+        """
         with open(filename, "w", encoding="utf-8") as f:
-            f.write(self.toHtml())
+            f.write(self.toHtml(compress=compress))
 
     def _multipageSvgDocument(self, embed_fonts: bool = True) -> tuple[str, set[str]]:
         """Assemble an Inkscape 1.2+ multi-page SVG document containing every slide."""
@@ -1157,7 +1184,7 @@ class Presentation:
             page_title = label or getattr(canvas, "title", None) or f"Slide {i + 1}"
             safe_label = xml_escape(str(page_title), {'"': "&quot;"})
             pages.append(
-                f'    <inkscape:page x="0" y="{y_offset:.4f}" width="{w}" height="{h}" '
+                f'    <inkscape:page x="0" y="{y_offset:.2f}" width="{w}" height="{h}" '
                 f'id="sf_page_{i + 1}" inkscape:label="{safe_label}"/>'
             )
             sub_defs, sub_contents, sub_fonts = canvas._renderParts()
@@ -1170,7 +1197,7 @@ class Presentation:
             if sub_defs_txt:
                 defs.append(sub_defs_txt)
             groups.append(
-                f'<g transform="translate(0 {y_offset:.4f})" clip-path="url(#{clip_id})">\n'
+                f'<g transform="translate(0 {y_offset:.2f})" clip-path="url(#{clip_id})">\n'
                 f"{sub_contents_txt}\n</g>"
             )
             y_offset += h + 100.0

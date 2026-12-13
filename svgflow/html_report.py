@@ -9,6 +9,8 @@ leading key columns become hierarchical drop-down menus.
 
 from __future__ import annotations
 
+import base64
+import gzip
 import html
 import json
 import os
@@ -74,7 +76,7 @@ _JS = r"""
 (function () {
   "use strict";
   var SF = window.__sf;
-  var DATA = JSON.parse(document.getElementById("sf-data").textContent);
+  var DATA = SF.data;
   var main = document.getElementById("sf-main");
   var tabbar = document.getElementById("sf-tabbar");
   var nav = document.getElementById("sf-tabs");
@@ -212,32 +214,16 @@ _JS = r"""
       w.next.disabled = curIdx >= w.opts.length - 1;
     });
     var shown = tab.panels.filter(function (p) { return prefixMatches(p, view.sel, m); });
-    view.plots.replaceChildren();
-    view.plots.classList.toggle("sf-single", shown.length === 1 && !tab.columns);
-    shown.forEach(function (p) {
-      var fig = el("figure", "sf-plot");
-      fig.innerHTML = p.s;
-      var base = panelBaseName(tab, p), ttl = panelTitle(tab, p);
-      var bar = el("div", "sf-actions");
-      var exp = el("button", "sf-act", "\u2922"); exp.type = "button"; exp.title = "Expand & zoom (or double-click plot)";
-      exp.addEventListener("click", function () { SF.openLightbox(p.s, ttl, null, base); });
-      var cpPng = el("button", "sf-act", "\u29c9 PNG"); cpPng.type = "button"; cpPng.title = "Copy plot as high-DPI PNG";
-      cpPng.addEventListener("click", function () { SF.copyPng(p.s, base, cpPng); });
-      var dlPng = el("button", "sf-act", "\u2913 PNG"); dlPng.type = "button"; dlPng.title = "Download plot as PNG";
-      dlPng.addEventListener("click", function () { SF.downloadPng(p.s, base, dlPng); });
-      var dl = el("button", "sf-act sf-dl", "\u2913 SVG"); dl.type = "button"; dl.title = "Download plot as SVG";
-      dl.addEventListener("click", function () { SF.downloadSvg(p.s, base); });
-      bar.append(exp, cpPng, dlPng, dl);
-      fig.appendChild(bar);
-      fig.addEventListener("dblclick", function (e) {
-        if (e.target && e.target.closest && (e.target.closest(".sf-actions") || e.target.closest(".sf-leg-hit"))) return;
-        var svgEl = fig.querySelector("svg");
-        var focus = svgEl ? SF.focusBoxFromEvent(svgEl, e) : null;
-        SF.openLightbox(p.s, ttl, focus, base);
-      });
-      view.plots.appendChild(fig);
+    // Plots render synchronously when their SVG is plain or already decoded;
+    // compressed panels are decoded first. The token drops stale renders when
+    // the selection changes again (e.g. slider scrubbing) before decoding ends.
+    var token = view.token = (view.token || 0) + 1;
+    SF.withSvgs(shown, function (svgs) {
+      if (view.token === token) renderPlots(view, shown, svgs);
+    }, function (err) {
+      if (view.token !== token) return;
+      view.plots.replaceChildren(el("p", "sf-empty", "Could not load plots: " + (err && err.message || err)));
     });
-    if (!shown.length) view.plots.appendChild(el("p", "sf-empty", "No plots for this selection."));
     view.status.textContent = m < tab.keys.length ? shown.length + (shown.length === 1 ? " plot" : " plots") : "";
     view.status.hidden = !view.status.textContent;
     if (deferHash) {
@@ -246,6 +232,37 @@ _JS = r"""
     } else {
       flushHash();
     }
+  }
+
+  function renderPlots(view, shown, svgs) {
+    var tab = view.tab;
+    view.plots.replaceChildren();
+    view.plots.classList.toggle("sf-single", shown.length === 1 && !tab.columns);
+    shown.forEach(function (p, idx) {
+      var svg = svgs[idx];
+      var fig = el("figure", "sf-plot");
+      fig.innerHTML = svg;
+      var base = panelBaseName(tab, p), ttl = panelTitle(tab, p);
+      var bar = el("div", "sf-actions");
+      var exp = el("button", "sf-act", "\u2922"); exp.type = "button"; exp.title = "Expand & zoom (or double-click plot)";
+      exp.addEventListener("click", function () { SF.openLightbox(svg, ttl, null, base); });
+      var cpPng = el("button", "sf-act", "\u29c9 PNG"); cpPng.type = "button"; cpPng.title = "Copy plot as high-DPI PNG";
+      cpPng.addEventListener("click", function () { SF.copyPng(svg, base, cpPng); });
+      var dlPng = el("button", "sf-act", "\u2913 PNG"); dlPng.type = "button"; dlPng.title = "Download plot as PNG";
+      dlPng.addEventListener("click", function () { SF.downloadPng(svg, base, dlPng); });
+      var dl = el("button", "sf-act sf-dl", "\u2913 SVG"); dl.type = "button"; dl.title = "Download plot as SVG";
+      dl.addEventListener("click", function () { SF.downloadSvg(svg, base); });
+      bar.append(exp, cpPng, dlPng, dl);
+      fig.appendChild(bar);
+      fig.addEventListener("dblclick", function (e) {
+        if (e.target && e.target.closest && (e.target.closest(".sf-actions") || e.target.closest(".sf-leg-hit"))) return;
+        var svgEl = fig.querySelector("svg");
+        var focus = svgEl ? SF.focusBoxFromEvent(svgEl, e) : null;
+        SF.openLightbox(svg, ttl, focus, base);
+      });
+      view.plots.appendChild(fig);
+    });
+    if (!shown.length) view.plots.appendChild(el("p", "sf-empty", "No plots for this selection."));
   }
 
   function flushHash() {
@@ -409,9 +426,47 @@ _SHARED_JS = r"""
   var SVG_NS = "http://www.w3.org/2000/svg";
   var fontEl = document.getElementById("sf-fonts");
   var dataEl = document.getElementById("sf-data");
+  var DATA = null;
   var tipsEnabled = true;
   if (dataEl) {
-    try { if (JSON.parse(dataEl.textContent).tooltips === false) tipsEnabled = false; } catch (e) {}
+    try { DATA = JSON.parse(dataEl.textContent); } catch (e) {}
+    if (DATA && DATA.tooltips === false) tipsEnabled = false;
+  }
+
+  // ---- Optional gzip+base64 SVG payloads (compress=True) -------------------
+  // Items carry either plain markup in .s or packed markup in .z; packed items
+  // are decoded on first use only and the result is cached back into .s.
+  function b64ToBytes(b64) {
+    if (typeof Uint8Array.fromBase64 === "function") return Uint8Array.fromBase64(b64);
+    var bin = atob(b64), n = bin.length, out = new Uint8Array(n);
+    for (var i = 0; i < n; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function gunzipText(b64) {
+    if (typeof DecompressionStream === "undefined") {
+      return Promise.reject(new Error("this browser cannot decompress the embedded figures (no DecompressionStream support)"));
+    }
+    var stream = new Blob([b64ToBytes(b64)]).stream().pipeThrough(new DecompressionStream("gzip"));
+    return new Response(stream).text();
+  }
+
+  function loadSvg(item) {
+    if (typeof item.s === "string") return Promise.resolve(item.s);
+    if (!item._load) {
+      item._load = gunzipText(item.z).then(function (svg) { item.s = svg; item.z = null; return svg; });
+    }
+    return item._load;
+  }
+
+  // Calls done(svgs) synchronously when every item is already decoded, so the
+  // uncompressed (and cached) path behaves exactly like plain inline markup.
+  function withSvgs(items, done, fail) {
+    if (items.every(function (it) { return typeof it.s === "string"; })) {
+      done(items.map(function (it) { return it.s; }));
+      return;
+    }
+    Promise.all(items.map(loadSvg)).then(done, fail || function (err) { console.error("SvgFlow:", err); });
   }
 
   function makeEl(tag, cls, text) {
@@ -1278,6 +1333,9 @@ _SHARED_JS = r"""
   }, true);
 
   window.__sf = {
+    data: DATA,
+    loadSvg: loadSvg,
+    withSvgs: withSvgs,
     downloadSvg: downloadSvg,
     downloadPng: downloadPng,
     copyPng: copyPng,
@@ -1288,6 +1346,28 @@ _SHARED_JS = r"""
   };
 })();
 """
+
+
+def pack_text(text: str) -> str:
+    """Gzip (level 9) and base64-encode ``text`` for embedding in an HTML page.
+
+    ``mtime=0`` keeps the output byte-for-byte reproducible across runs. The
+    page script reverses this with the browser's native ``DecompressionStream``.
+    """
+    return base64.b64encode(gzip.compress(text.encode("utf-8"), compresslevel=9, mtime=0)).decode("ascii")
+
+
+def svg_field(svg: str, compress: bool) -> dict[str, str]:
+    """Return the payload entry for one SVG: ``{"s": svg}`` or, compressed, ``{"z": packed}``.
+
+    Compression is skipped for markup that would not shrink (tiny SVGs), so
+    the page always receives the smaller of the two encodings.
+    """
+    if compress:
+        packed = pack_text(svg)
+        if len(packed) < len(svg):
+            return {"z": packed}
+    return {"s": svg}
 
 
 def build_html_page(title: str, css: str, fonts: set[str], body: str, payload: dict[str, Any], js: str) -> str:
@@ -1339,7 +1419,7 @@ class HtmlReport:
         self._tabs.append((name, plots))
         return self
 
-    def _payload(self) -> tuple[dict[str, Any], set[str]]:
+    def _payload(self, compress: bool = False) -> tuple[dict[str, Any], set[str]]:
         """Render every tab into the JSON structure consumed by the page script."""
         tabs, fonts = [], set()
         for t, (name, plots) in enumerate(self._tabs):
@@ -1347,7 +1427,7 @@ class HtmlReport:
             for p, panel in enumerate(plots.panels()):
                 svg, used = panel.canvas._svgDocument(embed_fonts=False)
                 fonts |= used
-                panels.append({"k": list(panel.labels), "s": uniquify_svg_ids(svg, f"t{t}p{p}")})
+                panels.append({"k": list(panel.labels), **svg_field(uniquify_svg_ids(svg, f"t{t}p{p}"), compress)})
             tabs.append({
                 "name": name,
                 "description": plots.description,
@@ -1360,11 +1440,19 @@ class HtmlReport:
             })
         return {"title": self.title, "tooltips": self.tooltips, "tabs": tabs}, fonts
 
-    def toHtml(self) -> str:
-        """Return the complete HTML document as a string."""
+    def toHtml(self, *, compress: bool = True) -> str:
+        """Return the complete HTML document as a string.
+
+        By default (``compress=True``) every plot's SVG is gzip-compressed and
+        base64-encoded (typically 4-8x smaller files). Plots are decompressed
+        lazily by the browser the first time they are shown, so page start-up
+        cost does not grow with the report. Requires a browser with
+        ``DecompressionStream`` (Chrome/Edge 80+, Firefox 113+, Safari 16.4+).
+        Pass ``compress=False`` to embed plain, greppable SVG markup instead.
+        """
         if not self._tabs:
             raise ValueError("the report has no tabs; call addTab first")
-        payload, fonts = self._payload()
+        payload, fonts = self._payload(compress)
         title = html.escape(self.title)
         desc = f'\n<p class="sf-desc">{html.escape(self.description)}</p>' if self.description else ""
         footer = f"\n<footer>{html.escape(self.footer)}</footer>" if self.footer else ""
@@ -1381,7 +1469,10 @@ class HtmlReport:
         )
         return build_html_page(self.title, _CSS, fonts, body, payload, _JS)
 
-    def save(self, filename: str | os.PathLike[str]) -> None:
-        """Write :meth:`toHtml` to a UTF-8 file (parent directories must exist)."""
+    def save(self, filename: str | os.PathLike[str], *, compress: bool = True) -> None:
+        """Write :meth:`toHtml` to a UTF-8 file (parent directories must exist).
+
+        Plots are gzip-compressed unless ``compress=False``; see :meth:`toHtml`.
+        """
         with open(filename, "w", encoding="utf-8") as f:
-            f.write(self.toHtml())
+            f.write(self.toHtml(compress=compress))

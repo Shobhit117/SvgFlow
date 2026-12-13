@@ -139,6 +139,52 @@ def panel(key, rows):
 DataFramePlots(df, keys=["model", "dataset"], render=panel)
 ```
 
+## Tables, figures, captions, numbering & cross-references
+
+Beyond interactive `DataFramePlots` tabs, `HtmlReport` can combine numbered
+sections, prose paragraphs, static or interactive figures (including `Plot`,
+`Figure`, `Flow`, raster images, and `DataFramePlots`), and native HTML tables
+with automatic captions and clickable `{ref:label}` links:
+
+```python
+from svgflow import Flow, HtmlReport, TableStyle
+
+report = HtmlReport("Q4 Forecasting Report", numbering="flat")  # or numbering="section" / False
+
+report.addSection("Methodology", label="sec:method")
+report.addText("Pipeline {ref:fig:pipe} drives the regional metrics in {ref:tbl:hubs}.")
+
+flow = Flow(180, 520)
+flow.addNode("in", 120, 90, label="Orders")
+flow.addNode("out", 400, 90, label="Policy")
+flow.addEdge("in", "out", directed=True)
+report.addFigure(flow, caption="Order-to-policy pipeline.", label="fig:pipe")
+
+report.addSection("Results")
+report.addSubsection("Regional Breakdown")
+report.addTable(
+    {"Hub": ["Central", "Coastal", "Total"], "Fill Rate": [0.981, 0.964, 0.974], "SKUs": [420, 315, 735]},
+    caption="Service level by hub (compare {ref:fig:pipe}).",
+    label="tbl:hubs",
+    style=TableStyle(lines="booktabs"),
+    formats={"Fill Rate": "{:.1%}"},
+    bold_rows=[-1],
+)
+report.save("q4_report.html")
+```
+
+- **Native HTML tables**: `report.addTable(...)` shares the same `TableStyle`
+  and inline rule/color/padding customization as `Canvas.addTable()` and
+  `Slide.addTable()`, while rendering a real `<table>` for text selection,
+  copy-paste into spreadsheets, optional `max_height=` scrolling with sticky
+  headers, and click-to-sort column headers (`sortable=True`).
+- **Unified counters & cross-references**: plots, flow diagrams, composite
+  figures, raster images, and interactive `DataFramePlots` added with
+  `report.addFigure(..., caption=..., label=...)` share the `Figure N` counter
+  (or `Figure S.N` when `numbering="section"`), while tables use `Table N`.
+  Both backward and forward `{ref:label}` references become clickable links
+  that scroll (and switch tabs if needed) to the referenced item.
+
 ## Size and limits
 
 Every plot is rendered ahead of time and stored in the file. Only the plots

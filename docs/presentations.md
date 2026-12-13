@@ -65,10 +65,13 @@ optional header (`title`, `subtitle`, accent rule) above a `rows × cols` grid:
 | --- | --- |
 | `s.addBullets(items, row=0, col=0, ...)` | Word-wrapped bullets; use `(text, [sub_items])` tuples for nested levels and `card=True` for a rounded card |
 | `s.addTextBox(text, row=0, col=0, ...)` | Wrapped paragraphs, callouts or centered metric cards (`align=`, `valign=`, `card=True`) |
-| `s.subplot(row=0, col=0, ...)` | Create a `Plot` sized to the grid cell(s) |
-| `s.subflow(row=0, col=0, ...)` | Create a `Flow` diagram sized to the grid cell(s) |
-| `s.subcanvas(row=0, col=0, ...)` | Create a free-form `Canvas` sized to the grid cell(s) |
-| `s.placeCanvas(canvas, row=0, col=0, ...)` | Fit and center an already-built `Plot`, `Flow`, `Figure` or `Canvas` inside a cell |
+| `s.addImageBox(source, row=0, col=0, ...)` | Embed a raster image (path, bytes, NumPy array, PIL image) as base64, fitted into the cell (`fit="contain"/"cover"/"stretch"`, optional `title=`, `caption=`, `label=`, `card=True`) |
+| `s.addTable(data, row=0, col=0, ...)` | Draw a theme-aware vector SVG table from a DataFrame, dict or 2D list (`lines="horizontal"/"booktabs"/"grid"/"outer"/"none"`, `style=TableStyle(...)`, `caption=`, `label=`, `bold_rows=`) |
+| `s.subplot(row=0, col=0, ...)` | Create a `Plot` sized to the grid cell(s) (optional `caption=`, `label=`) |
+| `s.subflow(row=0, col=0, ...)` | Create a `Flow` diagram sized to the grid cell(s) (optional `caption=`, `label=`) |
+| `s.subcanvas(row=0, col=0, ...)` | Create a free-form `Canvas` sized to the grid cell(s) (optional `caption=`, `label=`) |
+| `s.placeCanvas(canvas, row=0, col=0, ...)` | Fit and center an already-built `Plot`, `Flow`, `Figure` or `Canvas` inside a cell (optional `caption=`, `label=`) |
+| `s.addNotes(notes, append=True)` | Attach private speaker notes (or pass `notes=...` to `addSlide` / `addTitleSlide`) shown only in the detached Presenter Console (`P`) |
 
 `Figure` itself also supports `subflow`, `subcanvas` and `placeCanvas`, so
 multi-panel standalone SVGs can mix plots and flow diagrams outside of
@@ -77,11 +80,56 @@ presentations as well.
 To turn any existing figure into a slide in one call, pass `canvas=`:
 
 ```python
-deck.addSlide("Architecture", canvas=my_existing_flow)
+deck.addSlide("Architecture", canvas=my_existing_flow, caption="System topology", label="fig:arch")
 ```
 
 Because each `Slide` is a `Canvas`, you can also save or export individual
 slides directly (`s.save("slide2.svg")`, `s.export("slide2.pdf", export_type="pdf")`).
+
+## Sections, automatic TOC, numbering & cross-references
+
+`Presentation` provides LaTeX Beamer-style sectioning, automatic Table of
+Contents slides, unified `Figure N` / `Table N` counters, and `{ref:label}`
+cross-references:
+
+```python
+from svgflow import Presentation
+
+deck = Presentation("Q4 Review", theme="ocean", numbering="flat")  # or numbering="section" / False
+deck.addTitleSlide(meta="December 2026")
+deck.addTocSlide("Outline")                         # populated automatically from all sections below
+
+deck.addSection("Forecasting Pipeline", label="sec:pipe")
+s1 = deck.addSlide("Overview", rows=1, cols=2)
+s1.addBullets([
+    "Pipeline shown in {ref:fig:flow}.",
+    "Regional results follow in {ref:tbl:hubs} ({ref:sec:res}).",  # forward references work too
+], row=0, col=0, card=True)
+flow = s1.subflow(0, 1, caption="Compound demand pipeline", label="fig:flow")
+flow.addNode("a", 90, 120, label="Demand")
+flow.addNode("b", 270, 120, label="Policy")
+flow.addEdge("a", "b", directed=True)
+
+deck.addSection("Regional Results", divider=True, label="sec:res")  # optional divider slide
+deck.addTocSlide("Outline", current_section=True)                   # highlight active section
+s2 = deck.addSlide("Hub Summary")
+s2.addTable(
+    {"Hub": ["Central", "Coastal"], "Fill Rate": [0.981, 0.964]},
+    caption="Service levels corresponding to {ref:fig:flow}.",
+    label="tbl:hubs",
+    lines="booktabs",
+)
+```
+
+- **Numbering schemes**: `numbering="flat"` (default) numbers `Figure 1, 2, ...`
+  (shared across plots, flow diagrams, canvases and raster images) and
+  `Table 1, 2, ...` across the deck; `numbering="section"` uses section-prefixed
+  `Figure 1.1`, `Table 2.1`; `numbering=False` disables automatic prefixes while
+  keeping captions (`numbered=False` overrides individual items).
+- **Interactive Outline & cross-references**: in the HTML viewer, clicking any
+  row on a TOC slide or any `{ref:...}` reference pointing to another slide
+  jumps directly to that slide. Both render as clean vector text in Inkscape PDF
+  exports.
 
 ## Built-in themes
 
@@ -109,8 +157,12 @@ control bar:
 - **Slide overview grid**: click `⊞ Slides` or press `G` (`Esc` to close) to view thumbnails of all slides and click any slide to jump.
 - **Expand & Pan/Zoom Lightbox**: click `⤢ Zoom` (press `Z`) or **double-click** any subplot on a slide to inspect it in a full-screen vector lightbox (scroll-wheel zoom up to `20x`, drag to pan, double-click or `0` to reset, `Esc` to close).
 - **Copy / Download PNG & SVG, Fullscreen**: `⧉ PNG` copies a high-DPI PNG to the clipboard, `⤓ PNG` and `⤓ SVG` download the active slide, and `⛶` (or `F`) enters fullscreen where controls auto-hide when idle.
-- **Interactive plot tooltips, crosshairs & legends**: hovering over any plot area snaps to the nearest data point (with a vertical comparison crosshair on multi-series curves) and shows exact values automatically; hovering a legend row highlights that series, clicking hides/shows it, and double-clicking (`Alt`-clicking) solos it.
-- **Vector PDF export**: export the entire deck from Python via Inkscape (1.2+) with `deck.export("talk.pdf")` (or open `talk.html` in a browser and use `Ctrl+P` → *Save as PDF*). `deck.toMultipageSvg()` also returns the Inkscape multi-page SVG document directly.
+- **Interactive plot tooltips, crosshairs & legends**: hovering over any plot area snaps to the nearest data point (with a vertical comparison crosshair on multi-series curves) and shows exact values automatically; hovering a legend row highlights that series, clicking hides/shows it, and double-clicking (`Alt`-clicking) solos it. `Flow` nodes and edges also support opt-in hover details via `tooltip="..."`.
+- **Live presenting & screen-share helpers** (press `?` anytime for the shortcut list):
+  - **Private Presenter Console (`P`)**: pops open a separate synchronized browser window displaying the **Current Slide**, **Up Next** preview, **Speaker Notes** (with `A−` / `A+` sizing), and an **Elapsed Timer + Wall Clock** (`T` to pause/resume, `R` to reset). When sharing only the main browser tab/window in Zoom, Meet, or Teams (or presenting on a second display), the Presenter Console remains completely invisible to the audience.
+  - **Clean-Stage mode (`H`)**: hides/shows the bottom HUD bar even in windowed mode so tab/window shares display pure slides with zero chrome.
+  - **Laser Pointer (`L`)**: toggles a glowing red laser dot over the slide (hiding the OS cursor arrow) — or hold-drag directly on the Current Slide preview inside the **Presenter Console** to beam the laser dot onto the audience screen remotely without your mouse cursor ever entering the shared window.
+- **Vector PDF export**: export the entire deck from Python via Inkscape (1.2+) with `deck.export("talk.pdf")` (or open `talk.html` in a browser and use `Ctrl+P` → *Save as PDF*). `deck.toMultipageSvg()` also returns the Inkscape multi-page SVG document directly. Speaker notes never appear in exported SVGs or PDFs.
 
 See [`docs/examples/presentation_deck.py`](examples/presentation_deck.py) for a
 complete five-slide example.

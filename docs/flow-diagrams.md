@@ -277,4 +277,29 @@ node `text_style` default. Styles govern future calls. Changing a style later
 does not redraw existing elements. If you need to use the canvas arrow style,
 leave `FlowStyle.arrow_style=None`; a non-None style takes priority.
 
+## Hover tooltips (HTML reports and presentations)
+
+Flow tooltips are **off by default** so nodes and edges stay static unless extra
+detail is needed. Pass `tooltip="..."` (or `tooltip=(header, body)`) on
+`addNode`, `addEdge`, `addSelfEdge`, or `addElbowEdge` to show overflow context
+on hover when the diagram is embedded in an [`HtmlReport`](html-reports.md) or
+[`Presentation`](presentations.md):
+
+```python
+from svgflow import Flow, FlowStyle
+
+f = Flow(160, 480, style=FlowStyle.theme("ocean", node_shape=("rectangle", "auto", "auto", 8)))
+f.addNode("pmf", 130, 80, label="Demand PMF",
+          tooltip="Empirical discrete distribution\nWindow: trailing 90 days")
+f.addNode("conv", 350, 80, label="Convolution",
+          tooltip="FFT compound sum\nRuntime: < 2 ms / SKU")
+f.addEdge("pmf", "conv", label="FFT", directed=True, tooltip="Zero-padded to power of 2")
+```
+
+When `tooltip` is a string, a non-LaTeX node or edge `label` is used
+automatically as the bold tooltip header (pass `tooltip=(None, "...")` to omit
+the header or `tooltip=("Custom Title", "...")` to override it). Tooltip
+attributes have no visual effect on standalone `.svg`, `.png`, or `.pdf`
+exports.
+
 See [gallery.py](examples/gallery.py) for the complete illustrated workflow.

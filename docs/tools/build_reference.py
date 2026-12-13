@@ -8,13 +8,13 @@ import textwrap
 import svgflow
 from svgflow import (
     Canvas, DataFramePlots, Figure, Flow, FlowStyle, HtmlReport,
-    Plot, PlotStyle, Presentation, Slide, SlideStyle,
+    Plot, PlotStyle, Presentation, Slide, SlideStyle, TableStyle,
 )
 from svgflow import external_figures as external, inkscape_fonts as inkscape, text_metrics as metrics
 
 ROOT = Path(__file__).resolve().parents[2]
 GROUPS = {
-    "canvas": ("Canvas", "drawing.md", [Canvas]),
+    "canvas": ("Canvas and TableStyle", "drawing.md", [TableStyle, Canvas]),
     "plot": ("Plot and PlotStyle", "plotting.md", [PlotStyle, Plot]),
     "figure": ("Figure", "figures.md", [Figure]),
     "flow": ("Flow and FlowStyle", "flow-diagrams.md", [FlowStyle, Flow]),
@@ -117,6 +117,11 @@ def render_all():
                   "| `SvgBackend` / `Backend` | `'inkscape'`, `'dvisvgm'`, `'pdf2svg'` |\n"
                   "| `ExportType` | `'png'`, `'pdf'` |\n"
                   "| `GradientSpread` | `'pad'`, `'reflect'`, `'repeat'` |\n"
+                  "| `ImageFit` | `'contain'`, `'cover'`, `'stretch'` |\n"
+                  "| `TableLines` | `'horizontal'`, `'booktabs'`, `'grid'`, `'outer'`, `'none'` |\n"
+                  "| `TableAlign` | `'left'`, `'center'`, `'right'` |\n"
+                  "| `NumberingMode` | `'flat'` (or `True`), `'section'`, `False` |\n"
+                  "| `CaptionPosition` | `'top'`, `'bottom'` |\n"
     "| `PaletteName` | " + ", ".join(f"`'{k}'`" for k in svgflow.PALETTES) + " |\n"
     "| `FlowThemeName` | " + ", ".join(f"`'{k}'`" for k in svgflow.FLOW_THEMES) + " |\n"
     "| `SlideThemeName` | " + ", ".join(f"`'{k}'`" for k in svgflow.SLIDE_THEMES) + " |\n"

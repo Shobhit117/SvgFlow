@@ -13,14 +13,26 @@ from __future__ import annotations
 import os
 from subprocess import CalledProcessError, run
 import tempfile
-from typing import Any, Literal, Sequence, TypeAlias
+from typing import Any, Literal, Mapping, Sequence, TypeAlias
 from xml.sax.saxutils import escape as xml_escape
 
 from .canvas import Canvas, Color, ExportType, Figure, Flow, FlowStyle, Number, PlotStyle, font_face_css
 from .external_figures import ExecutablePaths, uniquify_svg_ids
 from .html_report import build_html_page, svg_field
+from .images import image_data_uri
 from .inkscape_fonts import inkscape_font_env
-from .text_metrics import get_font
+from .numbering import CaptionPosition, NumberingMode, RefBook, SectionRecord, normalize_numbering_mode
+from .tables import (
+    TableAlign,
+    TableLines,
+    TableStyle,
+    _svg_caption_lines,
+    _wrap_cell,
+    normalize_table,
+    render_svg_table,
+    resolve_table_style,
+)
+from .text_metrics import DEFAULT_FONT, get_font, text_width
 
 SlideThemeName: TypeAlias = Literal[
     "default",
@@ -239,6 +251,56 @@ SLIDE_THEMES: dict[str, dict[str, Any]] = {
 }
 
 
+def _blend_hex(bg: Color, fg: Color, alpha: float) -> Color:
+    """Blend two ``#rrggbb`` colors by ``alpha`` (falling back to ``bg`` for named colors)."""
+    if (
+        isinstance(bg, str)
+        and isinstance(fg, str)
+        and len(bg) == 7
+        and len(fg) == 7
+        and bg.startswith("#")
+        and fg.startswith("#")
+    ):
+        try:
+            br, bg_g, bb = int(bg[1:3], 16), int(bg[3:5], 16), int(bg[5:7], 16)
+            fr, fg_g, fb = int(fg[1:3], 16), int(fg[3:5], 16), int(fg[5:7], 16)
+            r = round(br + (fr - br) * alpha)
+            g = round(bg_g + (fg_g - bg_g) * alpha)
+            b = round(bb + (fb - bb) * alpha)
+            return f"#{max(0, min(255, r)):02x}{max(0, min(255, g)):02x}{max(0, min(255, b)):02x}"
+        except ValueError:
+            return bg
+    return bg
+
+
+def _default_slide_table_style(
+    background: Color,
+    card_color: Color,
+    card_border: Color,
+    title_color: Color,
+    text_color: Color,
+    accent_color: Color,
+    body_size: Number,
+) -> TableStyle:
+    """Derive a theme-coordinated :class:`~svgflow.TableStyle` from slide palette colors."""
+    fsize = round(0.8 * float(body_size), 1)
+    return TableStyle(
+        lines="horizontal",
+        header_fill=_blend_hex(card_color, accent_color, 0.14),
+        header_color=title_color,
+        row_fill=background,
+        stripe_fill=_blend_hex(background, accent_color, 0.05),
+        text_color=text_color,
+        line_color=card_border,
+        header_line_color=_blend_hex(card_border, accent_color, 0.55),
+        font_size=fsize,
+        header_size=fsize,
+        pad_x=14,
+        pad_y=8,
+        corner_radius=8,
+    )
+
+
 class SlideStyle:
     """Typography, colors, spacing and panel defaults shared across slides.
 
@@ -270,8 +332,9 @@ class SlideStyle:
         hspace: Number = 24,
         plot_style: PlotStyle | None = None,
         flow_style: FlowStyle | None = None,
+        table_style: TableStyle | None = None,
     ) -> None:
-        """Configure colors, text sizes, grid margins and child plot/flow defaults."""
+        """Configure colors, text sizes, grid margins and child plot/flow/table defaults."""
         self.background = background
         self.title_color = title_color
         self.subtitle_color = subtitle_color
@@ -294,6 +357,13 @@ class SlideStyle:
             flow_style
             if flow_style is not None
             else FlowStyle.theme("ocean", text_size=16, node_shape=("rectangle", 56, 140, 10))
+        )
+        self.table_style = (
+            table_style
+            if table_style is not None
+            else _default_slide_table_style(
+                background, card_color, card_border, title_color, text_color, accent_color, body_size
+            )
         )
 
     @classmethod
@@ -376,7 +446,9 @@ class Slide(Figure):
         height_ratios: Sequence[Number] | None = None,
         show_rule: bool = True,
         footer: str | None = None,
+        notes: str | Sequence[str] | None = None,
         tooltips: bool = True,
+        numbering: NumberingMode = "flat",
         executables: ExecutablePaths | None = None,
     ) -> None:
         """Create a slide with an optional header band and a ``rows`` x ``cols`` content grid."""
@@ -390,8 +462,11 @@ class Slide(Figure):
         self.slide_style = s
         self.style = s.plot_style
         self.tooltips = bool(tooltips)
+        self._refs = RefBook(numbering)
+        self._deck: Presentation | None = None
         self.title = title
         self.subtitle = subtitle
+        self.notes = self._normalizeNotes(notes)
 
         top = float(pad)
         max_w = max(width - 2 * pad, 40)
@@ -452,6 +527,35 @@ class Slide(Figure):
 
         self._initGrid(top, rows, cols, ws, hs, pad, width_ratios, height_ratios, bottom=bottom)
 
+    @staticmethod
+    def _normalizeNotes(notes: str | Sequence[str] | None) -> str:
+        """Normalize speaker notes (string or sequence of paragraphs) to a single string."""
+        if notes is None:
+            return ""
+        if isinstance(notes, str):
+            return notes.strip()
+        return "\n\n".join(str(p).strip() for p in notes if str(p).strip())
+
+    def addNotes(self, notes: str | Sequence[str], *, append: bool = True) -> "Slide":
+        """Attach or append private speaker notes for the HTML Presenter Console (``P`` key).
+
+        Speaker notes are never drawn onto the slide SVG or PDF export and never
+        appear on the audience stage; they are shown only in the detached
+        Presenter Console window. Returns ``self``.
+        """
+        text = self._normalizeNotes(notes)
+        if append and self.notes and text:
+            self.notes = f"{self.notes}\n\n{text}"
+        elif text or not append:
+            self.notes = text
+        return self
+
+    def _renderParts(self) -> tuple[list[str], list[str], set[str]]:
+        """Populate any deferred TOC slides on the parent deck and serialize markup."""
+        if self._deck is not None:
+            self._deck._prepareTocSlides()
+        return Figure._renderParts(self)
+
     def subflow(
         self,
         row: int = 0,
@@ -461,6 +565,9 @@ class Slide(Figure):
         *,
         style: FlowStyle | None = None,
         background: Color | None = None,
+        caption: str | None = None,
+        label: str | None = None,
+        numbered: bool | None = None,
     ) -> Flow:
         """Create a :class:`~svgflow.Flow` in the given cell(s), defaulting to the slide's flow style."""
         return Figure.subflow(
@@ -471,6 +578,9 @@ class Slide(Figure):
             colspan,
             style=self.slide_style.flow_style if style is None else style,
             background=background,
+            caption=caption,
+            label=label,
+            numbered=numbered,
         )
 
     def _prepareTextCell(
@@ -660,6 +770,210 @@ class Slide(Figure):
             cur_y += bh + para_gap
         return max_w, total_h
 
+    def addImageBox(
+        self,
+        source: Any,
+        row: int = 0,
+        col: int = 0,
+        rowspan: int = 1,
+        colspan: int = 1,
+        *,
+        fit: Literal["contain", "cover", "stretch"] = "contain",
+        title: str | None = None,
+        caption: str | None = None,
+        caption_size: Number | None = None,
+        label: str | None = None,
+        numbered: bool | None = None,
+        align: Literal["left", "center", "right"] = "center",
+        valign: Literal["top", "center", "bottom"] = "center",
+        card: bool = False,
+        box_color: Color | None = None,
+        border: Color | None = None,
+        pad: Number | None = None,
+        opacity: Number = 1,
+        smooth: bool = True,
+        mime: str | None = None,
+    ) -> tuple[float, float, float, float]:
+        """Embed a raster image (base64, no external file) scaled into grid cell(s).
+
+        ``source`` accepts anything :meth:`Canvas.addImage` does (file path,
+        bytes, ``data:`` URI, NumPy array or PIL image). ``fit="contain"``
+        scales the picture to fit inside the cell keeping its aspect ratio
+        (positioned by ``align``/``valign``), ``"cover"`` fills the cell and
+        crops the overflow, and ``"stretch"`` fills it exactly. ``title`` adds
+        a heading, ``caption`` a small muted line below the image (auto-numbered
+        as ``Figure N:`` when numbering is active), ``label`` registers a
+        ``{ref:label}`` target, and ``card=True`` adds a themed rounded card.
+        Returns the drawn image box ``(x, y, width, height)`` in slide coordinates.
+        """
+        s = self.slide_style
+        ix, iy, iw, ih = self._prepareTextCell(row, col, rowspan, colspan, title, card, box_color, border, pad)
+        prefix, body = self._allocateItemCaption("figure", caption, label, numbered)
+        cap_lines: list[str] = []
+        cap_h = 0.0
+        csize = float(0.75 * s.body_size if caption_size is None else caption_size)
+        font = self.default_font or DEFAULT_FONT
+        if prefix or body:
+            full_cap = f"{prefix} {body}".strip() if (prefix and body) else (prefix or body or "")
+            cap_lines = _wrap_cell(full_cap, max(iw, 20.0), csize, font, False)
+            cap_h = len(cap_lines) * 1.25 * csize + 0.5 * csize
+        box_h = max(ih - cap_h, 10.0)
+        uri, px = image_data_uri(source, mime)
+        if fit == "contain" and px and px[0] > 0 and px[1] > 0:
+            scale = min(iw / px[0], box_h / px[1])
+            w, h = px[0] * scale, px[1] * scale
+        else:
+            w, h = iw, box_h
+        x = ix if align == "left" else (ix + iw - w if align == "right" else ix + (iw - w) / 2)
+        free = box_h - h
+        y = iy if valign == "top" else (iy + free if valign == "bottom" else iy + free / 2)
+        self.addImage(uri, x, y, w, h, fit=fit, opacity=opacity, smooth=smooth)
+        if cap_lines:
+            self.used_fonts.add(font)
+            self.contents.extend(
+                _svg_caption_lines(cap_lines, prefix, body, x + w / 2.0, y + h + 0.5 * csize, csize, s.muted_color, font)
+            )
+        return x, y, w, h
+
+    def addTable(
+        self,
+        data: Any,
+        row: int = 0,
+        col: int = 0,
+        rowspan: int = 1,
+        colspan: int = 1,
+        *,
+        title: str | None = None,
+        caption: str | None = None,
+        caption_position: CaptionPosition = "top",
+        caption_size: Number | None = None,
+        label: str | None = None,
+        numbered: bool | None = None,
+        headers: Sequence[str] | bool | None = None,
+        columns: Sequence[str] | None = None,
+        col_widths: Sequence[Number] | None = None,
+        align: TableAlign | Sequence[TableAlign] | Mapping[Any, TableAlign] | None = None,
+        decimals: int | None = 2,
+        formats: Mapping[Any, Any] | Sequence[Any] | None = None,
+        missing: str = "\u2014",
+        fit_width: bool = True,
+        box_align: TableAlign = "center",
+        valign: Literal["top", "center", "bottom"] = "center",
+        card: bool = False,
+        box_color: Color | None = None,
+        border: Color | None = None,
+        pad: Number | None = None,
+        style: TableStyle | None = None,
+        lines: TableLines | None = None,
+        header_fill: Color | None = None,
+        header_color: Color | None = None,
+        row_fill: Color | None = None,
+        stripe_fill: Color | None = None,
+        text_color: Color | None = None,
+        line_color: Color | None = None,
+        header_line_color: Color | None = None,
+        outer_border: Color | None = None,
+        thickness: Number | None = None,
+        header_thickness: Number | None = None,
+        outer_thickness: Number | None = None,
+        corner_radius: Number | None = None,
+        row_lines: bool | None = None,
+        col_lines: bool | None = None,
+        outer_lines: bool | None = None,
+        header_line: bool | None = None,
+        font_size: Number | None = None,
+        header_size: Number | None = None,
+        pad_x: Number | None = None,
+        pad_y: Number | None = None,
+        bold_rows: Sequence[int] | None = None,
+        row_fills: Mapping[int, Color] | None = None,
+    ) -> tuple[float, float, float, float]:
+        """Draw a theme-aware vector SVG table inside grid cell(s) and return ``(x, y, width, height)``.
+
+        Accepts DataFrames, column ``dict`` mappings, lists of row ``dict``
+        mappings, or 2D sequences. Styling defaults to ``slide_style.table_style``
+        and can be customized via ``style=TableStyle(...)`` or inline keyword
+        overrides (``lines="booktabs" | "horizontal" | "grid" | "outer" | "none"``,
+        ``header_fill``, ``stripe_fill``, ``line_color``, ``thickness``,
+        ``bold_rows``, etc.). When ``caption`` or ``label`` is provided,
+        ``Table N:`` numbering is applied automatically according to the slide or
+        presentation ``numbering`` mode.
+        """
+        s = self.slide_style
+        ix, iy, iw, ih = self._prepareTextCell(row, col, rowspan, colspan, title, card, box_color, border, pad)
+        prefix, body = self._allocateItemCaption("table", caption, label, numbered)
+        norm = normalize_table(
+            data,
+            headers=headers,
+            columns=columns,
+            align=align,
+            decimals=decimals,
+            formats=formats,
+            missing=missing,
+        )
+        base_style = s.table_style if style is None else style
+        resolved = resolve_table_style(
+            base_style,
+            {
+                "lines": lines,
+                "header_fill": header_fill,
+                "header_color": header_color,
+                "row_fill": row_fill,
+                "stripe_fill": stripe_fill,
+                "text_color": text_color,
+                "line_color": line_color,
+                "header_line_color": header_line_color,
+                "outer_border": outer_border,
+                "thickness": thickness,
+                "header_thickness": header_thickness,
+                "outer_thickness": outer_thickness,
+                "corner_radius": corner_radius,
+                "row_lines": row_lines,
+                "col_lines": col_lines,
+                "outer_lines": outer_lines,
+                "header_line": header_line,
+                "font_size": font_size,
+                "header_size": header_size,
+                "pad_x": pad_x,
+                "pad_y": pad_y,
+            },
+        )
+        anchor_map: dict[str, Literal["start", "middle", "end"]] = {
+            "left": "start",
+            "center": "middle",
+            "right": "end",
+        }
+        base_map: dict[str, Literal["hanging", "middle", "text-top"]] = {
+            "top": "hanging",
+            "center": "middle",
+            "bottom": "text-top",
+        }
+        tx = ix if box_align == "left" else (ix + iw if box_align == "right" else ix + iw / 2.0)
+        ty = iy if valign == "top" else (iy + ih if valign == "bottom" else iy + ih / 2.0)
+        csize = float(0.75 * s.body_size if caption_size is None else caption_size)
+        dw, dh = render_svg_table(
+            self,
+            norm,
+            tx,
+            ty,
+            width=iw if fit_width else None,
+            height=ih,
+            col_widths=col_widths,
+            baseline=base_map.get(valign, "middle"),
+            anchor=anchor_map.get(box_align, "middle"),
+            style=resolved,
+            bold_rows=bold_rows,
+            row_fills=row_fills,
+            caption=body,
+            caption_prefix=prefix,
+            caption_position=caption_position,
+            caption_size=csize,
+            caption_color=s.muted_color,
+        )
+        bx = tx if box_align == "left" else (tx - dw if box_align == "right" else tx - dw / 2.0)
+        by = ty if valign == "top" else (ty - dh if valign == "bottom" else ty - dh / 2.0)
+        return bx, by, dw, dh
+
 
 # --------------------------------------------------------------------------- #
 # Single-file HTML presentation viewer
@@ -680,6 +994,10 @@ body { display: flex; flex-direction: column; }
 }
 .sf-frame { width: 100%; border-radius: 8px; overflow: hidden; box-shadow: 0 18px 42px rgba(0,0,0,.38); background: transparent; }
 .sf-frame svg { display: block; width: 100%; height: auto; }
+.sf-frame svg .sf-toc-item { cursor: pointer; }
+.sf-frame svg .sf-toc-item:hover rect.sf-toc-hit { fill: var(--accent); fill-opacity: .12; }
+.sf-frame svg .sf-ref { cursor: pointer; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
+.sf-frame svg .sf-ref:hover { fill-opacity: .78; }
 .sf-caption { display: none; }
 
 /* Overview thumbnail grid */
@@ -703,6 +1021,39 @@ body { display: flex; flex-direction: column; }
 .sf-sep { width: 1px; height: 20px; background: var(--line); margin: 0 4px; }
 .sf-progress { position: fixed; left: 0; bottom: 0; height: 2px; background: var(--accent); transition: width .18s ease; pointer-events: none; }
 
+/* Clean-stage mode (H key): hides bottom chrome even in windowed screen sharing */
+body.sf-clean .sf-bar { display: none !important; }
+body.sf-clean .sf-stage:not(.sf-grid-stage) { padding: 10px 14px; }
+body.sf-clean .sf-deck:not(.sf-grid) .sf-slide.sf-active { max-width: calc((100vh - 20px) * var(--w) / var(--h)); }
+@supports (width: 100cqw) {
+  body.sf-clean .sf-deck:not(.sf-grid) .sf-slide.sf-active { max-width: none; width: min(100cqw, calc(100cqh * var(--w) / var(--h))); }
+}
+
+/* Laser pointer (L key or remote beam from Presenter Console) */
+body.sf-laser-on .sf-deck:not(.sf-grid) .sf-frame,
+body.sf-laser-on .sf-deck:not(.sf-grid) .sf-frame * { cursor: none !important; }
+.sf-laser {
+  position: fixed; left: 0; top: 0; width: 12px; height: 12px; border-radius: 50%;
+  background: radial-gradient(circle, #ffffff 0%, #ff3b30 42%, #dc2626 100%);
+  box-shadow: 0 0 8px 3px rgba(239, 68, 68, .88), 0 0 20px 7px rgba(220, 38, 38, .48);
+  pointer-events: none; z-index: 9985; will-change: transform;
+}
+
+/* Keyboard shortcuts modal (? key) */
+.sf-help {
+  position: fixed; inset: 0; z-index: 9988; display: flex; align-items: center; justify-content: center;
+  background: rgba(15, 23, 42, .72); backdrop-filter: blur(4px);
+}
+.sf-help-card {
+  width: min(460px, calc(100vw - 32px)); background: #0f172a; border: 1px solid #334155;
+  border-radius: 12px; padding: 18px 22px; box-shadow: 0 20px 48px rgba(0, 0, 0, .5);
+}
+.sf-help-hdr { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; font-weight: 650; font-size: 1rem; }
+.sf-help-hdr button { font: inherit; background: none; border: none; color: var(--muted); cursor: pointer; font-size: 1.05rem; padding: 2px 6px; }
+.sf-help-hdr button:hover { color: var(--fg); }
+.sf-help-grid { display: grid; grid-template-columns: auto 1fr; gap: 7px 16px; font-size: .85rem; align-items: baseline; }
+.sf-kbd { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .78rem; color: #93c5fd; background: #1e293b; border: 1px solid #334155; border-radius: 5px; padding: 2px 7px; white-space: nowrap; }
+
 /* Fullscreen polish */
 :fullscreen .sf-stage { padding: 0; background: #000; }
 :fullscreen .sf-frame { border-radius: 0; box-shadow: none; }
@@ -714,7 +1065,7 @@ body { display: flex; flex-direction: column; }
 @media print {
   html, body { height: auto; overflow: visible; background: #fff; }
   .sf-stage, .sf-deck { display: block; padding: 0; height: auto; overflow: visible; }
-  .sf-bar, .sf-progress, .sf-caption { display: none !important; }
+  .sf-bar, .sf-progress, .sf-caption, .sf-laser, .sf-help { display: none !important; }
   .sf-slide, .sf-deck:not(.sf-grid) .sf-slide.sf-active, .sf-deck.sf-grid .sf-slide {
     display: block !important; width: 100% !important; max-width: none !important;
     padding: 0 !important; border: none !important; break-after: page; page-break-after: always;
@@ -742,6 +1093,48 @@ _DECK_JS = r"""
   var fsBtn = document.getElementById("sf-fs-btn");
   var prog = document.getElementById("sf-progress");
   var slides = DATA.slides, total = slides.length, cur = 0, gridOpen = false, idleTimer = null;
+  var cleanMode = false, laserMode = false, laserPos = null;
+  var pWin = null, pUi = null;
+  var timerElapsedMs = 0, timerStartedAt = null, timerInterval = null;
+
+  var PRESENTER_CSS = [
+    ":root { --bg:#0b1120; --panel:#111827; --card:#1e293b; --line:#334155; --fg:#f8fafc; --muted:#94a3b8; --accent:#3b82f6; }",
+    "* { box-sizing: border-box; }",
+    "[hidden] { display: none !important; }",
+    "html, body { height: 100%; margin: 0; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background: var(--bg); color: var(--fg); overflow: hidden; }",
+    "body { display: flex; flex-direction: column; }",
+    ".sfp-top { height: 52px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--line); user-select: none; }",
+    ".sfp-grp { display: flex; align-items: center; gap: 7px; }",
+    ".sfp-timer { font-size: 1.25rem; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: .02em; min-width: 4.4rem; }",
+    ".sfp-clock { font-size: .84rem; color: var(--muted); font-variant-numeric: tabular-nums; margin-left: 4px; }",
+    ".sfp-top button, .sfp-top select, .sfp-notes-hdr button { font: inherit; font-size: .82rem; height: 30px; padding: 0 10px; color: var(--fg); background: var(--card); border: 1px solid var(--line); border-radius: 6px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap; }",
+    ".sfp-top button:hover:not(:disabled), .sfp-top select:hover, .sfp-notes-hdr button:hover { background: #273549; border-color: #64748b; }",
+    ".sfp-top button:disabled { opacity: .38; cursor: default; }",
+    ".sfp-top button[aria-pressed='true'] { border-color: #ef4444; color: #fecaca; background: rgba(239,68,68,.2); }",
+    ".sfp-top button.sfp-clean-on { border-color: var(--accent); color: #bfdbfe; background: rgba(59,130,246,.2); }",
+    ".sfp-top select { max-width: 18rem; }",
+    ".sfp-main { flex: 1; min-height: 0; display: grid; grid-template-columns: 1.28fr 1fr; gap: 14px; padding: 14px 16px; }",
+    ".sfp-left { min-height: 0; display: flex; flex-direction: column; gap: 12px; }",
+    ".sfp-cur-card { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }",
+    ".sfp-lbl-row { display: flex; justify-content: space-between; align-items: center; font-size: .74rem; font-weight: 650; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-bottom: 8px; user-select: none; }",
+    ".sfp-hint { font-weight: 400; text-transform: none; letter-spacing: 0; color: #64748b; }",
+    ".sfp-cur-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; container-type: size; overflow: hidden; }",
+    ".sfp-svg-wrap { position: relative; width: min(100cqw, calc(100cqh * var(--w, 16) / var(--h, 9))); border-radius: 6px; overflow: hidden; box-shadow: 0 8px 24px rgba(0,0,0,.4); cursor: crosshair; user-select: none; touch-action: none; }",
+    ".sfp-svg-wrap svg { display: block; width: 100%; height: auto; pointer-events: none; }",
+    ".sfp-laser { position: absolute; left: 0; top: 0; width: 10px; height: 10px; border-radius: 50%; background: radial-gradient(circle, #fff 0%, #ff3b30 45%, #dc2626 100%); box-shadow: 0 0 7px 2px rgba(239,68,68,.9); pointer-events: none; transform: translate(-50%, -50%); }",
+    ".sfp-next-card { height: 148px; flex-shrink: 0; display: flex; align-items: center; gap: 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }",
+    ".sfp-next-thumb { height: 124px; aspect-ratio: var(--w, 16) / var(--h, 9); border-radius: 5px; overflow: hidden; background: #0f172a; border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }",
+    ".sfp-next-thumb svg { display: block; width: 100%; height: auto; pointer-events: none; }",
+    ".sfp-next-meta { min-width: 0; display: flex; flex-direction: column; gap: 4px; }",
+    ".sfp-next-title { font-size: .92rem; font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; }",
+    ".sfp-end { font-size: .82rem; color: var(--muted); font-style: italic; }",
+    ".sfp-notes-card { min-height: 0; display: flex; flex-direction: column; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 16px; }",
+    ".sfp-notes-hdr { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-bottom: 10px; border-bottom: 1px solid var(--line); margin-bottom: 10px; user-select: none; }",
+    ".sfp-notes-hdr button { height: 26px; padding: 0 8px; font-size: .76rem; }",
+    ".sfp-notes-sub { font-size: .85rem; font-weight: 600; color: #cbd5e1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }",
+    ".sfp-notes-body { flex: 1; min-height: 0; overflow-y: auto; font-size: 1.08rem; line-height: 1.6; color: #f1f5f9; white-space: pre-wrap; word-break: break-word; padding-right: 4px; }",
+    ".sfp-notes-empty { color: #64748b; font-style: italic; }"
+  ].join("\n");
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -793,8 +1186,388 @@ _DECK_JS = r"""
     return art;
   });
 
+  // ---- Clean-stage toggle (H), Laser Pointer (L), and Shortcut Help (?) ----
+  var laserEl = el("div", "sf-laser");
+  laserEl.hidden = true;
+  document.body.appendChild(laserEl);
+
+  var helpEl = el("div", "sf-help");
+  helpEl.hidden = true;
+  (function buildHelp() {
+    var card = el("div", "sf-help-card");
+    var hdr = el("div", "sf-help-hdr");
+    var closeB = el("button", null, "\u2715"); closeB.type = "button"; closeB.title = "Close (?)";
+    closeB.addEventListener("click", function () { helpEl.hidden = true; });
+    hdr.append(el("span", null, "Presentation Shortcuts"), closeB);
+    var grid = el("div", "sf-help-grid");
+    [
+      ["\u2190 / \u2192 / Space", "Previous / next slide"],
+      ["Home / End", "First / last slide"],
+      ["P", "Open private Presenter Console (notes, timer, next slide)"],
+      ["H", "Hide / show bottom control bar (clean window share)"],
+      ["L", "Toggle red laser pointer"],
+      ["G", "Toggle slide overview grid"],
+      ["Z", "Expand active slide in pan/zoom lightbox"],
+      ["F", "Toggle fullscreen"],
+      ["?", "Toggle this shortcuts guide"]
+    ].forEach(function (pair) {
+      grid.append(el("span", "sf-kbd", pair[0]), el("span", null, pair[1]));
+    });
+    card.append(hdr, grid);
+    helpEl.appendChild(card);
+    helpEl.addEventListener("click", function (e) { if (e.target === helpEl) helpEl.hidden = true; });
+    document.body.appendChild(helpEl);
+  })();
+
+  function setCleanMode(on) {
+    cleanMode = !!on;
+    document.body.classList.toggle("sf-clean", cleanMode);
+    if (pUi && pUi.cleanBtn) {
+      pUi.cleanBtn.classList.toggle("sfp-clean-on", cleanMode);
+      pUi.cleanBtn.textContent = cleanMode ? "Bar: Hidden (H)" : "Hide Bar (H)";
+    }
+    requestAnimationFrame(renderLaserSpot);
+  }
+
+  function setLaserMode(on) {
+    laserMode = !!on;
+    document.body.classList.toggle("sf-laser-on", laserMode);
+    if (!laserMode) hideLaserSpot();
+    if (pUi && pUi.laserBtn) pUi.laserBtn.setAttribute("aria-pressed", String(laserMode));
+  }
+
+  function renderLaserSpot() {
+    if (!laserPos || gridOpen || !cards[cur]) {
+      laserEl.hidden = true;
+      if (pUi && pUi.laserDot) pUi.laserDot.hidden = true;
+      return;
+    }
+    var frame = cards[cur]._frame;
+    var rect = frame.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) {
+      laserEl.hidden = true;
+      return;
+    }
+    var px = rect.left + laserPos.u * rect.width;
+    var py = rect.top + laserPos.v * rect.height;
+    laserEl.style.transform = "translate3d(" + px.toFixed(1) + "px," + py.toFixed(1) + "px,0) translate(-50%,-50%)";
+    laserEl.hidden = false;
+    if (pUi && pUi.laserDot) {
+      pUi.laserDot.style.left = (laserPos.u * 100).toFixed(2) + "%";
+      pUi.laserDot.style.top = (laserPos.v * 100).toFixed(2) + "%";
+      pUi.laserDot.hidden = false;
+    }
+  }
+
+  function updateLaserUV(u, v) {
+    if (u < 0 || u > 1 || v < 0 || v > 1 || gridOpen) {
+      hideLaserSpot();
+      return;
+    }
+    laserPos = { u: u, v: v };
+    renderLaserSpot();
+  }
+
+  function hideLaserSpot() {
+    laserPos = null;
+    laserEl.hidden = true;
+    if (pUi && pUi.laserDot) pUi.laserDot.hidden = true;
+  }
+
+  stage.addEventListener("pointermove", function (e) {
+    if (!laserMode || gridOpen || !cards[cur]) return;
+    var rect = cards[cur]._frame.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    var u = (e.clientX - rect.left) / rect.width;
+    var v = (e.clientY - rect.top) / rect.height;
+    updateLaserUV(u, v);
+  }, { passive: true });
+  stage.addEventListener("pointerleave", function () { if (laserMode) hideLaserSpot(); });
+  window.addEventListener("resize", function () { if (laserPos) renderLaserSpot(); });
+
+  // ---- Private Detached Presenter Console (P key) --------------------------
+  function formatDuration(ms) {
+    var sec = Math.max(0, Math.floor(ms / 1000));
+    var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    var mm = (m < 10 ? "0" : "") + m, ss = (s < 10 ? "0" : "") + s;
+    return h > 0 ? (h + ":" + mm + ":" + ss) : (mm + ":" + ss);
+  }
+
+  function currentElapsedMs() {
+    return timerElapsedMs + (timerStartedAt !== null ? (Date.now() - timerStartedAt) : 0);
+  }
+
+  function tickPresenterClock() {
+    if (!pUi || !pWin || pWin.closed) return;
+    pUi.timerOut.textContent = formatDuration(currentElapsedMs());
+    pUi.clockOut.textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  }
+
+  function toggleTimerPause() {
+    if (timerStartedAt !== null) {
+      timerElapsedMs += Date.now() - timerStartedAt;
+      timerStartedAt = null;
+    } else {
+      timerStartedAt = Date.now();
+    }
+    if (pUi && pUi.pauseBtn) pUi.pauseBtn.textContent = timerStartedAt !== null ? "\u23f8" : "\u25b6";
+    tickPresenterClock();
+  }
+
+  function resetTimer() {
+    timerElapsedMs = 0;
+    if (timerStartedAt !== null) timerStartedAt = Date.now();
+    tickPresenterClock();
+  }
+
+  function syncPresenter() {
+    if (!pUi || !pWin || pWin.closed) return;
+    var s = slides[cur];
+    if (!s) return;
+    pUi.jump.value = String(cur);
+    pUi.prevBtn.disabled = cur <= 0;
+    pUi.nextBtn.disabled = cur >= total - 1;
+    pUi.curHdr.textContent = "Current \u00b7 Slide " + (cur + 1) + " / " + total;
+    pUi.notesTitle.textContent = s.t || ("Slide " + (cur + 1));
+
+    var noteText = s.n || "";
+    pUi.notesBody.textContent = noteText || "No speaker notes for this slide.";
+    pUi.notesBody.classList.toggle("sfp-notes-empty", !noteText);
+
+    pUi.curWrap.style.setProperty("--w", String(s.w));
+    pUi.curWrap.style.setProperty("--h", String(s.h));
+    var syncIdx = cur;
+    withSlideSvg(syncIdx, function (svg) {
+      if (!pUi || cur !== syncIdx) return;
+      pUi.curSvgBox.innerHTML = svg;
+    });
+
+    if (cur + 1 < total) {
+      var nxt = slides[cur + 1];
+      pUi.nextThumb.hidden = false;
+      pUi.nextThumb.style.setProperty("--w", String(nxt.w));
+      pUi.nextThumb.style.setProperty("--h", String(nxt.h));
+      pUi.nextTitle.textContent = (cur + 2) + ". " + (nxt.t || ("Slide " + (cur + 2)));
+      pUi.nextEnd.hidden = true;
+      var nxtIdx = cur + 1;
+      withSlideSvg(nxtIdx, function (svg) {
+        if (!pUi || cur + 1 !== nxtIdx) return;
+        pUi.nextThumb.innerHTML = svg;
+      });
+    } else {
+      pUi.nextThumb.hidden = true;
+      pUi.nextThumb.replaceChildren();
+      pUi.nextTitle.textContent = "";
+      pUi.nextEnd.hidden = false;
+    }
+  }
+
+  function openPresenter() {
+    if (pWin && !pWin.closed) {
+      pWin.focus();
+      syncPresenter();
+      return;
+    }
+    var w = window.open("", "sf_presenter", "popup,width=1060,height=700");
+    if (!w) return;
+    pWin = w;
+    if (timerStartedAt === null && timerElapsedMs === 0) timerStartedAt = Date.now();
+
+    var d = w.document;
+    d.open();
+    d.write("<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'></head><body></body></html>");
+    d.close();
+    d.title = (DATA.title || "Presentation") + " \u00b7 Presenter Console";
+
+    function pel(tag, cls, text) {
+      var e = d.createElement(tag);
+      if (cls) e.className = cls;
+      if (text !== undefined) e.textContent = text;
+      return e;
+    }
+
+    var st = pel("style", null, PRESENTER_CSS);
+    d.head.appendChild(st);
+    var srcFonts = document.getElementById("sf-fonts");
+    if (srcFonts && srcFonts.textContent.trim()) {
+      d.head.appendChild(pel("style", null, srcFonts.textContent));
+    }
+
+    var top = pel("header", "sfp-top");
+    var leftGrp = pel("div", "sfp-grp");
+    var timerOut = pel("span", "sfp-timer", "00:00");
+    var pauseBtn = pel("button", null, timerStartedAt !== null ? "\u23f8" : "\u25b6");
+    pauseBtn.type = "button"; pauseBtn.title = "Pause / resume timer (T)";
+    var resetBtn = pel("button", null, "\u21ba");
+    resetBtn.type = "button"; resetBtn.title = "Reset timer (R)";
+    var clockOut = pel("span", "sfp-clock", "");
+    leftGrp.append(timerOut, pauseBtn, resetBtn, clockOut);
+
+    var midGrp = pel("div", "sfp-grp");
+    var pPrev = pel("button", null, "\u2039 Prev"); pPrev.type = "button";
+    var pJump = pel("select");
+    slides.forEach(function (sl, idx) {
+      pJump.appendChild(new w.Option((idx + 1) + " / " + total + (sl.t ? " \u00b7 " + sl.t : ""), String(idx)));
+    });
+    var pNext = pel("button", null, "Next \u203a"); pNext.type = "button";
+    midGrp.append(pPrev, pJump, pNext);
+
+    var rightGrp = pel("div", "sfp-grp");
+    var laserBtn = pel("button", null, "\u25cf Laser (L)");
+    laserBtn.type = "button"; laserBtn.setAttribute("aria-pressed", String(laserMode));
+    laserBtn.title = "Toggle continuous laser pointer (or drag on slide below)";
+    var cleanBtn = pel("button", cleanMode ? "sfp-clean-on" : "", cleanMode ? "Bar: Hidden (H)" : "Hide Bar (H)");
+    cleanBtn.type = "button"; cleanBtn.title = "Hide/show bottom bar on audience window (H)";
+    rightGrp.append(laserBtn, cleanBtn);
+    top.append(leftGrp, midGrp, rightGrp);
+
+    var main = pel("main", "sfp-main");
+    var leftCol = pel("div", "sfp-left");
+    var curCard = pel("section", "sfp-cur-card");
+    var curLblRow = pel("div", "sfp-lbl-row");
+    var curHdr = pel("span", null, "Current");
+    var curHint = pel("span", "sfp-hint", "Hold-drag (or press L) to beam laser to audience");
+    curLblRow.append(curHdr, curHint);
+    var curStage = pel("div", "sfp-cur-stage");
+    var curWrap = pel("div", "sfp-svg-wrap");
+    var curSvgBox = pel("div");
+    var pLaserDot = pel("div", "sfp-laser");
+    pLaserDot.hidden = true;
+    curWrap.append(curSvgBox, pLaserDot);
+    curStage.appendChild(curWrap);
+    curCard.append(curLblRow, curStage);
+
+    var nextCard = pel("section", "sfp-next-card");
+    var nextThumb = pel("div", "sfp-next-thumb");
+    var nextMeta = pel("div", "sfp-next-meta");
+    var nextLbl = pel("div", "sfp-lbl-row", "Up Next");
+    nextLbl.style.marginBottom = "2px";
+    var nextTitle = pel("div", "sfp-next-title", "");
+    var nextEnd = pel("div", "sfp-end", "End of presentation");
+    nextEnd.hidden = true;
+    nextMeta.append(nextLbl, nextTitle, nextEnd);
+    nextCard.append(nextThumb, nextMeta);
+    leftCol.append(curCard, nextCard);
+
+    var notesCard = pel("section", "sfp-notes-card");
+    var notesHdr = pel("div", "sfp-notes-hdr");
+    var notesTitle = pel("div", "sfp-notes-sub", "");
+    var fontGrp = pel("div", "sfp-grp");
+    var fontDec = pel("button", null, "A\u2212"); fontDec.type = "button"; fontDec.title = "Smaller notes text";
+    var fontInc = pel("button", null, "A+"); fontInc.type = "button"; fontInc.title = "Larger notes text";
+    fontGrp.append(fontDec, fontInc);
+    notesHdr.append(notesTitle, fontGrp);
+    var notesBody = pel("div", "sfp-notes-body", "");
+    notesCard.append(notesHdr, notesBody);
+
+    main.append(leftCol, notesCard);
+    d.body.append(top, main);
+
+    var noteSizeRem = 1.08;
+    fontDec.addEventListener("click", function () {
+      noteSizeRem = Math.max(0.8, Math.round((noteSizeRem - 0.12) * 100) / 100);
+      notesBody.style.fontSize = noteSizeRem + "rem";
+    });
+    fontInc.addEventListener("click", function () {
+      noteSizeRem = Math.min(1.9, Math.round((noteSizeRem + 0.12) * 100) / 100);
+      notesBody.style.fontSize = noteSizeRem + "rem";
+    });
+
+    pauseBtn.addEventListener("click", toggleTimerPause);
+    resetBtn.addEventListener("click", resetTimer);
+    pPrev.addEventListener("click", function () { setGrid(false); go(cur - 1); });
+    pNext.addEventListener("click", function () { setGrid(false); go(cur + 1); });
+    pJump.addEventListener("change", function () { setGrid(false); go(parseInt(pJump.value, 10) || 0); pJump.blur(); });
+    laserBtn.addEventListener("click", function () { setLaserMode(!laserMode); });
+    cleanBtn.addEventListener("click", function () { setCleanMode(!cleanMode); });
+
+    // Remote laser pointer: works either while laserMode is ON or while holding mouse drag
+    var pPointing = false;
+    function beamFromEvent(ev) {
+      var r = curWrap.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) return;
+      updateLaserUV((ev.clientX - r.left) / r.width, (ev.clientY - r.top) / r.height);
+    }
+    curWrap.addEventListener("pointerdown", function (ev) {
+      if (ev.button !== 0) return;
+      pPointing = true;
+      if (curWrap.setPointerCapture) { try { curWrap.setPointerCapture(ev.pointerId); } catch (err) {} }
+      beamFromEvent(ev);
+    });
+    curWrap.addEventListener("pointermove", function (ev) {
+      if (pPointing || laserMode) beamFromEvent(ev);
+    });
+    function stopBeam() {
+      if (pPointing) {
+        pPointing = false;
+        if (!laserMode) hideLaserSpot();
+      }
+    }
+    curWrap.addEventListener("pointerup", stopBeam);
+    curWrap.addEventListener("pointercancel", stopBeam);
+    curWrap.addEventListener("pointerleave", function () { if (!pPointing && laserMode) hideLaserSpot(); });
+
+    d.addEventListener("keydown", function (e) {
+      if (e.ctrlKey || e.altKey || e.metaKey) return;
+      var tag = e.target && e.target.tagName;
+      if (tag === "SELECT" || tag === "INPUT" || tag === "TEXTAREA") return;
+      if (e.key === "ArrowRight" || e.key === "ArrowDown" || e.key === "PageDown" || e.key === " ") {
+        e.preventDefault(); setGrid(false); go(cur + 1);
+      } else if (e.key === "ArrowLeft" || e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Backspace") {
+        e.preventDefault(); setGrid(false); go(cur - 1);
+      } else if (e.key === "Home") {
+        e.preventDefault(); setGrid(false); go(0);
+      } else if (e.key === "End") {
+        e.preventDefault(); setGrid(false); go(total - 1);
+      } else if (e.key === "l" || e.key === "L") {
+        e.preventDefault(); setLaserMode(!laserMode);
+      } else if (e.key === "h" || e.key === "H") {
+        e.preventDefault(); setCleanMode(!cleanMode);
+      } else if (e.key === "t" || e.key === "T") {
+        e.preventDefault(); toggleTimerPause();
+      } else if (e.key === "r" || e.key === "R") {
+        e.preventDefault(); resetTimer();
+      }
+    });
+
+    w.addEventListener("pagehide", function () {
+      if (!laserMode) hideLaserSpot();
+      pUi = null;
+    });
+
+    pUi = {
+      timerOut: timerOut,
+      clockOut: clockOut,
+      pauseBtn: pauseBtn,
+      jump: pJump,
+      prevBtn: pPrev,
+      nextBtn: pNext,
+      laserBtn: laserBtn,
+      cleanBtn: cleanBtn,
+      curHdr: curHdr,
+      curWrap: curWrap,
+      curSvgBox: curSvgBox,
+      laserDot: pLaserDot,
+      nextThumb: nextThumb,
+      nextTitle: nextTitle,
+      nextEnd: nextEnd,
+      notesTitle: notesTitle,
+      notesBody: notesBody
+    };
+
+    clearInterval(timerInterval);
+    timerInterval = setInterval(tickPresenterClock, 500);
+    tickPresenterClock();
+    syncPresenter();
+  }
+
+  window.addEventListener("pagehide", function () {
+    if (pWin && !pWin.closed) pWin.close();
+  });
+
   function setGrid(open) {
     gridOpen = !!open;
+    if (gridOpen) hideLaserSpot();
     deck.classList.toggle("sf-grid", gridOpen);
     stage.classList.toggle("sf-grid-stage", gridOpen);
     gridBtn.setAttribute("aria-pressed", String(gridOpen));
@@ -815,6 +1588,8 @@ _DECK_JS = r"""
     nextBtn.disabled = cur >= total - 1;
     prog.style.width = ((cur + 1) / total * 100).toFixed(2) + "%";
     writeHash();
+    syncPresenter();
+    if (laserPos) renderLaserSpot();
   }
 
   function openCurrentZoom() {
@@ -856,6 +1631,16 @@ _DECK_JS = r"""
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     var tag = e.target && e.target.tagName;
     if (tag === "SELECT" || tag === "INPUT" || tag === "TEXTAREA") return;
+    if (e.key === "?") {
+      e.preventDefault();
+      helpEl.hidden = !helpEl.hidden;
+      return;
+    }
+    if (e.key === "Escape" && !helpEl.hidden) {
+      e.preventDefault();
+      helpEl.hidden = true;
+      return;
+    }
     if (e.key === "ArrowRight" || e.key === "ArrowDown" || e.key === "PageDown" || e.key === " ") {
       e.preventDefault(); setGrid(false); go(cur + 1);
     } else if (e.key === "ArrowLeft" || e.key === "ArrowUp" || e.key === "PageUp" || e.key === "Backspace") {
@@ -868,6 +1653,14 @@ _DECK_JS = r"""
       e.preventDefault(); setGrid(!gridOpen);
     } else if (e.key === "z" || e.key === "Z") {
       e.preventDefault(); openCurrentZoom();
+    } else if (e.key === "p" || e.key === "P") {
+      e.preventDefault(); openPresenter();
+    } else if (e.key === "h" || e.key === "H") {
+      e.preventDefault(); setCleanMode(!cleanMode);
+    } else if (e.key === "l" || e.key === "L") {
+      e.preventDefault(); setLaserMode(!laserMode);
+    } else if (e.key === "Escape" && laserMode) {
+      e.preventDefault(); setLaserMode(false);
     } else if (e.key === "Escape" && gridOpen) {
       e.preventDefault(); setGrid(false);
     } else if (e.key === "f" || e.key === "F") {
@@ -876,6 +1669,17 @@ _DECK_JS = r"""
   });
 
   var touchX = null, touchY = null;
+  stage.addEventListener("click", function (e) {
+    if (gridOpen || laserMode || SF.isLightboxOpen()) return;
+    var link = e.target && e.target.closest && e.target.closest("[data-sf-goto]");
+    if (!link) return;
+    var idx = parseInt(link.getAttribute("data-sf-goto"), 10);
+    if (!isNaN(idx) && idx >= 0 && idx < total) {
+      e.preventDefault();
+      e.stopPropagation();
+      go(idx);
+    }
+  });
   stage.addEventListener("touchstart", function (e) {
     if (e.touches.length === 1) { touchX = e.touches[0].clientX; touchY = e.touches[0].clientY; }
   }, { passive: true });
@@ -925,14 +1729,69 @@ _DECK_BODY = (
 )
 
 
+def _split_toc_columns(entries: list[SectionRecord], ncols: int) -> list[list[SectionRecord]]:
+    """Partition TOC entries into ``ncols`` columns, keeping subsections with their section when practical."""
+    if ncols <= 1 or len(entries) <= 1:
+        return [entries]
+    if ncols == 2:
+        half = len(entries) / 2.0
+        sec_starts = [i for i in range(1, len(entries)) if entries[i].level == 1]
+        if sec_starts:
+            split_idx = min(sec_starts, key=lambda idx: abs(idx - half))
+            if 0 < split_idx < len(entries):
+                return [entries[:split_idx], entries[split_idx:]]
+    chunk = max(1, (len(entries) + ncols - 1) // ncols)
+    return [entries[i:i + chunk] for i in range(0, len(entries), chunk)]
+
+
+def _ellipsize_line(text: str, size: float, max_w: float, font: str, bold: bool) -> str:
+    """Truncate ``text`` with an ellipsis only when a single line exceeds ``max_w``."""
+    if text_width(text, size, font=font, bold=bold) <= max_w:
+        return text
+    ell = "\u2026"
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if text_width(text[:mid].rstrip() + ell, size, font=font, bold=bold) <= max_w:
+            lo = mid
+        else:
+            hi = mid - 1
+    return (text[:lo].rstrip() + ell) if lo > 0 else ell
+
+
+class _TocSlideSpec:
+    """Deferred configuration for a :meth:`Presentation.addTocSlide` slide."""
+
+    def __init__(
+        self,
+        slide: Slide,
+        base_contents_len: int,
+        base_defs_len: int,
+        columns: int | None,
+        show_subsections: bool,
+        show_slide_numbers: bool,
+        highlight_section: int | None,
+        card: bool,
+    ) -> None:
+        """Record the target slide and layout options for deferred TOC population."""
+        self.slide = slide
+        self.base_contents_len = base_contents_len
+        self.base_defs_len = base_defs_len
+        self.columns = columns
+        self.show_subsections = show_subsections
+        self.show_slide_numbers = show_slide_numbers
+        self.highlight_section = highlight_section
+        self.card = card
+
+
 class Presentation:
     """A self-contained HTML slide deck of SVG :class:`Slide` figures.
 
-    Build slides with :meth:`addTitleSlide` and :meth:`addSlide` (or attach any
-    existing :class:`~svgflow.Canvas`, :class:`~svgflow.Plot`,
-    :class:`~svgflow.Figure` or :class:`~svgflow.Flow` via ``canvas=...``), then
-    call :meth:`save` to write one standalone ``.html`` file with no external
-    dependencies.
+    Build slides with :meth:`addTitleSlide`, :meth:`addTocSlide`,
+    :meth:`addSection` and :meth:`addSlide` (or attach any existing
+    :class:`~svgflow.Canvas`, :class:`~svgflow.Plot`, :class:`~svgflow.Figure`
+    or :class:`~svgflow.Flow` via ``canvas=...``), then call :meth:`save` to
+    write one standalone ``.html`` file with no external dependencies.
     """
 
     def __init__(
@@ -947,9 +1806,10 @@ class Presentation:
         style: SlideStyle | SlideThemeName | None = None,
         footer: str | None = None,
         tooltips: bool = True,
+        numbering: NumberingMode = "flat",
         executables: ExecutablePaths | None = None,
     ) -> None:
-        """Create an empty deck with shared slide dimensions and default :class:`SlideStyle`."""
+        """Create an empty deck with shared slide dimensions, theme and numbering mode."""
         if height is None or width is None:
             if aspect not in ASPECT_SIZES:
                 raise ValueError(f"unknown aspect {aspect!r}; choose one of {tuple(ASPECT_SIZES)} or pass height and width")
@@ -965,8 +1825,11 @@ class Presentation:
         self.style = _resolve_style(style, theme)
         self.footer = footer
         self.tooltips = bool(tooltips)
+        self.numbering = normalize_numbering_mode(numbering)
+        self._refs = RefBook(self.numbering)
         self.executables = executables
-        self._slides: list[ tuple[str | None, Canvas] ] = []
+        self._slides: list[tuple[str | None, Canvas]] = []
+        self._toc_specs: list[_TocSlideSpec] = []
 
     @property
     def slides(self) -> list[Canvas]:
@@ -977,19 +1840,342 @@ class Presentation:
         """Number of slides in the deck."""
         return len(self._slides)
 
+    def _indexOfSlide(self, target: Canvas) -> int | None:
+        """Return the 0-based slide index of ``target`` in this deck, or ``None``."""
+        for idx, (_, canvas) in enumerate(self._slides):
+            if canvas is target:
+                return idx
+        return None
+
+    def ref(self, label: str) -> str:
+        """Return resolved reference text (e.g. ``'Figure 1'``) or a forward ``'{ref:label}'`` token.
+
+        Both backward and forward references work inside slide titles, bullets,
+        text boxes and captions; in the HTML viewer, references pointing to
+        another slide become clickable links that jump to that slide.
+        """
+        return self._refs.ref_token_or_text(label)
+
+    def addSection(
+        self,
+        title: str,
+        subtitle: str | None = None,
+        *,
+        divider: bool = False,
+        label: str | None = None,
+        numbered: bool | None = None,
+        notes: str | Sequence[str] | None = None,
+        theme: SlideThemeName | None = None,
+        style: SlideStyle | SlideThemeName | None = None,
+    ) -> Slide | None:
+        """Start a new numbered section for TOC slides, cross-references and section-scoped numbering.
+
+        When ``divider=False`` (default), no extra slide is added and the TOC
+        entry points to the next slide created after this call. When
+        ``divider=True``, a centered section-divider :class:`Slide` is appended
+        and returned. ``label`` registers the section for ``{ref:label}``.
+        """
+        div_idx = len(self._slides) if divider else None
+        rec = self._refs.add_section(
+            title,
+            level=1,
+            subtitle=subtitle,
+            label=label,
+            numbered=numbered,
+            slide_index=div_idx,
+        )
+        if not divider:
+            return None
+        s = self.style if (style is None and theme is None) else _resolve_style(style, theme)
+        slide = Slide(
+            self.height,
+            self.width,
+            rows=1,
+            cols=1,
+            style=s,
+            show_rule=False,
+            notes=notes,
+            tooltips=self.tooltips,
+            numbering=self.numbering,
+            executables=self.executables,
+        )
+        slide._deck = self
+        heading = f"{rec.number}. {title}" if rec.number is not None else title
+        slide.title = heading
+        slide.subtitle = subtitle
+
+        pad = s.padding
+        max_w = max(self.width - 2.4 * pad, 80)
+        cx = self.width / 2
+        ksize = round(0.85 * s.body_size, 1)
+        tsize = round(1.32 * s.title_size, 1)
+        ssize = round(1.15 * s.subtitle_size, 1)
+        kicker = f"SECTION {rec.number}" if rec.number is not None else None
+        title_lines = slide._textLines(title, tsize, slide.default_font, True, False, max_w)
+        sub_lines = slide._textLines(subtitle, ssize, slide.default_font, False, False, max_w) if subtitle else []
+        kh = (1.3 * ksize + 14) if kicker else 0.0
+        th = len(title_lines) * 1.18 * tsize
+        sh = len(sub_lines) * 1.3 * ssize
+        total = kh + th + (22 + sh if sub_lines else 0) + 22
+        y = max(pad, (self.height - total) / 2)
+        if kicker:
+            slide.addText(
+                kicker,
+                cx,
+                y,
+                color=s.accent_color,
+                size=ksize,
+                weight="bold",
+                anchor="middle",
+                baseline="hanging",
+            )
+            y += kh
+        else:
+            slide.addLine(cx - 36, y, cx + 36, y, color=s.accent_color, thickness=4.5)
+            y += 22
+        slide.addText(
+            title_lines,
+            cx,
+            y,
+            color=s.title_color,
+            size=tsize,
+            weight="bold",
+            anchor="middle",
+            baseline="hanging",
+            valign="top",
+            line_height=1.18,
+        )
+        y += th
+        if sub_lines:
+            y += 20
+            slide.addText(
+                sub_lines,
+                cx,
+                y,
+                color=s.subtitle_color,
+                size=ssize,
+                anchor="middle",
+                baseline="hanging",
+                valign="top",
+                line_height=1.3,
+            )
+        self._slides.append((heading, slide))
+        return slide
+
+    def addSubsection(
+        self,
+        title: str,
+        *,
+        label: str | None = None,
+        numbered: bool | None = None,
+    ) -> None:
+        """Register a numbered subsection (e.g. ``1.1``) pointing to the next slide."""
+        self._refs.add_section(title, level=2, label=label, numbered=numbered, slide_index=None)
+
+    def addTocSlide(
+        self,
+        title: str = "Outline",
+        *,
+        subtitle: str | None = None,
+        columns: int | None = None,
+        show_subsections: bool = True,
+        show_slide_numbers: bool = True,
+        current_section: bool | int = False,
+        card: bool = False,
+        footer: str | None = None,
+        notes: str | Sequence[str] | None = None,
+        theme: SlideThemeName | None = None,
+        style: SlideStyle | SlideThemeName | None = None,
+    ) -> Slide:
+        """Append a LaTeX Beamer-style Table of Contents slide populated from all sections.
+
+        May be called at the beginning of the deck *before* :meth:`addSection`
+        calls; entries and target slide numbers are filled in automatically
+        when the presentation is rendered. Pass ``current_section=True`` after
+        :meth:`addSection` to highlight the active section and dim the others.
+        In the HTML viewer, clicking any TOC row jumps directly to that slide.
+        """
+        s = self.style if (style is None and theme is None) else _resolve_style(style, theme)
+        foot = self.footer if footer is None else (footer or None)
+        slide = Slide(
+            self.height,
+            self.width,
+            rows=1,
+            cols=1,
+            title=title,
+            subtitle=subtitle,
+            style=s,
+            footer=foot,
+            notes=notes,
+            tooltips=self.tooltips,
+            numbering=self.numbering,
+            executables=self.executables,
+        )
+        slide._deck = self
+        if current_section is True:
+            hi: int | None = self._refs.current_section_number or 1
+        elif current_section is False:
+            hi = None
+        else:
+            hi = int(current_section)
+        self._slides.append((title, slide))
+        self._toc_specs.append(
+            _TocSlideSpec(
+                slide=slide,
+                base_contents_len=len(slide.contents),
+                base_defs_len=len(slide.defs),
+                columns=columns,
+                show_subsections=show_subsections,
+                show_slide_numbers=show_slide_numbers,
+                highlight_section=hi,
+                card=card,
+            )
+        )
+        return slide
+
+    def _prepareTocSlides(self) -> None:
+        """Populate or refresh every registered TOC slide from collected section records."""
+        if not self._toc_specs:
+            return
+        total_slides = max(1, len(self._slides))
+        for spec in self._toc_specs:
+            slide = spec.slide
+            del slide.contents[spec.base_contents_len:]
+            del slide.defs[spec.base_defs_len:]
+            slide._occupied.clear()
+            slide._slots.clear()
+            s = slide.slide_style
+            ix, iy, iw, ih = slide._prepareTextCell(0, 0, 1, 1, None, spec.card, None, None, 22 if spec.card else 8)
+            entries = [
+                rec
+                for rec in self._refs.sections
+                if rec.level == 1 or (spec.show_subsections and rec.level == 2)
+            ]
+            if not entries:
+                slide.addText("No sections defined.", ix, iy + 12, color=s.muted_color, size=s.body_size, anchor="start", baseline="hanging")
+                continue
+
+            ncols = spec.columns if spec.columns is not None else (2 if len(entries) > 6 else 1)
+            ncols = max(1, min(int(ncols), len(entries)))
+            cols_entries = _split_toc_columns(entries, ncols)
+            col_gap = 38.0 if ncols > 1 else 0.0
+            col_w = (iw - col_gap * (ncols - 1)) / ncols
+
+            sec_size = min(float(s.heading_size), 22.0)
+            sub_size = round(0.84 * sec_size, 1)
+            sec_h = 2.15 * sec_size
+            sub_h = 1.62 * sub_size
+            max_col_h = max(
+                sum(sec_h if e.level == 1 else sub_h for e in col_list) for col_list in cols_entries
+            )
+            if max_col_h > ih and max_col_h > 0:
+                shrink = max(0.55, ih / max_col_h)
+                sec_size = round(sec_size * shrink, 1)
+                sub_size = round(sub_size * shrink, 1)
+                sec_h *= shrink
+                sub_h *= shrink
+
+            font = slide.default_font or DEFAULT_FONT
+            slide.used_fonts.add(font)
+            font_esc = xml_escape(get_font(font).css_family(), {'"': "&quot;"})
+            badge_bg = _blend_hex(s.card_color, s.accent_color, 0.22)
+
+            for c_idx, col_list in enumerate(cols_entries):
+                cx = ix + c_idx * (col_w + col_gap)
+                col_total_h = sum(sec_h if e.level == 1 else sub_h for e in col_list)
+                cur_y = iy + max(0.0, (ih - col_total_h) * 0.22)
+                for entry in col_list:
+                    rh = sec_h if entry.level == 1 else sub_h
+                    target = entry.slide_index if entry.slide_index is not None else (total_slides - 1)
+                    target = max(0, min(total_slides - 1, target))
+                    dim = spec.highlight_section is not None and entry.section_num != spec.highlight_section
+                    op_attr = ' opacity="0.38"' if dim else ""
+                    page_txt = str(target + 1) if spec.show_slide_numbers else ""
+                    page_w = (text_width(page_txt, sub_size, font=font) + 14.0) if page_txt else 0.0
+
+                    row_parts = [
+                        f'<g class="sf-toc-item" data-sf-goto="{target}"{op_attr}>',
+                        f'<rect class="sf-toc-hit" x="{cx:.2f}" y="{cur_y:.2f}" width="{col_w:.2f}" height="{rh:.2f}" rx="8" fill="#000000" fill-opacity="0" stroke="none"/>',
+                    ]
+                    if entry.level == 1:
+                        mid_y = cur_y + rh / 2.0
+                        if entry.number is not None:
+                            bw = max(34.0, text_width(entry.number, sec_size * 0.88, font=font, bold=True) + 18.0)
+                            bh = 1.46 * sec_size
+                            by = mid_y - bh / 2.0
+                            row_parts.append(
+                                f'<rect x="{cx + 6:.2f}" y="{by:.2f}" width="{bw:.2f}" height="{bh:.2f}" rx="7" fill="{badge_bg}" stroke="none"/>'
+                            )
+                            row_parts.append(
+                                f'<text x="{cx + 6 + bw / 2:.2f}" y="{mid_y + 0.32 * sec_size:.2f}" fill="{s.accent_color}" '
+                                f'font-family="{font_esc}" font-size="{round(sec_size * 0.88, 1)}" font-weight="bold" text-anchor="middle">{xml_escape(entry.number)}</text>'
+                            )
+                            tx = cx + 6 + bw + 14.0
+                        else:
+                            row_parts.append(
+                                f'<circle cx="{cx + 14:.2f}" cy="{mid_y:.2f}" r="{max(3.0, 0.2 * sec_size):.2f}" fill="{s.accent_color}" stroke="none"/>'
+                            )
+                            tx = cx + 28.0
+                        avail = max(40.0, col_w - (tx - cx) - page_w - 10.0)
+                        lbl = _ellipsize_line(entry.title, sec_size, avail, font, True)
+                        row_parts.append(
+                            f'<text x="{tx:.2f}" y="{mid_y + 0.34 * sec_size:.2f}" fill="{s.title_color}" '
+                            f'font-family="{font_esc}" font-size="{sec_size}" font-weight="bold" text-anchor="start">{xml_escape(lbl)}</text>'
+                        )
+                        if page_txt:
+                            lx1 = tx + text_width(lbl, sec_size, font=font, bold=True) + 10.0
+                            lx2 = cx + col_w - page_w - 4.0
+                            if lx2 - lx1 > 18.0:
+                                row_parts.append(
+                                    f'<line x1="{lx1:.2f}" y1="{mid_y + 0.12 * sec_size:.2f}" x2="{lx2:.2f}" y2="{mid_y + 0.12 * sec_size:.2f}" '
+                                    f'stroke="{s.rule_color}" stroke-width="1.2" stroke-dasharray="2,5"/>'
+                                )
+                            row_parts.append(
+                                f'<text x="{cx + col_w - 8:.2f}" y="{mid_y + 0.32 * sub_size:.2f}" fill="{s.muted_color}" '
+                                f'font-family="{font_esc}" font-size="{sub_size}" font-weight="bold" text-anchor="end">{xml_escape(page_txt)}</text>'
+                            )
+                    else:
+                        mid_y = cur_y + rh / 2.0
+                        indent_x = cx + 52.0
+                        if entry.number is not None:
+                            num_w = text_width(entry.number, sub_size, font=font, bold=True)
+                            row_parts.append(
+                                f'<text x="{indent_x:.2f}" y="{mid_y + 0.33 * sub_size:.2f}" fill="{s.accent_color}" '
+                                f'font-family="{font_esc}" font-size="{sub_size}" font-weight="bold" text-anchor="start">{xml_escape(entry.number)}</text>'
+                            )
+                            tx = indent_x + num_w + 10.0
+                        else:
+                            tx = indent_x
+                        avail = max(30.0, col_w - (tx - cx) - page_w - 10.0)
+                        lbl = _ellipsize_line(entry.title, sub_size, avail, font, False)
+                        row_parts.append(
+                            f'<text x="{tx:.2f}" y="{mid_y + 0.33 * sub_size:.2f}" fill="{s.text_color}" '
+                            f'font-family="{font_esc}" font-size="{sub_size}" text-anchor="start">{xml_escape(lbl)}</text>'
+                        )
+                        if page_txt:
+                            row_parts.append(
+                                f'<text x="{cx + col_w - 8:.2f}" y="{mid_y + 0.32 * sub_size:.2f}" fill="{s.muted_color}" '
+                                f'font-family="{font_esc}" font-size="{round(sub_size * 0.94, 1)}" text-anchor="end">{xml_escape(page_txt)}</text>'
+                            )
+                    row_parts.append("</g>")
+                    slide.contents.append("\n".join(row_parts))
+                    cur_y += rh
+
     def addTitleSlide(
         self,
         title: str | None = None,
         subtitle: str | None = None,
         *,
         meta: str | None = None,
+        notes: str | Sequence[str] | None = None,
         theme: SlideThemeName | None = None,
         style: SlideStyle | SlideThemeName | None = None,
     ) -> Slide:
         """Append and return a centered title or section-divider slide.
 
         When ``title`` is omitted, ``self.title`` (and ``self.subtitle``) are
-        used. ``meta`` adds an optional author/date line below the subtitle.
+        used. ``meta`` adds an optional author/date line below the subtitle;
+        ``notes`` attaches private speaker notes for the Presenter Console (``P``).
         """
         s = self.style if (style is None and theme is None) else _resolve_style(style, theme)
         main_title = self.title if title is None else title
@@ -1002,9 +2188,14 @@ class Presentation:
             cols=1,
             style=s,
             show_rule=False,
+            notes=notes,
             tooltips=self.tooltips,
+            numbering=self.numbering,
             executables=self.executables,
         )
+        slide._deck = self
+        if self._slides:
+            self._refs.bind_pending_sections(len(self._slides))
         slide.title = main_title
         slide.subtitle = sub
 
@@ -1088,6 +2279,10 @@ class Presentation:
         padding: Number | None = None,
         show_rule: bool = True,
         footer: str | None = None,
+        notes: str | Sequence[str] | None = None,
+        caption: str | None = None,
+        label: str | None = None,
+        numbered: bool | None = None,
         theme: SlideThemeName | None = None,
         style: SlideStyle | SlideThemeName | None = None,
         tooltips: bool | None = None,
@@ -1096,12 +2291,18 @@ class Presentation:
 
         Pass ``canvas`` (any :class:`~svgflow.Canvas`, :class:`~svgflow.Plot`,
         :class:`~svgflow.Figure` or :class:`~svgflow.Flow`) to embed an already
-        drawn figure as a slide. If ``canvas`` is already a :class:`Slide` and
-        no new ``title``/``subtitle`` is requested, it is appended directly.
+        drawn figure as a slide (with optional ``caption``, ``label`` and
+        ``numbered``). If ``canvas`` is already a :class:`Slide` and no new
+        ``title``/``subtitle``/``caption`` is requested, it is appended directly.
+        ``notes`` attaches private speaker notes for the Presenter Console (``P``).
         """
         if canvas is not None and not isinstance(canvas, Canvas):
             raise TypeError("canvas must be an svgflow Canvas (Canvas, Plot, Figure, Flow, Slide)")
-        if isinstance(canvas, Slide) and title is None and subtitle is None:
+        self._refs.bind_pending_sections(len(self._slides))
+        if isinstance(canvas, Slide) and title is None and subtitle is None and caption is None and label is None:
+            if notes is not None:
+                canvas.addNotes(notes)
+            canvas._deck = self
             self._slides.append((canvas.title, canvas))
             return canvas
 
@@ -1122,12 +2323,15 @@ class Presentation:
             height_ratios=None if canvas is not None else height_ratios,
             show_rule=show_rule,
             footer=foot,
+            notes=notes,
             tooltips=self.tooltips if tooltips is None else tooltips,
+            numbering=self.numbering,
             executables=self.executables,
         )
-        if canvas is not None:
-            slide.placeCanvas(canvas, 0, 0, fit=True)
+        slide._deck = self
         self._slides.append((title, slide))
+        if canvas is not None:
+            slide.placeCanvas(canvas, 0, 0, fit=True, caption=caption, label=label, numbered=numbered)
         return slide
 
     def _payload(self, compress: bool = False) -> tuple[dict[str, Any], set[str]]:
@@ -1136,12 +2340,16 @@ class Presentation:
         for i, (label, canvas) in enumerate(self._slides):
             svg, used = canvas._svgDocument(embed_fonts=False)
             fonts |= used
-            slides.append({
+            entry: dict[str, Any] = {
                 "t": label or getattr(canvas, "title", None) or "",
                 "w": canvas.width,
                 "h": canvas.height,
                 **svg_field(uniquify_svg_ids(svg, f"s{i}"), compress),
-            })
+            }
+            note_txt = getattr(canvas, "notes", "") or ""
+            if note_txt:
+                entry["n"] = note_txt
+            slides.append(entry)
         return {"title": self.title, "tooltips": self.tooltips, "slides": slides}, fonts
 
     def toHtml(self, *, compress: bool = True) -> str:

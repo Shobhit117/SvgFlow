@@ -4,7 +4,7 @@ import re
 import unittest
 import xml.etree.ElementTree as ET
 
-from svgflow import DataFramePlots, Figure, HtmlReport, Plot, Presentation, Slide
+from svgflow import DataFramePlots, Figure, Flow, FlowStyle, HtmlReport, Plot, Presentation, Slide
 
 
 def _tips(svg: str) -> list[tuple[str, str | None, str, str | None]]:
@@ -295,6 +295,66 @@ class ReportAndPresentationTooltipTests(unittest.TestCase):
         r1 = ET.fromstring(p1.toSvg())
         self.assertEqual([el.attrib["data-sf-leg"] for el in r1.iter() if el.attrib.get("class") == "sf-leg-hit"], ["0"])
         self.assertEqual([el.attrib["data-sf-leg-txt"] for el in r1.iter() if "data-sf-leg-txt" in el.attrib], ["0"])
+
+    def test_flow_tooltips_are_off_by_default_and_opt_in(self):
+        f = Flow(260, 520, style=FlowStyle.theme("ocean"))
+        # Default nodes & edges have zero tooltip markup
+        f.addNode("a", 80, 130, ("rectangle", 50, 110, 8), label="Ingest")
+        f.addNode("b", 260, 130, ("diamond", "auto", "auto"), label=["Check", "Schema"],
+                  tooltip="Validates required columns\nLatency: < 0.4 ms")
+        f.addNode("c", 440, 130, ("stadium", "auto", "auto"), label="Publish",
+                  tooltip=("Output Sink", "Writes Parquet + Delta log"))
+        f.addEdge("a", "b", directed=True)  # off by default
+        f.addEdge("b", "c", label="valid", curvature=30, directed=True, tooltip="99.8% of records")
+        f.addSelfEdge("b", label="retry", directed=True, tooltip=(None, "Max 3 retries"))
+        pts = f.addElbowEdge("a", "c", from_port="S", to_port="S", stub=35, tooltip="Fallback bypass")
+        self.assertGreaterEqual(len(pts), 4)
+
+        tips = _tips(f.toSvg())
+        # Exactly 5 opt-in tooltips: nodes b & c, plus 3 tooltipped edges (node a and edge a->b have none)
+        self.assertEqual(len(tips), 5)
+        self.assertEqual(tips[0], ("g", "Check Schema", "Validates required columns\nLatency: < 0.4 ms", "#2563eb"))
+        self.assertEqual(tips[1], ("g", "Output Sink", "Writes Parquet + Delta log", "#2563eb"))
+        self.assertEqual(tips[2], ("g", "valid", "99.8% of records", "#0f766e"))
+        self.assertEqual(tips[3], ("g", None, "Max 3 retries", "#0f766e"))
+        self.assertEqual(tips[4], ("g", None, "Fallback bypass", "#0f766e"))
+
+    def test_presenter_notes_clean_stage_and_laser_pointer(self):
+        deck = Presentation("Live Talk", subtitle="Demo")
+        s1 = deck.addTitleSlide(meta="Speaker", notes=["Welcome everyone.", "Mention single-file architecture."])
+        self.assertEqual(s1.notes, "Welcome everyone.\n\nMention single-file architecture.")
+
+        s2 = deck.addSlide("Results", notes="Initial note.")
+        s2.addNotes("Follow-up talking point & </script> safety.")
+        self.assertEqual(s2.notes, "Initial note.\n\nFollow-up talking point & </script> safety.")
+        s2.addTextBox("Audience content only")
+
+        # Replacing notes with append=False
+        s3 = Slide(title="Prebuilt")
+        s3.addNotes("Draft")
+        s3.addNotes("Final note", append=False)
+        self.assertEqual(s3.notes, "Final note")
+        deck.addSlide(canvas=s3, notes="Extra point")
+        self.assertEqual(s3.notes, "Final note\n\nExtra point")
+
+        s4 = deck.addSlide("No Notes")
+        s4.addBullets(["Clean slide"])
+
+        # Speaker notes must NEVER appear in SVG or multipage SVG/PDF exports
+        self.assertNotIn("Welcome everyone", s1.toSvg())
+        self.assertNotIn("Initial note", s2.toSvg())
+        self.assertNotIn("Initial note", deck.toMultipageSvg())
+
+        html = deck.toHtml(compress=False)
+        self.assertEqual(html.count("</script>"), 2)
+        for token in ("openPresenter", "sf-laser", "sf-clean", "sf-help", "PRESENTER_CSS"):
+            self.assertIn(token, html)
+
+        payload = json.loads(re.search(r'<script id="sf-data" type="application/json">(.*?)</script>', html, re.S).group(1))
+        self.assertEqual(payload["slides"][0]["n"], "Welcome everyone.\n\nMention single-file architecture.")
+        self.assertIn("Follow-up talking point", payload["slides"][1]["n"])
+        self.assertEqual(payload["slides"][2]["n"], "Final note\n\nExtra point")
+        self.assertNotIn("n", payload["slides"][3])
 
 
 if __name__ == "__main__":

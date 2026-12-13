@@ -235,4 +235,47 @@ gradient. Unknown IDs and duplicate definitions raise `KeyError`.
 to the SVG `spreadMethod` attribute. It matters when the gradient vector is
 shorter than the painted object (for example `x2=0.3`).
 
+## Vector SVG tables
+
+`Canvas.addTable()` draws a pure-SVG table from a pandas/polars DataFrame, a
+`dict` of columns, a list of row dicts, or a 2D sequence / NumPy array:
+
+```python
+from svgflow import Canvas, TableStyle
+
+metrics = {
+    "Hub": ["Central", "Coastal", "Total"],
+    "Fill Rate": [0.981, 0.964, 0.974],
+    "SKUs": [420, 315, 735],
+}
+
+c = Canvas(260, 720)
+# Centered at (190, 130) by default — same anchor/baseline/scale/rot convention as addLaTeX:
+c.addTable(metrics, 190, 130, formats={"Fill Rate": "{:.1%}"}, bold_rows=[-1])
+
+# Top-left corner at (400, 40) with LaTeX booktabs rules and a bottom caption:
+c.addTable(
+    metrics, 400, 40,
+    anchor="start", baseline="hanging",
+    style=TableStyle(lines="booktabs", outer_thickness=1.8, header_thickness=1.2),
+    bold_rows=[-1],
+    caption="Regional inventory summary",
+    caption_position="bottom",
+)
+```
+
+- **Positioning**: `anchor` (`"start"`, `"middle"`, `"end"`), `baseline`
+  (`"hanging"` = top, `"middle"` = center, `"text-top"` = bottom), `scale`, and
+  clockwise `rot` work identically to `addLaTeX()` and `addSubFig()`.
+- **Rule & color customization**: pass `style=TableStyle(...)` or override
+  options directly on `addTable(...)` — `lines` (`"horizontal"`, `"booktabs"`,
+  `"grid"`, `"outer"`, `"none"`), `header_fill`, `header_color`, `row_fill`,
+  `stripe_fill` (`"none"` disables zebra striping), `text_color`, `line_color`,
+  `thickness`, `header_thickness`, `outer_thickness`, `corner_radius`,
+  `font_size`, `pad_x`, `pad_y`, `bold_rows`, and `row_fills`.
+- **Formatting**: numeric columns right-align automatically and format floats to
+  `decimals=2` by default; pass `formats={"Col": "{:.1%}"}` or `align=` to
+  customize. Because everything is drawn with native SVG primitives (no HTML
+  `<foreignObject>`), tables export cleanly to vector PDF and PNG via Inkscape.
+
 Next: [Text and fonts](text-and-fonts.md) or [plotting](plotting.md).

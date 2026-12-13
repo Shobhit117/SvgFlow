@@ -14,11 +14,16 @@ import gzip
 import html
 import json
 import os
-from typing import Any
+import re
+from typing import Any, Literal, Mapping, Sequence
+from xml.sax.saxutils import escape as xml_escape
 
-from .canvas import font_face_css
+from .canvas import Canvas, Color, Number, font_face_css
 from .dataframe_plots import DataFramePlots
 from .external_figures import uniquify_svg_ids
+from .images import image_data_uri
+from .numbering import CaptionPosition, NumberingMode, RefBook, RefEntry, normalize_numbering_mode
+from .tables import TableAlign, TableLines, TableStyle, normalize_table, render_html_table, resolve_table_style
 
 _CSS = """
 :root { --fg:#1f2937; --muted:#6b7280; --line:#e5e7eb; --accent:#2563eb; --bg:#f8fafc; --card:#ffffff; }
@@ -69,6 +74,36 @@ main { padding: 16px 28px 28px; }
 .sf-act, .sf-plot .sf-dl { font: inherit; font-size: .74rem; padding: 3px 7px; border: 1px solid var(--line); border-radius: 6px; background: rgba(255,255,255,.94); color: var(--muted); cursor: pointer; box-shadow: 0 1px 3px rgba(0,0,0,.06); white-space: nowrap; }
 .sf-act:hover, .sf-plot .sf-dl:hover { color: var(--fg); border-color: #cbd5e1; background: #ffffff; }
 .sf-empty { color: var(--muted); padding: 40px 0; }
+.sf-sec-h1 { margin: 26px 0 10px; padding-bottom: 6px; font-size: 1.32rem; font-weight: 650; border-bottom: 1px solid var(--line); color: var(--fg); }
+.sf-sec-h2 { margin: 20px 0 8px; font-size: 1.12rem; font-weight: 630; color: var(--fg); }
+.sf-sec-h3 { margin: 16px 0 6px; font-size: .98rem; font-weight: 620; color: var(--fg); }
+.sf-view > .sf-sec-h1:first-child, .sf-view > .sf-sec-h2:first-child { margin-top: 4px; }
+.sf-sec-num { color: var(--accent); margin-right: .45em; font-variant-numeric: tabular-nums; }
+.sf-prose { max-width: 78ch; line-height: 1.62; margin: 10px 0 14px; color: var(--fg); }
+.sf-prose p { margin: 0 0 10px; white-space: pre-line; }
+.sf-prose p:last-child { margin-bottom: 0; }
+.sf-ref { color: var(--accent); text-decoration: none; font-weight: 550; border-bottom: 1px solid rgba(37,99,235,.35); }
+.sf-ref:hover { border-bottom-color: var(--accent); }
+.sf-doc-fig { max-width: min(100%, calc(var(--sf-w, 640px) * 1.4)); margin: 14px 0 18px; }
+.sf-svg-stage { position: relative; }
+.sf-fig-cap, .sf-tbl-cap { margin: 8px 4px 2px; font-size: .88rem; line-height: 1.45; color: var(--muted); text-align: center; }
+.sf-tbl-cap { margin: 0 4px 8px; text-align: left; }
+.sf-table-block .sf-tbl-cap:last-child { margin: 8px 4px 0; }
+.sf-cap-num { color: var(--fg); font-weight: 650; }
+.sf-df-block { margin: 14px 0 20px; }
+.sf-table-block { margin: 14px 0 20px; max-width: 100%; }
+.sf-table-wrap { display: inline-block; max-width: 100%; overflow-x: auto; background: var(--sf-tr-bg, #ffffff); }
+.sf-table { border-collapse: collapse; font-size: var(--sf-tf-size, 14px); line-height: var(--sf-tlh, 1.25); color: var(--sf-tr-fg, var(--fg)); font-variant-numeric: tabular-nums; min-width: 240px; }
+.sf-table thead th { position: sticky; top: 0; z-index: 1; background: var(--sf-th-bg, #f1f5f9); color: var(--sf-th-fg, #0f172a); font-size: var(--sf-th-size, 14px); font-weight: var(--sf-th-wt, 700); padding: var(--sf-tpad-y, 7px) var(--sf-tpad-x, 12px); white-space: nowrap; user-select: none; }
+.sf-table[data-sf-sortable="1"] thead th { cursor: pointer; }
+.sf-table[data-sf-sortable="1"] thead th:hover { filter: brightness(0.97); }
+.sf-table[data-sf-sortable="1"] thead th[aria-sort="ascending"]::after { content: " \25b2"; font-size: .72em; opacity: .75; }
+.sf-table[data-sf-sortable="1"] thead th[aria-sort="descending"]::after { content: " \25bc"; font-size: .72em; opacity: .75; }
+.sf-table tbody tr { background: var(--sf-tr-bg, #ffffff); }
+.sf-table tbody tr:nth-child(even) { background: var(--sf-tr-alt, #f8fafc); }
+.sf-table tbody td { padding: var(--sf-tpad-y, 7px) var(--sf-tpad-x, 12px); white-space: pre-line; }
+@keyframes sfRefPulse { 0% { box-shadow: 0 0 0 3px rgba(37,99,235,.45); } 100% { box-shadow: 0 0 0 0 rgba(37,99,235,0); } }
+.sf-ref-flash { border-radius: 8px; animation: sfRefPulse 1.3s ease-out; }
 footer { padding: 0 28px 20px; color: var(--muted); font-size: .75rem; }
 """
 
@@ -125,16 +160,33 @@ _JS = r"""
     return opts[0];
   }
 
-  function buildView(tab, index) {
-    var section = el("section", "sf-view");
-    section.id = "sf-view-" + index;
-    section.setAttribute("role", "tabpanel");
-    if (tab.description) section.appendChild(el("p", "sf-desc", tab.description));
+  function attachPlotActions(fig, svgHost, svg, ttl, base) {
+    var bar = el("div", "sf-actions");
+    var exp = el("button", "sf-act", "\u2922"); exp.type = "button"; exp.title = "Expand & zoom (or double-click plot)";
+    exp.addEventListener("click", function () { SF.openLightbox(svg, ttl, null, base); });
+    var cpPng = el("button", "sf-act", "\u29c9 PNG"); cpPng.type = "button"; cpPng.title = "Copy plot as high-DPI PNG";
+    cpPng.addEventListener("click", function () { SF.copyPng(svg, base, cpPng); });
+    var dlPng = el("button", "sf-act", "\u2913 PNG"); dlPng.type = "button"; dlPng.title = "Download plot as PNG";
+    dlPng.addEventListener("click", function () { SF.downloadPng(svg, base, dlPng); });
+    var dl = el("button", "sf-act sf-dl", "\u2913 SVG"); dl.type = "button"; dl.title = "Download plot as SVG";
+    dl.addEventListener("click", function () { SF.downloadSvg(svg, base); });
+    bar.append(exp, cpPng, dlPng, dl);
+    svgHost.appendChild(bar);
+    svgHost.addEventListener("dblclick", function (e) {
+      if (e.target && e.target.closest && (e.target.closest(".sf-actions") || e.target.closest(".sf-leg-hit"))) return;
+      var svgEl = svgHost.querySelector("svg");
+      var focus = svgEl ? SF.focusBoxFromEvent(svgEl, e) : null;
+      SF.openLightbox(svg, ttl, focus, base);
+    });
+  }
+
+  function mountExplorer(host, spec, idPrefix, syncUrl) {
     var controls = el("div", "sf-controls"), widgets = [];
-    var sliderSet = new Set(tab.sliders || []);
-    tab.keys.slice(0, tab.dropdowns).forEach(function (key, level) {
+    var sliderSet = new Set(spec.sliders || []);
+    var explorer = { tab: spec, widgets: widgets, status: null, plots: null, sel: [], syncUrl: syncUrl };
+    (spec.keys || []).slice(0, spec.dropdowns || 0).forEach(function (key, level) {
       var isSlider = sliderSet.has(key);
-      var box = el("div", isSlider ? "sf-control sf-control-slider" : "sf-control"), id = "sf-" + index + "-" + level;
+      var box = el("div", isSlider ? "sf-control sf-control-slider" : "sf-control"), id = idPrefix + "-" + level;
       var label = el("label", null, key); label.htmlFor = id;
       var prev = el("button", null, "\u2039"), next = el("button", null, "\u203a");
       prev.type = next.type = "button"; prev.title = "Previous " + key; next.title = "Next " + key;
@@ -148,14 +200,14 @@ _JS = r"""
         var w = { kind: "slider", input: range, val: valOut, prev: prev, next: next, opts: [] };
         range.addEventListener("input", function () {
           var idx = parseInt(range.value, 10) || 0;
-          if (w.opts[idx] !== undefined) { view.sel[level] = w.opts[idx]; refresh(view, level + 1, true); }
+          if (w.opts[idx] !== undefined) { explorer.sel[level] = w.opts[idx]; refresh(explorer, level + 1, true); }
         });
-        range.addEventListener("change", function () { flushHash(); });
+        range.addEventListener("change", function () { if (explorer.syncUrl) flushHash(); });
         [[prev, -1], [next, 1]].forEach(function (pair) {
           pair[0].addEventListener("click", function () {
             var i = (parseInt(range.value, 10) || 0) + pair[1];
             if (i >= 0 && i < w.opts.length) {
-              range.value = String(i); view.sel[level] = w.opts[i]; refresh(view, level + 1, false);
+              range.value = String(i); explorer.sel[level] = w.opts[i]; refresh(explorer, level + 1, false);
             }
           });
         });
@@ -165,7 +217,7 @@ _JS = r"""
         var picker = el("div", "sf-picker"), select = el("select");
         select.id = id;
         var wSel = { kind: "select", input: select, prev: prev, next: next, opts: [] };
-        select.addEventListener("change", function () { view.sel[level] = select.value; refresh(view, level + 1, false); });
+        select.addEventListener("change", function () { explorer.sel[level] = select.value; refresh(explorer, level + 1, false); });
         [[prev, -1], [next, 1]].forEach(function (pair) {
           pair[0].addEventListener("click", function () {
             var i = select.selectedIndex + pair[1];
@@ -176,18 +228,101 @@ _JS = r"""
         widgets.push(wSel);
       }
     });
-    if (widgets.length) section.appendChild(controls);
+    if (widgets.length) host.appendChild(controls);
     var status = el("p", "sf-status"), plots = el("div", "sf-plots");
-    plots.style.setProperty("--sf-w", tab.plotWidth + "px");
-    if (tab.columns) plots.style.gridTemplateColumns = "repeat(" + tab.columns + ", minmax(0, 1fr))";
-    section.append(status, plots);
+    plots.style.setProperty("--sf-w", (spec.plotWidth || 640) + "px");
+    if (spec.columns) plots.style.gridTemplateColumns = "repeat(" + spec.columns + ", minmax(0, 1fr))";
+    host.append(status, plots);
+    if (spec.caption_html) {
+      var cap = el("p", "sf-fig-cap");
+      cap.innerHTML = spec.caption_html;
+      host.appendChild(cap);
+    }
+    explorer.status = status;
+    explorer.plots = plots;
+    return explorer;
+  }
+
+  function buildView(tab, index) {
+    var section = el("section", "sf-view");
+    section.id = "sf-view-" + index;
+    section.setAttribute("role", "tabpanel");
+    if (tab.description) section.appendChild(el("p", "sf-desc", tab.description));
+    var primary = null, Hydrators = [];
+    if (tab.panels && tab.panels.length) {
+      var primaryHost = section;
+      if (tab.id || tab.caption_html) {
+        primaryHost = el("div", "sf-df-block");
+        if (tab.id) primaryHost.id = tab.id;
+        section.appendChild(primaryHost);
+      }
+      primary = mountExplorer(primaryHost, tab, "sf-" + index, true);
+      Hydrators.push(function () { refresh(primary, 0, false); });
+    }
+    (tab.blocks || []).forEach(function (blk, bIdx) {
+      if (blk.type === "section") {
+        var tag = blk.level === 1 ? "h2" : (blk.level === 2 ? "h3" : "h4");
+        var h = el(tag, "sf-sec-h" + blk.level);
+        if (blk.id) h.id = blk.id;
+        if (blk.num) h.appendChild(el("span", "sf-sec-num", blk.num));
+        var span = document.createElement("span");
+        span.innerHTML = blk.title_html;
+        h.appendChild(span);
+        section.appendChild(h);
+      } else if (blk.type === "text") {
+        var div = el("div", "sf-prose");
+        div.innerHTML = blk.html;
+        section.appendChild(div);
+      } else if (blk.type === "html_table") {
+        var holder = document.createElement("div");
+        holder.innerHTML = blk.html;
+        if (holder.firstElementChild) section.appendChild(holder.firstElementChild);
+      } else if (blk.type === "svg") {
+        var fig = el("figure", "sf-plot sf-doc-fig");
+        if (blk.id) fig.id = blk.id;
+        if (blk.width) fig.style.setProperty("--sf-w", blk.width + "px");
+        var stage = el("div", "sf-svg-stage");
+        fig.appendChild(stage);
+        if (blk.caption_html) {
+          var fc = el("figcaption", "sf-fig-cap");
+          fc.innerHTML = blk.caption_html;
+          fig.appendChild(fc);
+        }
+        section.appendChild(fig);
+        Hydrators.push(function () {
+          SF.withSvgs([blk], function (svgs) {
+            var svg = svgs[0];
+            stage.innerHTML = svg;
+            var base = (blk.base || "figure").replace(/[^\w.-]+/g, "_") || "figure";
+            attachPlotActions(fig, stage, svg, blk.title || DATA.title, base);
+          }, function (err) {
+            stage.textContent = "Could not load figure: " + (err && err.message || err);
+          });
+        });
+      } else if (blk.type === "df_plots") {
+        var wrap = el("div", "sf-df-block");
+        if (blk.id) wrap.id = blk.id;
+        section.appendChild(wrap);
+        var subExp = mountExplorer(wrap, blk, "sf-" + index + "-b" + bIdx, false);
+        Hydrators.push(function () { refresh(subExp, 0, false); });
+      }
+    });
     main.appendChild(section);
-    var view = { tab: tab, section: section, widgets: widgets, status: status, plots: plots, sel: [], ready: false };
-    return view;
+    return {
+      tab: tab,
+      section: section,
+      widgets: primary ? primary.widgets : [],
+      status: primary ? primary.status : null,
+      plots: primary ? primary.plots : null,
+      sel: primary ? primary.sel : [],
+      primary: primary,
+      hydrators: Hydrators,
+      ready: false
+    };
   }
 
   function refresh(view, fromLevel, deferHash) {
-    var tab = view.tab, m = tab.dropdowns;
+    var tab = view.tab, m = tab.dropdowns || 0;
     for (var i = fromLevel; i < m; i++) {
       var opts = optionsAt(tab, view.sel, i), w = view.widgets[i];
       w.opts = opts;
@@ -213,10 +348,7 @@ _JS = r"""
       w.prev.disabled = curIdx <= 0;
       w.next.disabled = curIdx >= w.opts.length - 1;
     });
-    var shown = tab.panels.filter(function (p) { return prefixMatches(p, view.sel, m); });
-    // Plots render synchronously when their SVG is plain or already decoded;
-    // compressed panels are decoded first. The token drops stale renders when
-    // the selection changes again (e.g. slider scrubbing) before decoding ends.
+    var shown = (tab.panels || []).filter(function (p) { return prefixMatches(p, view.sel, m); });
     var token = view.token = (view.token || 0) + 1;
     SF.withSvgs(shown, function (svgs) {
       if (view.token === token) renderPlots(view, shown, svgs);
@@ -224,13 +356,15 @@ _JS = r"""
       if (view.token !== token) return;
       view.plots.replaceChildren(el("p", "sf-empty", "Could not load plots: " + (err && err.message || err)));
     });
-    view.status.textContent = m < tab.keys.length ? shown.length + (shown.length === 1 ? " plot" : " plots") : "";
+    view.status.textContent = m < (tab.keys || []).length ? shown.length + (shown.length === 1 ? " plot" : " plots") : "";
     view.status.hidden = !view.status.textContent;
-    if (deferHash) {
-      clearTimeout(hashTimer);
-      hashTimer = setTimeout(writeHash, 120);
-    } else {
-      flushHash();
+    if (view.syncUrl !== false) {
+      if (deferHash) {
+        clearTimeout(hashTimer);
+        hashTimer = setTimeout(writeHash, 120);
+      } else {
+        flushHash();
+      }
     }
   }
 
@@ -243,23 +377,7 @@ _JS = r"""
       var fig = el("figure", "sf-plot");
       fig.innerHTML = svg;
       var base = panelBaseName(tab, p), ttl = panelTitle(tab, p);
-      var bar = el("div", "sf-actions");
-      var exp = el("button", "sf-act", "\u2922"); exp.type = "button"; exp.title = "Expand & zoom (or double-click plot)";
-      exp.addEventListener("click", function () { SF.openLightbox(svg, ttl, null, base); });
-      var cpPng = el("button", "sf-act", "\u29c9 PNG"); cpPng.type = "button"; cpPng.title = "Copy plot as high-DPI PNG";
-      cpPng.addEventListener("click", function () { SF.copyPng(svg, base, cpPng); });
-      var dlPng = el("button", "sf-act", "\u2913 PNG"); dlPng.type = "button"; dlPng.title = "Download plot as PNG";
-      dlPng.addEventListener("click", function () { SF.downloadPng(svg, base, dlPng); });
-      var dl = el("button", "sf-act sf-dl", "\u2913 SVG"); dl.type = "button"; dl.title = "Download plot as SVG";
-      dl.addEventListener("click", function () { SF.downloadSvg(svg, base); });
-      bar.append(exp, cpPng, dlPng, dl);
-      fig.appendChild(bar);
-      fig.addEventListener("dblclick", function (e) {
-        if (e.target && e.target.closest && (e.target.closest(".sf-actions") || e.target.closest(".sf-leg-hit"))) return;
-        var svgEl = fig.querySelector("svg");
-        var focus = svgEl ? SF.focusBoxFromEvent(svgEl, e) : null;
-        SF.openLightbox(svg, ttl, focus, base);
-      });
+      attachPlotActions(fig, fig, svg, ttl, base);
       view.plots.appendChild(fig);
     });
     if (!shown.length) view.plots.appendChild(el("p", "sf-empty", "No plots for this selection."));
@@ -274,7 +392,9 @@ _JS = r"""
     var view = views[active]; if (!view) return;
     var params = new URLSearchParams();
     if (DATA.tabs.length > 1) params.set("tab", view.tab.name);
-    view.tab.keys.slice(0, view.tab.dropdowns).forEach(function (k, i) { params.set(k, view.sel[i]); });
+    (view.tab.keys || []).slice(0, view.tab.dropdowns || 0).forEach(function (k, i) {
+      if (view.sel[i] !== undefined) params.set(k, view.sel[i]);
+    });
     var hash = params.toString();
     try { history.replaceState(null, "", hash ? "#" + hash : location.pathname + location.search); }
     catch (e) { /* some browsers restrict history on file:// pages */ }
@@ -297,7 +417,13 @@ _JS = r"""
     tabButtons.forEach(function (b, i) { b.setAttribute("aria-selected", String(i === index)); b.tabIndex = i === index ? 0 : -1; });
     if (tabJump) tabJump.value = String(index);
     var view = views[index];
-    if (!view.ready) { view.ready = true; refresh(view, 0); } else { writeHash(); }
+    if (!view.ready) {
+      view.ready = true;
+      view.hydrators.forEach(function (fn) { fn(); });
+      if (!view.primary) writeHash();
+    } else {
+      writeHash();
+    }
     syncTabOverflow();
     if (tabButtons[index] && tabButtons[index].scrollIntoView) {
       tabButtons[index].scrollIntoView({ block: "nearest", inline: "center" });
@@ -339,9 +465,57 @@ _JS = r"""
   DATA.tabs.forEach(function (tab, i) { if (tab.name === params.get("tab")) start = i; });
   var startView = views[start];
   if (startView) {
-    startView.sel = startView.tab.keys.slice(0, startView.tab.dropdowns).map(function (k) { return params.get(k); });
+    if (startView.primary) {
+      var restored = (startView.tab.keys || []).slice(0, startView.tab.dropdowns || 0).map(function (k) { return params.get(k); });
+      startView.primary.sel = startView.sel = restored;
+    }
     activate(start);
   }
+
+  // Clickable cross-references (<a class="sf-ref" href="#sf-..." data-sf-tab="i">)
+  // and click-to-sort HTML table headers.
+  main.addEventListener("click", function (e) {
+    var refLink = e.target && e.target.closest && e.target.closest("a.sf-ref");
+    if (refLink) {
+      var href = refLink.getAttribute("href") || "";
+      if (href.charAt(0) === "#") {
+        e.preventDefault();
+        var tIdx = parseInt(refLink.getAttribute("data-sf-tab"), 10);
+        if (!isNaN(tIdx) && tIdx >= 0 && tIdx < views.length && tIdx !== active) activate(tIdx);
+        var dest = document.getElementById(href.slice(1));
+        if (dest) {
+          dest.classList.remove("sf-ref-flash");
+          void dest.offsetWidth;
+          dest.classList.add("sf-ref-flash");
+          if (dest.scrollIntoView) dest.scrollIntoView({ behavior: "smooth", block: "center" });
+          setTimeout(function () { dest.classList.remove("sf-ref-flash"); }, 1400);
+        }
+      }
+      return;
+    }
+    var th = e.target && e.target.closest && e.target.closest('table.sf-table[data-sf-sortable="1"] thead th');
+    if (th) {
+      var tr = th.parentElement, tbl = th.closest("table"), tbody = tbl && tbl.tBodies[0];
+      if (!tr || !tbody) return;
+      var colIdx = Array.prototype.indexOf.call(tr.children, th);
+      if (colIdx < 0) return;
+      var asc = th.getAttribute("aria-sort") !== "ascending";
+      Array.prototype.forEach.call(tr.children, function (cell) { cell.removeAttribute("aria-sort"); });
+      th.setAttribute("aria-sort", asc ? "ascending" : "descending");
+      var rows = Array.prototype.slice.call(tbody.rows);
+      rows.sort(function (ra, rb) {
+        var ca = ra.cells[colIdx], cb = rb.cells[colIdx];
+        var na = ca && ca.getAttribute("data-sf-num"), nb = cb && cb.getAttribute("data-sf-num");
+        if (na !== null && nb !== null) return (parseFloat(na) - parseFloat(nb)) * (asc ? 1 : -1);
+        if (na !== null) return asc ? -1 : 1;
+        if (nb !== null) return asc ? 1 : -1;
+        var sa = (ca && (ca.getAttribute("data-sf-str") || ca.textContent) || "").trim();
+        var sb = (cb && (cb.getAttribute("data-sf-str") || cb.textContent) || "").trim();
+        return sa.localeCompare(sb, undefined, { numeric: true, sensitivity: "base" }) * (asc ? 1 : -1);
+      });
+      rows.forEach(function (r) { tbody.appendChild(r); });
+    }
+  });
 })();
 """
 
@@ -351,7 +525,8 @@ svg .sf-hit { cursor: pointer; pointer-events: all; transition: fill-opacity .1s
 svg .sf-hit:hover { fill-opacity: 1; stroke: #ffffff; stroke-width: 1.5; }
 svg .sf-mark { cursor: pointer; pointer-events: all; }
 svg use.sf-mark { pointer-events: bounding-box; }
-svg rect.sf-mark:hover, svg circle.sf-mark:hover, svg polygon.sf-mark:not(.sf-band):hover, svg use.sf-mark:hover { filter: brightness(1.1); }
+svg rect.sf-mark:hover, svg circle.sf-mark:hover, svg ellipse.sf-mark:hover, svg polygon.sf-mark:not(.sf-band):hover, svg use.sf-mark:hover { filter: brightness(1.1); }
+svg g.sf-mark:hover { filter: brightness(1.05) drop-shadow(0 2px 5px rgba(15, 23, 42, .18)); }
 svg .sf-leg-hit { cursor: pointer; pointer-events: all; transition: fill-opacity .12s; }
 svg .sf-leg-hit:hover { fill-opacity: .11; }
 svg .sf-series-off { display: none !important; }
@@ -1389,55 +1564,491 @@ def build_html_page(title: str, css: str, fonts: set[str], body: str, payload: d
     )
 
 
+class _ReportTab:
+    """Internal container for one tab's optional primary explorer and ordered document blocks."""
+
+    def __init__(
+        self,
+        name: str,
+        plots: DataFramePlots | None = None,
+        *,
+        description: str | None = None,
+        anchor_id: str | None = None,
+        caption_prefix: str | None = None,
+        caption_body: str | None = None,
+    ) -> None:
+        """Store tab metadata, optional primary :class:`DataFramePlots`, and content blocks."""
+        self.name = name
+        self.plots = plots
+        self.description = description if description is not None else (plots.description if plots is not None else None)
+        self.anchor_id = anchor_id
+        self.caption_prefix = caption_prefix
+        self.caption_body = caption_body
+        self.blocks: list[dict[str, Any]] = []
+
+
 class HtmlReport:
-    """A single, self-contained interactive HTML page of plots.
+    """A single, self-contained interactive HTML report of figures, plots and tables.
 
-    Add one :class:`DataFramePlots` per tab with :meth:`addTab`; the tab bar
-    is only shown when there is more than one tab. :meth:`save` writes one
-    UTF-8 ``.html`` file with no external dependencies.
-
-    The page keeps the current selection in the URL fragment
-    (``page.html#region=EU&product=A``), so links to a specific plot can be
-    shared, and each plot has a button to download it as a standalone SVG.
-    Fonts registered with :func:`svgflow.register_font` are embedded once for
-    the whole page.
+    Build either a tabbed plot explorer with :meth:`addTab` or a structured
+    report combining numbered sections (:meth:`addSection`,
+    :meth:`addSubsection`), prose (:meth:`addText`), static or interactive
+    figures and raster images (:meth:`addFigure`), and native HTML tables
+    (:meth:`addTable`) with automatic ``Figure N`` / ``Table N`` captions and
+    clickable ``{ref:label}`` cross-references. :meth:`save` writes one UTF-8
+    ``.html`` file with no external dependencies.
     """
 
-    def __init__(self, title: str, *, description: str | None = None, footer: str | None = "Generated with SvgFlow", tooltips: bool = True) -> None:
-        """Create an empty report with a page ``title`` and optional ``description`` text."""
+    def __init__(
+        self,
+        title: str,
+        *,
+        description: str | None = None,
+        footer: str | None = "Generated with SvgFlow",
+        tooltips: bool = True,
+        numbering: NumberingMode = "flat",
+    ) -> None:
+        """Create an empty report with a page ``title``, optional ``description`` and ``numbering`` mode."""
         self.title, self.description, self.footer = title, description, footer
         self.tooltips = bool(tooltips)
-        self._tabs: list[tuple[str, DataFramePlots]] = []
+        self.numbering = normalize_numbering_mode(numbering)
+        self._refs = RefBook(self.numbering)
+        self._tabs: list[_ReportTab] = []
+        self._anchor_seq = 0
 
-    def addTab(self, plots: DataFramePlots, name: str | None = None) -> "HtmlReport":
-        """Append a tab; ``name`` defaults to ``plots.name`` or ``"Table N"``. Returns ``self``."""
-        if not isinstance(plots, DataFramePlots):
-            raise TypeError("addTab expects a DataFramePlots instance")
-        name = name or plots.name or f"Table {len(self._tabs) + 1}"
-        if any(name == existing for existing, _ in self._tabs):
-            raise ValueError(f"duplicate tab name {name!r}")
-        self._tabs.append((name, plots))
+    def _nextAnchor(self, prefix: str) -> str:
+        """Generate a unique DOM ``id`` for sections, figures and tables."""
+        self._anchor_seq += 1
+        return f"sf-{prefix}-{self._anchor_seq}"
+
+    def _currentTab(self) -> tuple[int, _ReportTab]:
+        """Return ``(tab_index, tab)`` for the active tab, creating a default view if empty."""
+        if not self._tabs:
+            self._tabs.append(_ReportTab(self.title or "Report"))
+        return len(self._tabs) - 1, self._tabs[-1]
+
+    def ref(self, label: str) -> str:
+        """Return resolved reference text (e.g. ``'Table 1'``) or a forward ``'{ref:label}'`` token."""
+        return self._refs.ref_token_or_text(label)
+
+    def addTab(
+        self,
+        plots: DataFramePlots | None = None,
+        name: str | None = None,
+        *,
+        description: str | None = None,
+        caption: str | None = None,
+        label: str | None = None,
+        numbered: bool | None = None,
+    ) -> "HtmlReport":
+        """Append a tab (holding ``plots`` or subsequent sections/figures/tables) and return ``self``."""
+        if plots is not None and not isinstance(plots, DataFramePlots):
+            raise TypeError("addTab expects a DataFramePlots instance (or None for a custom block tab)")
+        resolved_name = name or (plots.name if plots is not None else None) or f"Table {len(self._tabs) + 1}"
+        if any(resolved_name == existing.name for existing in self._tabs):
+            raise ValueError(f"duplicate tab name {resolved_name!r}")
+        tab_idx = len(self._tabs)
+        anchor_id = self._nextAnchor("fig") if (caption is not None or label is not None or numbered is True) else None
+        _, prefix, _ = self._refs.allocate(
+            "figure",
+            caption,
+            label=label,
+            numbered=numbered,
+            tab_index=tab_idx,
+            anchor_id=anchor_id,
+        )
+        self._tabs.append(
+            _ReportTab(
+                resolved_name,
+                plots,
+                description=description,
+                anchor_id=anchor_id,
+                caption_prefix=prefix,
+                caption_body=caption,
+            )
+        )
         return self
 
-    def _payload(self, compress: bool = False) -> tuple[dict[str, Any], set[str]]:
-        """Render every tab into the JSON structure consumed by the page script."""
-        tabs, fonts = [], set()
-        for t, (name, plots) in enumerate(self._tabs):
-            panels = []
-            for p, panel in enumerate(plots.panels()):
-                svg, used = panel.canvas._svgDocument(embed_fonts=False)
-                fonts |= used
-                panels.append({"k": list(panel.labels), **svg_field(uniquify_svg_ids(svg, f"t{t}p{p}"), compress)})
-            tabs.append({
-                "name": name,
-                "description": plots.description,
-                "keys": [str(k) for k in plots.keys],
-                "dropdowns": plots.dropdowns,
-                "sliders": [str(k) for k in plots.sliders],
-                "columns": plots.columns,
-                "plotWidth": plots.width,
-                "panels": panels,
+    def addSection(
+        self,
+        title: str,
+        *,
+        level: int = 1,
+        label: str | None = None,
+        numbered: bool | None = None,
+    ) -> "HtmlReport":
+        """Append a numbered section heading (``level`` 1, 2 or 3) to the current tab."""
+        tab_idx, tab = self._currentTab()
+        anchor_id = self._nextAnchor("sec")
+        rec = self._refs.add_section(
+            title,
+            level=level,
+            label=label,
+            numbered=numbered,
+            anchor_id=anchor_id,
+        )
+        if label and label in self._refs.labels:
+            self._refs.labels[label].tab_index = tab_idx
+        tab.blocks.append({
+            "kind": "section",
+            "level": level,
+            "num": rec.number,
+            "title": title,
+            "id": anchor_id,
+        })
+        return self
+
+    def addSubsection(
+        self,
+        title: str,
+        *,
+        label: str | None = None,
+        numbered: bool | None = None,
+    ) -> "HtmlReport":
+        """Append a level-2 numbered subsection heading (e.g. ``1.1``) to the current tab."""
+        return self.addSection(title, level=2, label=label, numbered=numbered)
+
+    def addText(self, text: str | Sequence[str]) -> "HtmlReport":
+        """Append one or more prose paragraphs (supporting ``{ref:label}`` links) to the current tab."""
+        _, tab = self._currentTab()
+        paragraphs = [str(text)] if isinstance(text, str) else [str(p) for p in text]
+        expanded: list[str] = []
+        for p in paragraphs:
+            parts = p.split("\n\n") if "\n\n" in p else [p]
+            expanded.extend(s.strip() for s in parts if s.strip())
+        if expanded:
+            tab.blocks.append({"kind": "text", "paragraphs": expanded})
+        return self
+
+    def addFigure(
+        self,
+        figure: Any,
+        *,
+        caption: str | None = None,
+        label: str | None = None,
+        width: Number | None = None,
+        numbered: bool | None = None,
+    ) -> "HtmlReport":
+        """Append a figure (:class:`Canvas`, :class:`Plot`, :class:`Flow`, :class:`Figure`, :class:`DataFramePlots` or raster image).
+
+        Raster image sources (file paths, raw bytes, ``data:`` URIs, NumPy
+        arrays or PIL images) are embedded as base64 inside an inline SVG canvas
+        so they receive the same zoom and PNG/SVG export toolbar with zero
+        external dependencies. When ``caption`` or ``label`` is provided, the
+        figure is numbered automatically (``Figure 1: ...``, or ``Figure 1.1: ...``
+        when ``numbering="section"``).
+        """
+        tab_idx, tab = self._currentTab()
+        anchor_id = self._nextAnchor("fig")
+        num_str, prefix, _ = self._refs.allocate(
+            "figure",
+            caption,
+            label=label,
+            numbered=numbered,
+            tab_index=tab_idx,
+            anchor_id=anchor_id,
+        )
+        if isinstance(figure, DataFramePlots):
+            tab.blocks.append({
+                "kind": "df_plots",
+                "plots": figure,
+                "id": anchor_id,
+                "prefix": prefix,
+                "caption": caption,
             })
+            return self
+        if isinstance(figure, Canvas):
+            canvas = figure
+            disp_w = float(canvas.width if width is None else width)
+        else:
+            uri, px = image_data_uri(figure)
+            if px and px[0] > 0 and px[1] > 0:
+                if width is not None:
+                    cw = float(width)
+                    ch = cw * px[1] / px[0]
+                else:
+                    cw, ch = float(px[0]), float(px[1])
+            else:
+                cw = float(640 if width is None else width)
+                ch = 0.75 * cw
+            canvas = Canvas(ch, cw)
+            canvas.addImage(uri, 0, 0, cw, ch)
+            disp_w = cw
+        base_name = f"figure_{num_str}" if num_str else (label or "figure")
+        ttl = f"{prefix} {caption}".strip() if (prefix or caption) else self.title
+        tab.blocks.append({
+            "kind": "svg",
+            "canvas": canvas,
+            "width": disp_w,
+            "id": anchor_id,
+            "prefix": prefix,
+            "caption": caption,
+            "base": base_name,
+            "title": ttl,
+        })
+        return self
+
+    def addTable(
+        self,
+        data: Any,
+        *,
+        caption: str | None = None,
+        caption_position: CaptionPosition = "top",
+        label: str | None = None,
+        numbered: bool | None = None,
+        headers: Sequence[str] | bool | None = None,
+        columns: Sequence[str] | None = None,
+        align: TableAlign | Sequence[TableAlign] | Mapping[Any, TableAlign] | None = None,
+        decimals: int | None = 2,
+        formats: Mapping[Any, Any] | Sequence[Any] | None = None,
+        missing: str = "\u2014",
+        sortable: bool = True,
+        max_height: Number | None = None,
+        style: TableStyle | None = None,
+        lines: TableLines | None = None,
+        header_fill: Color | None = None,
+        header_color: Color | None = None,
+        row_fill: Color | None = None,
+        stripe_fill: Color | None = None,
+        text_color: Color | None = None,
+        line_color: Color | None = None,
+        header_line_color: Color | None = None,
+        outer_border: Color | None = None,
+        thickness: Number | None = None,
+        header_thickness: Number | None = None,
+        outer_thickness: Number | None = None,
+        corner_radius: Number | None = None,
+        row_lines: bool | None = None,
+        col_lines: bool | None = None,
+        outer_lines: bool | None = None,
+        header_line: bool | None = None,
+        font_size: Number | None = None,
+        header_size: Number | None = None,
+        pad_x: Number | None = None,
+        pad_y: Number | None = None,
+        bold_rows: Sequence[int] | None = None,
+        row_fills: Mapping[int, Color] | None = None,
+    ) -> "HtmlReport":
+        """Append a styled native HTML ``<table>`` with optional ``Table N:`` caption and sorting.
+
+        Accepts DataFrames, column ``dict`` mappings, lists of row ``dict``
+        mappings, or 2D sequences, and shares the same :class:`~svgflow.TableStyle`
+        and inline rule/color/padding customization options as
+        :meth:`Canvas.addTable` and :meth:`Slide.addTable`.
+        """
+        tab_idx, tab = self._currentTab()
+        anchor_id = self._nextAnchor("tbl")
+        _, prefix, _ = self._refs.allocate(
+            "table",
+            caption,
+            label=label,
+            numbered=numbered,
+            tab_index=tab_idx,
+            anchor_id=anchor_id,
+        )
+        norm = normalize_table(
+            data,
+            headers=headers,
+            columns=columns,
+            align=align,
+            decimals=decimals,
+            formats=formats,
+            missing=missing,
+        )
+        resolved = resolve_table_style(
+            style,
+            {
+                "lines": lines,
+                "header_fill": header_fill,
+                "header_color": header_color,
+                "row_fill": row_fill,
+                "stripe_fill": stripe_fill,
+                "text_color": text_color,
+                "line_color": line_color,
+                "header_line_color": header_line_color,
+                "outer_border": outer_border,
+                "thickness": thickness,
+                "header_thickness": header_thickness,
+                "outer_thickness": outer_thickness,
+                "corner_radius": corner_radius,
+                "row_lines": row_lines,
+                "col_lines": col_lines,
+                "outer_lines": outer_lines,
+                "header_line": header_line,
+                "font_size": font_size,
+                "header_size": header_size,
+                "pad_x": pad_x,
+                "pad_y": pad_y,
+            },
+        )
+        tab.blocks.append({
+            "kind": "html_table",
+            "table": norm,
+            "style": resolved,
+            "bold_rows": bold_rows,
+            "row_fills": row_fills,
+            "prefix": prefix,
+            "caption": caption,
+            "caption_position": caption_position,
+            "sortable": sortable,
+            "max_height": max_height,
+            "id": anchor_id,
+        })
+        return self
+
+    def _formatHtmlWithRefs(self, text: str) -> str:
+        """HTML-escape ``text`` and turn ``{ref:label}`` tokens into clickable ``<a>`` links."""
+        escaped = html.escape(text)
+        if "{ref:" not in escaped:
+            return escaped
+
+        def link_fmt(entry: RefEntry) -> str:
+            """Format a cross-reference entry as an anchor tag."""
+            disp = html.escape(entry.display)
+            if entry.anchor_id:
+                t_attr = f' data-sf-tab="{entry.tab_index}"' if entry.tab_index is not None else ""
+                return f'<a class="sf-ref" href="#{html.escape(entry.anchor_id, quote=True)}"{t_attr}>{disp}</a>'
+            return disp
+
+        return self._refs.resolve_string(escaped, strict=True, formatter=link_fmt)
+
+    def _formatCaptionHtml(self, prefix: str | None, body: str | None) -> str | None:
+        """Build HTML markup for an optional ``Figure N:`` / ``Table N:`` caption."""
+        if prefix and body:
+            return f'<span class="sf-cap-num">{html.escape(prefix)}</span> {self._formatHtmlWithRefs(body)}'
+        if prefix:
+            return f'<span class="sf-cap-num">{html.escape(prefix)}</span>'
+        if body:
+            return self._formatHtmlWithRefs(body)
+        return None
+
+    def _resolveSvgTextRefs(self, svg: str) -> str:
+        """Resolve any ``{ref:label}`` placeholders inside an embedded SVG string."""
+        if "{ref:" not in svg:
+            return svg
+        tag_or_ref = re.compile(r"(<[^>]*>)|\{ref:([A-Za-z0-9_.:-]+)\}")
+
+        def attr_fmt(entry: RefEntry) -> str:
+            """Escape reference display text inside an XML attribute."""
+            return xml_escape(entry.display, {'"': "&quot;"})
+
+        def sub_chunk(match: re.Match[str]) -> str:
+            """Substitute ``{ref:...}`` safely inside tags or element text."""
+            tag = match.group(1)
+            if tag is not None:
+                return self._refs.resolve_string(tag, strict=True, formatter=attr_fmt) if "{ref:" in tag else tag
+            key = match.group(2)
+            entry = self._refs.labels.get(key)
+            if entry is None:
+                raise KeyError(f"unknown reference label {key!r}")
+            return xml_escape(entry.display)
+
+        return tag_or_ref.sub(sub_chunk, svg)
+
+    def _serializePlots(
+        self,
+        plots: DataFramePlots,
+        id_prefix: str,
+        compress: bool,
+        fonts: set[str],
+    ) -> dict[str, Any]:
+        """Serialize a :class:`DataFramePlots` instance into panels and control metadata."""
+        panels = []
+        for p, panel in enumerate(plots.panels()):
+            svg, used = panel.canvas._svgDocument(embed_fonts=False)
+            svg = self._resolveSvgTextRefs(svg)
+            fonts |= used
+            panels.append({"k": list(panel.labels), **svg_field(uniquify_svg_ids(svg, f"{id_prefix}p{p}"), compress)})
+        return {
+            "keys": [str(k) for k in plots.keys],
+            "dropdowns": plots.dropdowns,
+            "sliders": [str(k) for k in plots.sliders],
+            "columns": plots.columns,
+            "plotWidth": plots.width,
+            "panels": panels,
+        }
+
+    def _payload(self, compress: bool = False) -> tuple[dict[str, Any], set[str]]:
+        """Render every tab and document block into the JSON structure consumed by the page script."""
+        tabs: list[dict[str, Any]] = []
+        fonts: set[str] = set()
+        for t, tab in enumerate(self._tabs):
+            if tab.plots is not None:
+                tab_obj: dict[str, Any] = {
+                    "name": tab.name,
+                    "description": tab.description,
+                    **self._serializePlots(tab.plots, f"t{t}", compress, fonts),
+                }
+                cap_html = self._formatCaptionHtml(tab.caption_prefix, tab.caption_body)
+                if cap_html:
+                    tab_obj["caption_html"] = cap_html
+                if tab.anchor_id:
+                    tab_obj["id"] = tab.anchor_id
+            else:
+                tab_obj = {
+                    "name": tab.name,
+                    "description": tab.description,
+                    "keys": [],
+                    "dropdowns": 0,
+                    "sliders": [],
+                    "columns": None,
+                    "plotWidth": 640,
+                    "panels": [],
+                }
+
+            if tab.blocks:
+                out_blocks: list[dict[str, Any]] = []
+                for b, blk in enumerate(tab.blocks):
+                    bkind = blk["kind"]
+                    if bkind == "section":
+                        out_blocks.append({
+                            "type": "section",
+                            "level": blk["level"],
+                            "num": blk["num"],
+                            "title_html": self._formatHtmlWithRefs(blk["title"]),
+                            "id": blk["id"],
+                        })
+                    elif bkind == "text":
+                        p_html = "".join(f"<p>{self._formatHtmlWithRefs(p)}</p>" for p in blk["paragraphs"])
+                        out_blocks.append({"type": "text", "html": p_html})
+                    elif bkind == "html_table":
+                        cap_html = self._formatCaptionHtml(blk["prefix"], blk["caption"])
+                        tbl_html = render_html_table(
+                            blk["table"],
+                            style=blk["style"],
+                            bold_rows=blk["bold_rows"],
+                            row_fills=blk["row_fills"],
+                            caption_html=cap_html,
+                            caption_position=blk["caption_position"],
+                            sortable=blk["sortable"],
+                            max_height=blk["max_height"],
+                            anchor_id=blk["id"],
+                        )
+                        out_blocks.append({"type": "html_table", "html": tbl_html})
+                    elif bkind == "svg":
+                        svg, used = blk["canvas"]._svgDocument(embed_fonts=False)
+                        svg = self._resolveSvgTextRefs(svg)
+                        fonts |= used
+                        out_blocks.append({
+                            "type": "svg",
+                            "id": blk["id"],
+                            "width": blk["width"],
+                            "base": blk["base"],
+                            "title": self._refs.resolve_string(str(blk["title"]), strict=True),
+                            "caption_html": self._formatCaptionHtml(blk["prefix"], blk["caption"]),
+                            **svg_field(uniquify_svg_ids(svg, f"t{t}b{b}"), compress),
+                        })
+                    elif bkind == "df_plots":
+                        out_blocks.append({
+                            "type": "df_plots",
+                            "name": blk["plots"].name or tab.name,
+                            "id": blk["id"],
+                            "caption_html": self._formatCaptionHtml(blk["prefix"], blk["caption"]),
+                            **self._serializePlots(blk["plots"], f"t{t}b{b}", compress, fonts),
+                        })
+                tab_obj["blocks"] = out_blocks
+
+            tabs.append(tab_obj)
         return {"title": self.title, "tooltips": self.tooltips, "tabs": tabs}, fonts
 
     def toHtml(self, *, compress: bool = True) -> str:
@@ -1451,10 +2062,10 @@ class HtmlReport:
         Pass ``compress=False`` to embed plain, greppable SVG markup instead.
         """
         if not self._tabs:
-            raise ValueError("the report has no tabs; call addTab first")
+            raise ValueError("the report is empty; call addTab, addSection, addFigure or addTable first")
         payload, fonts = self._payload(compress)
         title = html.escape(self.title)
-        desc = f'\n<p class="sf-desc">{html.escape(self.description)}</p>' if self.description else ""
+        desc = f'\n<p class="sf-desc">{self._formatHtmlWithRefs(self.description)}</p>' if self.description else ""
         footer = f"\n<footer>{html.escape(self.footer)}</footer>" if self.footer else ""
         body = (
             f"<header>\n<h1>{title}</h1>{desc}\n</header>\n"

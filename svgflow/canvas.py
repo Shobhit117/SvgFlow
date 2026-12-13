@@ -14,9 +14,21 @@ import warnings
 from xml.sax.saxutils import escape as xml_escape
 import numpy as np
 from .external_figures import ExecutablePaths, import_svg_from_file, tex2svg, uniquify_svg_ids
+from .images import image_data_uri
 from .inkscape_fonts import inkscape_font_env
+from .numbering import CaptionPosition, NumberingMode, RefBook, RefEntry
 from subprocess import run, CalledProcessError
-from typing import Any, Iterable, Literal, Sequence, TypeAlias
+from .tables import (
+    TableAlign,
+    TableLines,
+    TableStyle,
+    _svg_caption_lines,
+    _wrap_cell,
+    normalize_table,
+    render_svg_table,
+    resolve_table_style,
+)
+from typing import Any, Iterable, Literal, Mapping, Sequence, TypeAlias
 from .text_metrics import DEFAULT_FONT, BOLD, BOLD_ITALIC, ITALIC, get_font, is_bold, is_italic, register_font, text_width, wrap_text
 
 Number: TypeAlias = int | float | np.number
@@ -30,6 +42,7 @@ MarkerType: TypeAlias = Literal["circle", "cross", "square"]
 LegendAnchor: TypeAlias = Literal["NE", "N", "NW", "W", "E", "SW", "S", "SE"]
 ExportType: TypeAlias = Literal["png", "pdf"]
 GradientSpread: TypeAlias = Literal["pad", "reflect", "repeat"]
+ImageFit: TypeAlias = Literal["contain", "cover", "stretch"]
 NodeShape: TypeAlias = tuple[Any, ...] | str
 Port: TypeAlias = Literal["N", "S", "E", "W"]
 ArrowStyle: TypeAlias = Literal["curved", "open", "triangle", "stealth"]
@@ -727,6 +740,59 @@ class Canvas:
         p_str = [f'{float(p[0]):.2f},{float(p[1]):.2f}' for p in points]
         p_str = ' '.join(p_str)
         self.contents.append(f'<polygon points="{p_str}" fill="{color}" stroke="{border}" stroke-width="{thickness}" opacity="{opacity}"/>')
+
+    def addImage(self, source: Any, x: Number, y: Number, width: Number | None = None, height: Number | None = None, *, anchor: TextAnchor = "start", baseline: PositionBaseline = "hanging", rotation: Number = 0, opacity: Number = 1, fit: ImageFit = "contain", smooth: bool = True, mime: str | None = None) -> tuple[float, float]:
+        """Embed a raster image (base64 ``data:`` URI) and return its ``(width, height)`` box.
+
+        ``source`` may be a file path (PNG, JPEG, GIF, WebP, BMP or SVG), raw
+        image ``bytes``, an existing ``data:`` URI, a NumPy array (``(H, W)``,
+        ``(H, W, 3)`` or ``(H, W, 4)``; floats are 0..1) or a PIL image. The
+        bytes are inlined, so the SVG and any HTML report/presentation built
+        from it stay a single self-contained file; remote URLs are rejected.
+
+        With neither ``width`` nor ``height`` the image is drawn at its pixel
+        size (1 px = 1 user unit); with only one, the other follows the aspect
+        ratio. When both are given, ``fit`` decides how the picture fills the
+        box: ``"contain"`` letterboxes, ``"cover"`` crops, ``"stretch"``
+        distorts. ``anchor`` (start/middle/end) and ``baseline``
+        (hanging=top, middle, text-top=bottom) choose which point of the box
+        sits at ``(x, y)``; ``rotation`` is clockwise degrees about it.
+        ``smooth=False`` keeps hard pixel edges (useful for small arrays).
+        ``mime`` overrides format detection for unusual inputs.
+        """
+        uri, px = image_data_uri(source, mime)
+        aspect = (px[0] / px[1]) if px and px[1] else None
+        if width is None and height is None:
+            if px is None:
+                raise ValueError("image size is unknown (e.g. SVG); pass width and/or height")
+            w, h = float(px[0]), float(px[1])
+        elif width is None:
+            h = float(height)
+            if aspect is None:
+                raise ValueError("image size is unknown (e.g. SVG); pass both width and height")
+            w = h * aspect
+        elif height is None:
+            w = float(width)
+            if aspect is None:
+                raise ValueError("image size is unknown (e.g. SVG); pass both width and height")
+            h = w / aspect
+        else:
+            w, h = float(width), float(height)
+        if w <= 0 or h <= 0:
+            raise ValueError("image width and height must be positive")
+        par = {"contain": "xMidYMid meet", "cover": "xMidYMid slice", "stretch": "none"}.get(fit)
+        if par is None:
+            raise ValueError(f"invalid fit: {fit}. supported values are: contain, cover, stretch.")
+        dx, dy = self._getRotShift(w, h, 1, rotation, baseline, anchor)
+        href = xml_escape(uri, {'"': '&quot;'})
+        render = '' if smooth else ' image-rendering="optimizeSpeed" style="image-rendering:pixelated"'
+        alpha = '' if opacity == 1 else f' opacity="{opacity}"'
+        self.contents.append(
+            f'<image x="0" y="0" width="{w:.2f}" height="{h:.2f}" preserveAspectRatio="{par}"'
+            f' transform="translate({float(x) + dx:.2f} {float(y) + dy:.2f}) rotate({float(rotation):.2f})"'
+            f'{alpha}{render} xlink:href="{href}"/>'
+        )
+        return w, h
     
     def addLinePath(self, points: Sequence[Point], color: Color = "black", thickness: Number = 1, closed: bool = False, fill: Color = "none", opacity: Number = 1, directed: Directed = False, dashed: bool = False, arrow_size: Number = 1, *, arrow_style: ArrowStyle | None = None) -> None:
         """Draw a polyline through at least two canvas-space ``points``.
@@ -889,6 +955,126 @@ class Canvas:
             svg = self._replaceAttribute(svg, 'fill', color)
             svg = self._replaceAttribute(svg, 'stroke', color)
         self.contents.append(f'<g transform="translate({x+dx} {y+dy}) rotate({rot}) scale({scale})" {latex_color}>\n<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{W}" height="{H}" viewBox="0 0 {W} {H}">\n{svg}\n</svg>\n</g>')
+
+    def addTable(
+        self,
+        data: Any,
+        x: Number,
+        y: Number,
+        *,
+        width: Number | None = None,
+        height: Number | None = None,
+        headers: Sequence[str] | bool | None = None,
+        columns: Sequence[str] | None = None,
+        col_widths: Sequence[Number] | None = None,
+        align: TableAlign | Sequence[TableAlign] | Mapping[Any, TableAlign] | None = None,
+        decimals: int | None = 2,
+        formats: Mapping[Any, Any] | Sequence[Any] | None = None,
+        missing: str = "\u2014",
+        scale: Number = 1,
+        rot: Number = 0,
+        baseline: PositionBaseline = "middle",
+        anchor: TextAnchor = "middle",
+        style: TableStyle | None = None,
+        lines: TableLines | None = None,
+        header_fill: Color | None = None,
+        header_color: Color | None = None,
+        row_fill: Color | None = None,
+        stripe_fill: Color | None = None,
+        text_color: Color | None = None,
+        line_color: Color | None = None,
+        header_line_color: Color | None = None,
+        outer_border: Color | None = None,
+        thickness: Number | None = None,
+        header_thickness: Number | None = None,
+        outer_thickness: Number | None = None,
+        corner_radius: Number | None = None,
+        row_lines: bool | None = None,
+        col_lines: bool | None = None,
+        outer_lines: bool | None = None,
+        header_line: bool | None = None,
+        font_size: Number | None = None,
+        header_size: Number | None = None,
+        pad_x: Number | None = None,
+        pad_y: Number | None = None,
+        bold_rows: Sequence[int] | None = None,
+        row_fills: Mapping[int, Color] | None = None,
+        caption: str | None = None,
+        caption_position: CaptionPosition = "top",
+        caption_size: Number | None = None,
+        caption_color: Color | None = None,
+    ) -> tuple[float, float]:
+        """Draw a customizable vector SVG table at ``(x, y)`` and return ``(width, height)``.
+
+        ``data`` may be a pandas/polars DataFrame, a column ``dict``, a sequence
+        of row ``dict`` mappings, or a 2D sequence / NumPy array. Positioning
+        follows :meth:`addLaTeX` and :meth:`addSubFig`: ``anchor`` selects
+        ``"start"`` (left), ``"middle"`` (center) or ``"end"`` (right);
+        ``baseline`` selects ``"hanging"`` (top), ``"middle"`` (center) or
+        ``"text-top"`` (bottom); ``scale`` multiplies the rendered dimensions and
+        ``rot`` rotates clockwise in degrees about ``(x, y)``.
+
+        Pass a :class:`~svgflow.TableStyle` via ``style=`` or override individual
+        rule/color/padding options directly (``lines="booktabs" | "horizontal" |
+        "grid" | "outer" | "none"``, ``header_fill``, ``stripe_fill``,
+        ``line_color``, ``thickness``, ``corner_radius``, ``bold_rows``, etc.).
+        Numeric columns default to right alignment and ``decimals=2``.
+        """
+        norm = normalize_table(
+            data,
+            headers=headers,
+            columns=columns,
+            align=align,
+            decimals=decimals,
+            formats=formats,
+            missing=missing,
+        )
+        resolved_style = resolve_table_style(
+            style,
+            {
+                "lines": lines,
+                "header_fill": header_fill,
+                "header_color": header_color,
+                "row_fill": row_fill,
+                "stripe_fill": stripe_fill,
+                "text_color": text_color,
+                "line_color": line_color,
+                "header_line_color": header_line_color,
+                "outer_border": outer_border,
+                "thickness": thickness,
+                "header_thickness": header_thickness,
+                "outer_thickness": outer_thickness,
+                "corner_radius": corner_radius,
+                "row_lines": row_lines,
+                "col_lines": col_lines,
+                "outer_lines": outer_lines,
+                "header_line": header_line,
+                "font_size": font_size,
+                "header_size": header_size,
+                "pad_x": pad_x,
+                "pad_y": pad_y,
+            },
+        )
+        return render_svg_table(
+            self,
+            norm,
+            float(x),
+            float(y),
+            width=None if width is None else float(width),
+            height=None if height is None else float(height),
+            col_widths=col_widths,
+            scale=float(scale),
+            rot=float(rot),
+            baseline=baseline,
+            anchor=anchor,
+            style=resolved_style,
+            bold_rows=bold_rows,
+            row_fills=row_fills,
+            caption=caption,
+            caption_position=caption_position,
+            caption_size=None if caption_size is None else float(caption_size),
+            caption_color=caption_color,
+        )
     
     def defineLinearGradient(self, grad_id: int | str, x1: Number = 0, y1: Number = 0, x2: Number = 1, y2: Number = 0, spread_method: GradientSpread = 'pad', stop_points: Sequence[Number] = (0, 1), stop_colors: Sequence[Color] = ('yellow', 'red'), stop_opacities: Sequence[Number] | None = None) -> None:
         """Define a linear gradient; use :meth:`getGradient` for its paint value.
@@ -2777,7 +2963,7 @@ class Figure(Canvas):
     sharing a style and compatible label-width estimates get aligned plot areas.
     """
 
-    def __init__(self, height: Number, width: Number, rows: int = 1, cols: int = 1, *, title: str | None = None, title_size: Number | None = None, style: PlotStyle | None = None, wspace: Number = 10, hspace: Number = 10, padding: Number = 10, width_ratios: Sequence[Number] | None = None, height_ratios: Sequence[Number] | None = None, background: Color | None = None, tooltips: bool = True, executables: ExecutablePaths | None = None) -> None:
+    def __init__(self, height: Number, width: Number, rows: int = 1, cols: int = 1, *, title: str | None = None, title_size: Number | None = None, style: PlotStyle | None = None, wspace: Number = 10, hspace: Number = 10, padding: Number = 10, width_ratios: Sequence[Number] | None = None, height_ratios: Sequence[Number] | None = None, background: Color | None = None, tooltips: bool = True, numbering: NumberingMode = False, executables: ExecutablePaths | None = None) -> None:
         """Create a grid with user-unit padding, inter-cell gaps and a title band.
 
         ``rows``/``cols`` must be positive. ``width_ratios`` and ``height_ratios``
@@ -2785,11 +2971,13 @@ class Figure(Canvas):
         padding. Invalid ratios or insufficient grid space raise ``ValueError``.
         Create panels separately with :meth:`subplot`, :meth:`subplots`,
         :meth:`subflow`, :meth:`subcanvas` or :meth:`placeCanvas`; ``style``
-        supplies subplot defaults.
+        supplies subplot defaults. Pass ``numbering="flat"`` to auto-number
+        captioned or labeled panels (``Figure 1: ...``).
         """
         Canvas.__init__(self, height, width, background=background, executables=executables)
         self.style = style if style is not None else PlotStyle()
         self.tooltips = bool(tooltips)
+        self._refs = RefBook(numbering)
         self._validateGridArgs(rows, cols, width_ratios, height_ratios)
 
         top = padding
@@ -2858,18 +3046,92 @@ class Figure(Canvas):
         self._slots.append(slot)
         self.contents.append(slot)
 
-    def subplot(self, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, x_range: Point = (0, 1), y_range: Point = (0, 1), origin: Point | Literal["auto"] | None = "auto", margins: Point | Literal["auto"] | None = "auto", style: PlotStyle | None = None, extra_margins: Sequence[Number] = (0, 0, 0, 0), tooltips: bool | None = None) -> Plot:
+    def _refBook(self) -> RefBook:
+        """Return the active numbering/reference registry for this figure or its parent deck."""
+        deck = getattr(self, "_deck", None)
+        if deck is not None:
+            return deck._refs
+        if not hasattr(self, "_refs"):
+            self._refs = RefBook(False)
+        return self._refs
+
+    def _slideIndex(self) -> int | None:
+        """Return this slide's 0-based index in its parent deck, or ``None`` if standalone."""
+        deck = getattr(self, "_deck", None)
+        if deck is not None:
+            return deck._indexOfSlide(self)
+        return None
+
+    def _captionStyle(self) -> tuple[float, Color]:
+        """Return ``(font_size, color)`` used for panel captions on this figure."""
+        slide_st = getattr(self, "slide_style", None)
+        if slide_st is not None:
+            return float(0.75 * slide_st.body_size), slide_st.muted_color
+        return float(0.85 * self.style.label_size), self.style.ink_color
+
+    def _allocateItemCaption(
+        self,
+        kind: Literal["figure", "table"],
+        caption: str | None,
+        label: str | None,
+        numbered: bool | None,
+    ) -> tuple[str | None, str | None]:
+        """Allocate an optional ``Figure N:`` / ``Table N:`` prefix and return ``(prefix, caption)``."""
+        _, prefix, _ = self._refBook().allocate(
+            kind,
+            caption,
+            label=label,
+            numbered=numbered,
+            slide_index=self._slideIndex(),
+        )
+        return prefix, caption
+
+    def _claimCellsWithCaption(
+        self,
+        row: int,
+        col: int,
+        rowspan: int,
+        colspan: int,
+        caption: str | None,
+        label: str | None,
+        numbered: bool | None,
+        kind: Literal["figure", "table"] = "figure",
+    ) -> tuple[float, float, float, float, list[tuple[int, int]]]:
+        """Claim grid cell(s), reserve and draw a bottom caption when requested, and return inner box."""
+        x, y, w, h, cells = self._claimCells(row, col, rowspan, colspan)
+        prefix, body = self._allocateItemCaption(kind, caption, label, numbered)
+        if not prefix and not body:
+            return x, y, w, h, cells
+        csize, ccol = self._captionStyle()
+        font = self.default_font or DEFAULT_FONT
+        self.used_fonts.add(font)
+        full = f"{prefix} {body}".strip() if (prefix and body) else (prefix or body or "")
+        lines = _wrap_cell(full, max(w, 30.0), csize, font, False)
+        gap = 0.45 * csize
+        cap_h = len(lines) * 1.25 * csize + gap
+        box_h = max(h - cap_h, 20.0)
+        self.contents.extend(_svg_caption_lines(lines, prefix, body, x + w / 2.0, y + box_h + gap, csize, ccol, font))
+        return x, y, w, box_h, cells
+
+    def ref(self, label: str) -> str:
+        """Return resolved reference text (e.g. ``'Figure 1'``) or a forward ``'{ref:label}'`` token."""
+        return self._refBook().ref_token_or_text(label)
+
+    def subplot(self, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, x_range: Point = (0, 1), y_range: Point = (0, 1), origin: Point | Literal["auto"] | None = "auto", margins: Point | Literal["auto"] | None = "auto", style: PlotStyle | None = None, extra_margins: Sequence[Number] = (0, 0, 0, 0), tooltips: bool | None = None, caption: str | None = None, label: str | None = None, numbered: bool | None = None) -> Plot:
         """Create a :class:`Plot` occupying the given grid cell(s) and return it.
 
         ``row``/``col`` are zero-based. ``origin``/``margins`` are in the
-        subplot's local coordinates (see :class:`Plot`).
+        subplot's local coordinates (see :class:`Plot`). ``caption`` draws a
+        centered caption strip beneath the plot; ``label`` registers it for
+        ``{ref:label}`` cross-references; ``numbered`` controls automatic
+        ``Figure N:`` numbering.
 
         Spans must remain inside the grid (``IndexError`` otherwise).
         Nonpositive spans or occupied cells raise ``ValueError``. Font,
         arrow-style and executable defaults are inherited at creation. Later
         drawing on the returned Plot is reflected in subsequent figure saves.
         """
-        x, y, w, h, cells = self._claimCells(row, col, rowspan, colspan)
+        x, y, w, h, cells = self._claimCellsWithCaption(row, col, rowspan, colspan, caption, label, numbered, "figure")
         use_tips = getattr(self, "tooltips", True) if tooltips is None else tooltips
         plot = Plot(h, w, None, None, x_range, y_range, style=style if style is not None else self.style, extra_margins=extra_margins, tooltips=use_tips, executables=self.executables)
         plot.default_font = self.default_font
@@ -2878,14 +3140,15 @@ class Figure(Canvas):
         self._attachPanel(plot, x, y, cells)
         return plot
 
-    def subflow(self, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, style: FlowStyle | None = None, background: Color | None = None) -> Flow:
+    def subflow(self, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, style: FlowStyle | None = None, background: Color | None = None, caption: str | None = None, label: str | None = None, numbered: bool | None = None) -> Flow:
         """Create a :class:`Flow` occupying the given grid cell(s) and return it.
 
         ``row``/``col`` are zero-based. The returned :class:`Flow` is sized to
-        the cell's ``(height, width)``, inherits font, arrow-style and
-        executable defaults from this figure, and uses local cell coordinates.
+        the cell's ``(height, width)`` (minus any ``caption`` strip), inherits
+        font, arrow-style and executable defaults from this figure, and uses
+        local cell coordinates.
         """
-        x, y, w, h, cells = self._claimCells(row, col, rowspan, colspan)
+        x, y, w, h, cells = self._claimCellsWithCaption(row, col, rowspan, colspan, caption, label, numbered, "figure")
         flow = Flow(h, w, style=style, background=background, executables=self.executables)
         flow.default_font = self.default_font
         if style is None or style.arrow_style is None:
@@ -2893,33 +3156,34 @@ class Figure(Canvas):
         self._attachPanel(flow, x, y, cells)
         return flow
 
-    def subcanvas(self, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, background: Color | None = None) -> Canvas:
+    def subcanvas(self, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, background: Color | None = None, caption: str | None = None, label: str | None = None, numbered: bool | None = None) -> Canvas:
         """Create a plain :class:`Canvas` occupying the given grid cell(s) and return it.
 
         ``row``/``col`` are zero-based. The returned :class:`Canvas` is sized to
-        the cell's ``(height, width)`` and inherits font, arrow-style and
-        executable defaults from this figure.
+        the cell's ``(height, width)`` (minus any ``caption`` strip) and inherits
+        font, arrow-style and executable defaults from this figure.
         """
-        x, y, w, h, cells = self._claimCells(row, col, rowspan, colspan)
+        x, y, w, h, cells = self._claimCellsWithCaption(row, col, rowspan, colspan, caption, label, numbered, "figure")
         canvas = Canvas(h, w, background=background, executables=self.executables)
         canvas.default_font = self.default_font
         canvas.arrow_style = self.arrow_style
         self._attachPanel(canvas, x, y, cells)
         return canvas
 
-    def placeCanvas(self, canvas: Canvas, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, fit: bool = True) -> Canvas:
+    def placeCanvas(self, canvas: Canvas, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, fit: bool = True, caption: str | None = None, label: str | None = None, numbered: bool | None = None) -> Canvas:
         """Place an existing :class:`Canvas` (``Plot``, ``Flow``, ``Figure`` ...) into grid cell(s).
 
         When ``fit=True`` (default), ``canvas`` is scaled uniformly to fit
         inside the cell while preserving its aspect ratio, and centered within
         the cell. When ``fit=False``, ``canvas`` is centered at its native size.
-        Returns ``canvas``.
+        ``caption`` / ``label`` / ``numbered`` attach an optional figure caption
+        and cross-reference label. Returns ``canvas``.
         """
         if not isinstance(canvas, Canvas):
             raise TypeError("placeCanvas expects a Canvas instance (Canvas, Plot, Flow, Figure, ...)")
         if canvas is self:
             raise ValueError("cannot place a figure inside itself")
-        x, y, w, h, cells = self._claimCells(row, col, rowspan, colspan)
+        x, y, w, h, cells = self._claimCellsWithCaption(row, col, rowspan, colspan, caption, label, numbered, "figure")
         scale = min(w / canvas.width, h / canvas.height) if fit else 1.0
         ox = x + (w - canvas.width * scale) / 2
         oy = y + (h - canvas.height * scale) / 2
@@ -2981,7 +3245,37 @@ class Figure(Canvas):
             )
             contents.append(f'<g transform="{transform}">\n{sub_contents_txt}\n</g>')
             fonts |= sub_fonts
+        contents = self._resolveSvgRefs(contents)
         return defs, contents, fonts
+
+    def _resolveSvgRefs(self, contents: list[str]) -> list[str]:
+        """Resolve ``{ref:label}`` placeholders in serialized SVG fragments."""
+        book = self._refBook()
+        slide_idx = self._slideIndex()
+        tag_or_ref = re.compile(r"(<[^>]*>)|\{ref:([A-Za-z0-9_.:-]+)\}")
+
+        def attr_fmt(entry: RefEntry) -> str:
+            """Format a cross-reference safely inside an XML attribute value."""
+            return xml_escape(entry.display, {'"': "&quot;"})
+
+        def sub_chunk(match: re.Match[str]) -> str:
+            """Replace either ``{ref:...}`` inside an XML tag or in text content."""
+            tag = match.group(1)
+            if tag is not None:
+                return book.resolve_string(tag, strict=True, formatter=attr_fmt) if "{ref:" in tag else tag
+            key = match.group(2)
+            entry = book.labels.get(key)
+            if entry is None:
+                raise KeyError(f"unknown reference label {key!r}")
+            disp = xml_escape(entry.display)
+            if entry.slide_index is not None and entry.slide_index != slide_idx:
+                return f'<tspan class="sf-ref" data-sf-goto="{entry.slide_index}">{disp}</tspan>'
+            return disp
+
+        out: list[str] = []
+        for frag in contents:
+            out.append(tag_or_ref.sub(sub_chunk, frag) if "{ref:" in frag else frag)
+        return out
 
 class FlowStyle:
     """Default appearance of nodes and edges in a :class:`Flow`.
@@ -3116,7 +3410,39 @@ class Flow(Canvas):
         pad_y = 0.4 * size
         return text_h + 2 * pad_y, text_w + 2 * pad_x, text_h, text_w
 
-    def addNode(self, id: str, x: Number, y: Number, shape: NodeShape | None = None, label: Any | None = None, color: Color | None = None, border: Color | None = None, thickness: Number | None = None, opacity: Number = 1, text_color: Color | None = None, text_size: Number | None = None, text_style: str | None = None, latex: bool = False) -> None:
+    def _wrapFlowTooltip(
+        self,
+        start_idx: int,
+        tooltip: str | tuple[str | None, str] | None,
+        *,
+        default_header: Any | None = None,
+        latex_header: bool = False,
+        accent_color: Color | None = None,
+        hit_element: str | None = None,
+    ) -> None:
+        """Wrap elements appended since ``start_idx`` in an interactive tooltip ``<g>`` when ``tooltip`` is set."""
+        if tooltip is None or tooltip is False:
+            return
+        if isinstance(tooltip, tuple) and len(tooltip) == 2:
+            hdr = None if tooltip[0] is None else str(tooltip[0])
+            body = "" if tooltip[1] is None else str(tooltip[1])
+        else:
+            body = str(tooltip)
+            if default_header is not None and not latex_header:
+                if isinstance(default_header, (list, tuple)):
+                    hdr = " ".join(str(t).strip() for t in default_header if str(t).strip())
+                else:
+                    hdr = " ".join(line.strip() for line in str(default_header).splitlines() if line.strip())
+                hdr = hdr or None
+            else:
+                hdr = None
+        if not body:
+            return
+        attrs = _tooltip_attrs(body, header=hdr, color=accent_color, cls="sf-mark")
+        inner = ([hit_element] if hit_element else []) + self.contents[start_idx:]
+        self.contents[start_idx:] = [f"<g{attrs}>\n" + "\n".join(inner) + "\n</g>"]
+
+    def addNode(self, id: str, x: Number, y: Number, shape: NodeShape | None = None, label: Any | None = None, color: Color | None = None, border: Color | None = None, thickness: Number | None = None, opacity: Number = 1, text_color: Color | None = None, text_size: Number | None = None, text_style: str | None = None, latex: bool = False, *, tooltip: str | tuple[str | None, str] | None = None) -> None:
         """Add a uniquely named node centered at canvas point ``(x, y)``.
 
         Supported shape tuples are ``('circle', radius)``,
@@ -3138,6 +3464,9 @@ class Flow(Canvas):
 
         Arguments left as ``None`` use :class:`FlowStyle`. Labels accept
         newlines/lists. ``latex=True`` renders math through external tools.
+        ``tooltip`` is off (``None``) by default; pass a string (or
+        ``(header, body)`` tuple) to display extra details on hover in HTML
+        reports and presentations.
         """
         s = self.style
         shape = s.node_shape if shape is None else shape
@@ -3159,6 +3488,7 @@ class Flow(Canvas):
                 shape = (shape,)
         node_type = shape[0]
         if id not in self.nodes.keys():
+            start_idx = len(self.contents)
             if node_type == 'circle':
                 raw_r = shape[1] if len(shape) >= 2 else 'auto'
                 if self._isAutoDim(raw_r):
@@ -3267,6 +3597,8 @@ class Flow(Canvas):
                     self.addLaTeX(label, x, y, scale=(text_size)/16, color=text_color)
                 else:
                     self.addText(label, x, y, color=text_color, size=text_size, style=text_style)
+            accent = border if (border and border != 'none') else color
+            self._wrapFlowTooltip(start_idx, tooltip, default_header=label, latex_header=latex, accent_color=accent)
         else:
             raise KeyError(f'another node with id: {id} already exists')
     
@@ -3318,7 +3650,7 @@ class Flow(Canvas):
             raise ValueError(f"invalid node shape {node['type']}: supported node shapes are: circle, rectangle, stadium, diamond, ellipse, parallelogram")
         return (x1, y1)
     
-    def addEdge(self, node1: str, node2: str, label: Any | None = None, curvature: Number = 0, color: Color | None = None, thickness: Number | None = None, dashed: bool = False, directed: Directed = False, opacity: Number = 1, text_color: Color | None = None, text_size: Number | None = None, text_style: str | None = None, latex: bool = False, *, arrow_size: Number | None = None, arrow_style: ArrowStyle | None = None) -> None:
+    def addEdge(self, node1: str, node2: str, label: Any | None = None, curvature: Number = 0, color: Color | None = None, thickness: Number | None = None, dashed: bool = False, directed: Directed = False, opacity: Number = 1, text_color: Color | None = None, text_size: Number | None = None, text_style: str | None = None, latex: bool = False, *, arrow_size: Number | None = None, arrow_style: ArrowStyle | None = None, tooltip: str | tuple[str | None, str] | None = None) -> None:
         """Connect distinct nodes with a straight or quadratic curved edge.
 
         ``curvature`` offsets the control point from the center-to-center
@@ -3331,13 +3663,16 @@ class Flow(Canvas):
         ``directed`` defaults to False; arrow options match :meth:`Canvas.addLine`.
         Missing or equal IDs raise ``KeyError``; use :meth:`addSelfEdge` for
         loops. Labels sit outside the curve apex. Unspecified style arguments
-        come from :class:`FlowStyle`.
+        come from :class:`FlowStyle`. Optional ``tooltip`` (off by default)
+        attaches hover details for HTML reports and presentations.
         """
         self._requireNode(node1, node2)
         if node1 == node2:
             raise KeyError('can not add self edge using addEdge - use addSelfEdge instead')
         color, thickness, text_color, text_size, arrow_size, arrow_style = self._edgeDefaults(color, thickness, text_color, text_size, arrow_size, arrow_style)
         gap = self.style.label_gap
+        start_idx = len(self.contents)
+        hit_w = max(12.0, float(thickness) + 8.0)
 
         (x1, y1) = (self.nodes[node1]['x'], self.nodes[node1]['y'])
         (x2, y2) = (self.nodes[node2]['x'], self.nodes[node2]['y'])
@@ -3346,6 +3681,7 @@ class Flow(Canvas):
             (a1, b1) = self._getIntersectionWithContainer(node1, theta)
             (a2, b2) = self._getIntersectionWithContainer(node2, 180 + theta)
             self.addLine(a1, b1, a2, b2, color, thickness, dashed, directed, opacity, label, text_color, text_size, text_style, arrow_size, latex, arrow_style=arrow_style, label_gap=gap)
+            hit_el = f'<line x1="{a1:.2f}" y1="{b1:.2f}" x2="{a2:.2f}" y2="{b2:.2f}" stroke="#000000" stroke-opacity="0" stroke-width="{hit_w:.1f}" fill="none"/>'
         else:
             # The curve leaves each centre heading straight for the control point,
             # so clip along those directions; this works for any orientation.
@@ -3359,8 +3695,10 @@ class Flow(Canvas):
                 nx, ny = self._perpUnit(a1, b1, a2, b2)
                 offset = (cx - (a1 + a2) / 2) * nx + (cy - (b1 + b2) / 2) * ny
                 self._curvedLabel(a1, b1, a2, b2, offset, label, text_color, text_size, text_style, latex, gap)
+            hit_el = f'<path d="M{a1:.2f} {b1:.2f} Q{cx:.2f} {cy:.2f} {a2:.2f} {b2:.2f}" stroke="#000000" stroke-opacity="0" stroke-width="{hit_w:.1f}" fill="none"/>'
+        self._wrapFlowTooltip(start_idx, tooltip, default_header=label, latex_header=latex, accent_color=color, hit_element=hit_el)
 
-    def addSelfEdge(self, node: str, theta1: Number = 60, theta2: Number = 120, curvature: Number | None = None, label: Any | None = None, color: Color | None = None, thickness: Number | None = None, dashed: bool = False, directed: Directed = False, opacity: Number = 1, text_color: Color | None = None, text_size: Number | None = None, text_style: str | None = None, arrow_size: Number | None = None, latex: bool = False, *, arrow_style: ArrowStyle | None = None) -> None:
+    def addSelfEdge(self, node: str, theta1: Number = 60, theta2: Number = 120, curvature: Number | None = None, label: Any | None = None, color: Color | None = None, thickness: Number | None = None, dashed: bool = False, directed: Directed = False, opacity: Number = 1, text_color: Color | None = None, text_size: Number | None = None, text_style: str | None = None, arrow_size: Number | None = None, latex: bool = False, *, arrow_style: ArrowStyle | None = None, tooltip: str | tuple[str | None, str] | None = None) -> None:
         """Add a self-loop leaving ``node`` at angle ``theta1`` and returning at ``theta2``.
 
         Angles are in degrees, clockwise from +x (so 90 is straight down). The
@@ -3372,10 +3710,12 @@ class Flow(Canvas):
         ``curvature=None`` uses ``style.self_loop_size``. ``directed``
         defaults to False; pass True for a return arrow. A missing node raises
         ``KeyError``. Unspecified appearance comes from :class:`FlowStyle`.
+        Optional ``tooltip`` (off by default) attaches hover details.
         """
         self._requireNode(node)
         color, thickness, text_color, text_size, arrow_size, arrow_style = self._edgeDefaults(color, thickness, text_color, text_size, arrow_size, arrow_style)
         size = abs(self.style.self_loop_size if curvature is None else curvature)
+        start_idx = len(self.contents)
 
         p1 = np.array(self._getIntersectionWithContainer(node, theta1), dtype=float)
         p2 = np.array(self._getIntersectionWithContainer(node, theta2), dtype=float)
@@ -3407,6 +3747,9 @@ class Flow(Canvas):
                 self.addLaTeX(label, lx, ly, scale=text_size / 16, baseline=latex_baseline, anchor=anchor, color=text_color)
             else:
                 self.addText(label, lx, ly, text_color, baseline=baseline, anchor=anchor, size=text_size, style=text_style)
+        hit_w = max(12.0, float(thickness) + 8.0)
+        hit_el = f'<path d="M{p1[0]:.2f} {p1[1]:.2f} C{c1[0]:.2f} {c1[1]:.2f} {c2[0]:.2f} {c2[1]:.2f} {p2[0]:.2f} {p2[1]:.2f}" stroke="#000000" stroke-opacity="0" stroke-width="{hit_w:.1f}" fill="none"/>'
+        self._wrapFlowTooltip(start_idx, tooltip, default_header=label, latex_header=latex, accent_color=color, hit_element=hit_el)
 
     # ------------------------------------------------------------------ #
     # Elbow (orthogonal) edges
@@ -3530,7 +3873,7 @@ class Flow(Canvas):
         d.append(f'L{points[-1][0]:.2f} {points[-1][1]:.2f}')
         return ' '.join(d)
 
-    def addElbowEdge(self, node1: str, node2: str, from_port: Port | None = None, to_port: Port | None = None, waypoints: Sequence[Point] | None = None, label: Any | None = None, label_segment: int | Literal['longest'] = 'longest', stub: Number | None = None, corner_radius: Number | None = None, color: Color | None = None, thickness: Number | None = None, dashed: bool = False, directed: Directed = True, opacity: Number = 1, text_color: Color | None = None, text_size: Number | None = None, text_style: str | None = None, arrow_size: Number | None = None, latex: bool = False, *, arrow_style: ArrowStyle | None = None) -> list[Point]:
+    def addElbowEdge(self, node1: str, node2: str, from_port: Port | None = None, to_port: Port | None = None, waypoints: Sequence[Point] | None = None, label: Any | None = None, label_segment: int | Literal['longest'] = 'longest', stub: Number | None = None, corner_radius: Number | None = None, color: Color | None = None, thickness: Number | None = None, dashed: bool = False, directed: Directed = True, opacity: Number = 1, text_color: Color | None = None, text_size: Number | None = None, text_style: str | None = None, arrow_size: Number | None = None, latex: bool = False, *, arrow_style: ArrowStyle | None = None, tooltip: str | tuple[str | None, str] | None = None) -> list[Point]:
         """Connect two nodes with an orthogonal (elbow) edge.
 
         ``from_port``/``to_port`` are the sides of ``node1``/``node2`` the edge
@@ -3554,7 +3897,8 @@ class Flow(Canvas):
         indices refer to the simplified route. Automatic routing does not
         avoid unrelated nodes. Unlike :meth:`addEdge`, directed defaults to
         True. Missing/equal IDs raise ``KeyError``; invalid ports raise
-        ``ValueError``. Use :meth:`addSelfEdge` for loops.
+        ``ValueError``. Use :meth:`addSelfEdge` for loops. Optional ``tooltip``
+        (off by default) attaches hover details.
         """
         self._requireNode(node1, node2)
         if node1 == node2:
@@ -3579,6 +3923,7 @@ class Flow(Canvas):
         if len(points) < 2:
             return points
 
+        start_idx = len(self.contents)
         start, end = self._arrowEnds(directed)
         stroke_points = list(points)
         heads: list[tuple[Number, Number, Number]] = []
@@ -3613,6 +3958,9 @@ class Flow(Canvas):
                     self.addLaTeX(label, mx + gap, my, scale=text_size / 16, baseline='middle', anchor='start', color=text_color)
                 else:
                     self.addText(label, mx + gap, my, text_color, baseline='middle', anchor='start', size=text_size, style=text_style)
+        hit_w = max(12.0, float(thickness) + 8.0)
+        hit_el = f'<path d="{self._roundedPathData(points, corner_radius)}" stroke="#000000" stroke-opacity="0" stroke-width="{hit_w:.1f}" fill="none"/>'
+        self._wrapFlowTooltip(start_idx, tooltip, default_header=label, latex_header=latex, accent_color=color, hit_element=hit_el)
         return points
 
     # img.addRectangle(50, 50, 50, 50, color="yellow", border="red", thickness=2, rotation=45, opacity=0.5)

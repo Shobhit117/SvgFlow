@@ -18,16 +18,28 @@ deck = Presentation(
     footer="SvgFlow Research · Q4 Review",
 )
 
-# 1. Title slide
-deck.addTitleSlide(meta="Supply Chain Modeling · December 2026")
+# 1. Title slide + automatic Table of Contents slide
+deck.addTitleSlide(
+    meta="Supply Chain Modeling · December 2026",
+    notes=[
+        "Welcome everyone — press H to hide the bottom control bar on the shared window.",
+        "Hold-drag on the Current Slide preview (or press L) to beam the red laser pointer onto the audience screen.",
+    ],
+)
+deck.addTocSlide("Outline", subtitle="Click any section to jump directly to its slide")
 
-# 2. Text + metric cards slide
+# 2. Section 1: Problem & Motivation
+deck.addSection("Motivation & Tail Risk", label="sec:motivation")
 s2 = deck.addSlide(
     "Why Tail Quantiles Matter",
     subtitle="Two demand processes with the same mean can need very different buffers",
     rows=3,
     cols=3,
     width_ratios=[1.8, 1, 1],
+    notes=[
+        "Emphasize that two SKUs with identical daily mean can diverge sharply at p95/p99 when orders arrive in bursts.",
+        "Call out the -41% p95 quantile error reduction and 18.4% inventory buffer savings.",
+    ],
 )
 s2.addBullets(
     [
@@ -40,7 +52,7 @@ s2.addBullets(
                 "Runs in under 2 ms per SKU via FFT",
             ],
         ),
-        "Every slide in this deck is a single composite SVG embedded in one HTML file.",
+        "Every slide in this deck is a single composite SVG — see {ref:fig:pipeline} and {ref:tbl:hubs}.",
     ],
     row=0,
     col=0,
@@ -67,7 +79,8 @@ for r, (heading, big, note) in enumerate(metrics):
         card=True,
     )
 
-# 3. Mixed slide: Flow diagram + Plot + bullets in one SVG
+# 3. Section 2: Mixed slide: Flow diagram + Plot + bullets in one SVG
+deck.addSection("Forecasting Pipeline", label="sec:pipeline")
 s3 = deck.addSlide(
     "End-to-End Forecasting Pipeline",
     subtitle="Flow diagram, bullets and simulation plot composed in one Slide SVG",
@@ -75,14 +88,21 @@ s3 = deck.addSlide(
     cols=2,
     width_ratios=[1.05, 1.25],
     height_ratios=[0.95, 1.25],
+    notes="Walk left-to-right across the 4 flowchart stages, then point the laser at the shaded tail-gap band above 95% service level.",
 )
 
-flow = s3.subflow(0, 0, colspan=2)
+flow = s3.subflow(0, 0, colspan=2, caption="Four-stage convolution pipeline", label="fig:pipeline")
 cx_positions = [150, 440, 740, 1030]
 labels = ["Order History", "Daily Demand\nPMF", "Lead-Time\nConvolution", "Reorder Point\n(p95 / p99)"]
 ids = ["hist", "pmf", "conv", "rop"]
-for nid, cx, lbl in zip(ids, cx_positions, labels):
-    flow.addNode(nid, cx, flow.height / 2, shape=("rectangle", 74, 200, 12), label=lbl)
+node_tips = [
+    "365-day SKU order log\nOutliers & stockout days filtered",
+    "Non-parametric discrete PMF\nCaptures zero-inflation & spikes",
+    "FFT compound lead-time sum\nRuntime: < 2 ms per SKU",
+    "Exact target fill-rate quantile\nExported nightly to ERP",
+]
+for nid, cx, lbl, ntip in zip(ids, cx_positions, labels, node_tips):
+    flow.addNode(nid, cx, flow.height / 2, shape=("rectangle", 74, 200, 12), label=lbl, tooltip=ntip)
 for a, b in zip(ids, ids[1:]):
     flow.addEdge(a, b, directed=True)
 
@@ -110,7 +130,9 @@ ax.addAxisLabels("Target service level (%)", "Reorder point (units)")
 ax.addTitle("Safety stock curve")
 ax.addLegend(anchor="NW")
 
-# 4. Side-by-side plots slide
+# 4. Section 3: Regional Evaluation (Plots + Vector SVG Table)
+deck.addSection("Regional Evaluation", label="sec:eval")
+deck.addSubsection("Seasonal Hub Demand")
 s4 = deck.addSlide("Warehouse Comparison", subtitle="Aligned subplots across regional hubs", rows=1, cols=2)
 months = np.arange(1, 13)
 for c, (hub, base, amp) in enumerate([("Central Hub", 120, 28), ("Coastal Hub", 95, 46)]):
@@ -123,7 +145,46 @@ for c, (hub, base, amp) in enumerate([("Central Hub", 120, 28), ("Coastal Hub", 
     p.addTitle(hub)
     p.addLegend(anchor="NE")
 
-# 5. Reusing any existing standalone Canvas / Flow as a slide
+deck.addSubsection("Benchmark Summary Table")
+s_tbl = deck.addSlide(
+    "Regional Service & Buffer Summary",
+    subtitle="Pure vector SVG tables scale sharply and export cleanly via Inkscape",
+    rows=1,
+    cols=2,
+    width_ratios=[1.45, 1],
+)
+s_tbl.addTable(
+    {
+        "Hub": ["Central", "Coastal", "Northern", "Portfolio Total"],
+        "SKUs": [420, 315, 190, 925],
+        "p95 Fill Rate": [0.982, 0.976, 0.989, 0.981],
+        "Stock Saved": [-0.194, -0.171, -0.205, -0.184],
+        "Latency (ms)": [1.42, 1.68, 1.19, 1.46],
+    },
+    0,
+    0,
+    formats={"p95 Fill Rate": "{:.1%}", "Stock Saved": "{:+.1%}"},
+    title="Hub Metrics",
+    lines="booktabs",
+    bold_rows=[-1],
+    caption="Exact convolution vs. Gaussian baseline (pipeline in {ref:fig:pipeline}).",
+    label="tbl:hubs",
+    card=True,
+)
+s_tbl.addBullets(
+    [
+        "Booktabs, horizontal, grid, outer or borderless table presets.",
+        "Auto-aligned numeric columns with customizable per-column formats.",
+        "Cross-references like {ref:tbl:hubs} and {ref:fig:pipeline} are clickable in HTML.",
+    ],
+    row=0,
+    col=1,
+    title="Vector Table Highlights",
+    card=True,
+)
+
+# 5. Section 4: Deployment, Themes & Raster Images
+deck.addSection("Deployment & Media", label="sec:deploy")
 standalone = Flow(340, 880, style=FlowStyle.theme("forest", text_size=17, node_shape=("rectangle", 66, 175, 12)))
 standalone.addNode("ingest", 130, 170, label="Ingest ERP")
 standalone.addNode("fit", 440, 90, label="Fit Demand")
@@ -165,6 +226,29 @@ dark_ax.addPlot(t, 50 + 28 * np.sin(t * 0.8), thickness=2.5, dashed=True, label=
 dark_ax.addAxisLabels("Iteration", "Score")
 dark_ax.addTitle("Dark-themed subplot")
 dark_ax.addLegend(anchor="NW")
+
+# 7. Embedded raster images (base64 inside the slide SVG — still one HTML file).
+#    addImageBox also accepts file paths ("photo.jpg"), raw bytes or PIL images.
+s7 = deck.addSlide(
+    "Embedded Raster Images",
+    subtitle="NumPy arrays, PNG/JPEG files or bytes are inlined as base64 data URIs",
+    rows=1,
+    cols=2,
+    width_ratios=[1.35, 1],
+    notes="Images are embedded, not linked: the HTML and the Inkscape PDF export both stay self-contained.",
+)
+rng = np.random.default_rng(7)
+weeks, skus = np.meshgrid(np.arange(52), np.arange(24))
+demand = 0.5 + 0.35 * np.sin(2 * np.pi * (weeks - 4 * (skus % 5)) / 52) + 0.12 * rng.standard_normal(weeks.shape)
+demand = np.clip(demand, 0, 1)
+heat = np.stack([0.06 + 0.9 * demand, 0.25 + 0.5 * demand * (1 - demand) * 2, 0.55 * (1 - demand) + 0.2], axis=-1)
+s7.addImageBox(heat, 0, 0, fit="stretch", smooth=False, title="Weekly demand heatmap (24 SKUs × 52 weeks)",
+               caption="A (24, 52, 3) float array rendered with smooth=False", card=True)
+yy, xx = np.mgrid[0:240, 0:320]
+glow = np.exp(-((xx - 210) ** 2 + (yy - 90) ** 2) / 5000.0)
+sky = np.stack([0.15 + 0.7 * glow + 0.1 * yy / 240, 0.25 + 0.5 * glow + 0.3 * yy / 240, 0.55 + 0.3 * glow], axis=-1)
+sky[yy > 170 + 12 * np.sin(xx / 25)] = (0.12, 0.32, 0.22)
+s7.addImageBox(np.clip(sky, 0, 1), 0, 1, title="Contain-fit picture", caption="Aspect ratio preserved inside the card", card=True)
 
 deck.save("presentation_deck.html")
 print("wrote presentation_deck.html")

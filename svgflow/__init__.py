@@ -5,6 +5,7 @@ from .dataframe_plots import DataFramePlots
 from .external_figures import ExecutablePaths, import_svg_from_file, tex2svg
 from .html_report import HtmlReport
 from .presentation import SLIDE_THEMES, Presentation, Slide, SlideStyle
+from .tables import TableStyle
 from .text_metrics import available_fonts, register_font, text_width, wrap_text
 
 __all__ = [
@@ -20,6 +21,7 @@ __all__ = [
     "Presentation",
     "Slide",
     "SlideStyle",
+    "TableStyle",
     "available_fonts",
     "import_svg_from_file",
     "register_font",
@@ -28,4 +30,4 @@ __all__ = [
     "wrap_text",
 ]
 
-__version__ = "1.2.3"
+__version__ = "1.3.0"

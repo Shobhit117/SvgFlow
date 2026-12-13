@@ -51,6 +51,45 @@ CSS selector references are not rewritten. Prefer explicit presentation
 attributes and internal definitions. Importing does not sanitize markup;
 only inline SVG from sources you trust into web pages.
 
+## Embed raster images
+
+`Canvas.addImage()` (available on every `Plot`, `Figure`, `Flow` and `Slide`)
+inlines a raster image as a base64 `data:` URI, so the SVG — and any HTML
+report or presentation built from it — remains a single self-contained file:
+
+```python
+import numpy as np
+from svgflow import Canvas
+
+c = Canvas(300, 640)
+c.addImage("photo.jpg", 20, 20, width=280)              # height follows the aspect ratio
+c.addImage(open("logo.png", "rb").read(), 620, 20, height=60, anchor="end")
+heat = np.random.rand(24, 32)                           # floats in 0..1, (H, W[, 3|4])
+c.addImage(heat, 320, 100, 300, 180, fit="stretch", smooth=False)
+c.save("with-images.svg")
+```
+
+- Sources: file path (PNG, JPEG, GIF, WebP, BMP, SVG), raw `bytes`, an existing
+  `data:` URI, a NumPy array (encoded to PNG with the standard library) or a PIL
+  image. Remote URLs are rejected on purpose.
+- Size: omit both `width`/`height` to use the pixel size (1 px = 1 user unit);
+  give one and the other follows the aspect ratio. With both, `fit="contain"`
+  letterboxes, `"cover"` crops and `"stretch"` distorts.
+- Placement: `anchor` (start/middle/end) and `baseline` (hanging = top, middle,
+  text-top = bottom) pick which point of the box sits at `(x, y)`; `rotation`
+  is clockwise degrees. `opacity` and `smooth=False` (hard pixel edges) are
+  also available. The call returns the drawn `(width, height)`.
+- Inside a `Plot`, convert data coordinates first with `plot.mapToCanvas(x, y)`;
+  inside a `Figure` grid, use `fig.cellBox(row, col)` for a cell's box. On
+  slides, `Slide.addImageBox(...)` does the cell fitting for you.
+
+Inkscape PNG/PDF export (`export(...)`, `Presentation.export(...)`) keeps
+embedded images: they become regular raster image objects in the PDF. Images
+are stored at their original resolution, so downscale very large photos before
+embedding to keep HTML and PDF files small (base64 adds roughly 33%, and
+already-compressed JPEG/PNG data does not shrink further with report
+compression).
+
 ## Lower-level import helpers
 
 ```python

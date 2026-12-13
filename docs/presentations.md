@@ -152,7 +152,8 @@ preset with `SlideStyle.theme("nord", body_size=22, accent_color="#0f766e")`.
 Opening the saved `.html` file provides a distraction-free stage and compact
 control bar:
 
-- **Previous / Next**: `‹` / `›` buttons, `←` / `→` / `Space` / `PageUp` / `PageDown`, `Home` / `End`, or touch swipe.
+- **Previous / Next**: `‹` / `›` buttons, `←` / `→` / `Space` / `PageUp` / `PageDown`, `Home` / `End`, `<number> + Enter` (e.g. `6` then `Enter` to jump straight to Slide 6), or touch swipe.
+- **On-slide page numbers**: content slides show a subtle bottom-right `k / N` badge automatically (skipping title slides, so clean-stage screen shares and Inkscape PDF exports stay easy to reference; pass `slide_numbers=False` on `Presentation` or `show_slide_number=...` per slide to customize).
 - **Direct jump menu**: dropdown listing `1 / N · Slide Title` for instant navigation, synced with the URL hash (`talk.html#slide=3`).
 - **Slide overview grid**: click `⊞ Slides` or press `G` (`Esc` to close) to view thumbnails of all slides and click any slide to jump.
 - **Expand & Pan/Zoom Lightbox**: click `⤢ Zoom` (press `Z`) or **double-click** any subplot on a slide to inspect it in a full-screen vector lightbox (scroll-wheel zoom up to `20x`, drag to pan, double-click or `0` to reset, `Esc` to close).

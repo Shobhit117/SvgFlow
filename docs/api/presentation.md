@@ -135,7 +135,7 @@ Return a copy of this style with selected fields replaced.
 ## Slide
 
 ```python
-Slide(height: Number=720, width: Number=1280, rows: int=1, cols: int=1, *, title: str | None=None, subtitle: str | None=None, theme: SlideThemeName | None=None, style: SlideStyle | SlideThemeName | None=None, wspace: Number | None=None, hspace: Number | None=None, padding: Number | None=None, width_ratios: Sequence[Number] | None=None, height_ratios: Sequence[Number] | None=None, show_rule: bool=True, footer: str | None=None, notes: str | Sequence[str] | None=None, tooltips: bool=True, numbering: NumberingMode='flat', executables: ExecutablePaths | None=None)
+Slide(height: Number=720, width: Number=1280, rows: int=1, cols: int=1, *, title: str | None=None, subtitle: str | None=None, theme: SlideThemeName | None=None, style: SlideStyle | SlideThemeName | None=None, wspace: Number | None=None, hspace: Number | None=None, padding: Number | None=None, width_ratios: Sequence[Number] | None=None, height_ratios: Sequence[Number] | None=None, show_rule: bool=True, footer: str | None=None, show_slide_number: bool | None=None, notes: str | Sequence[str] | None=None, tooltips: bool=True, numbering: NumberingMode='flat', executables: ExecutablePaths | None=None)
 ```
 
 A single presentation slide rendered as one composite SVG `~svgflow.Figure`.
@@ -167,6 +167,7 @@ Create a slide with an optional header band and a `rows` x `cols` content grid.
 | `height_ratios` | `None` | `Sequence[Number] \| None (keyword-only)` |
 | `show_rule` | `True` | `bool (keyword-only)` |
 | `footer` | `None` | `str \| None (keyword-only)` |
+| `show_slide_number` | `None` | `bool \| None (keyword-only)` |
 | `notes` | `None` | `str \| Sequence[str] \| None (keyword-only)` |
 | `tooltips` | `True` | `bool (keyword-only)` |
 | `numbering` | `'flat'` | `NumberingMode (keyword-only)` |
@@ -415,7 +416,7 @@ presentation `numbering` mode.
 ## Presentation
 
 ```python
-Presentation(title: str='Presentation', *, subtitle: str | None=None, aspect: SlideAspect='16:9', height: Number | None=None, width: Number | None=None, theme: SlideThemeName | None=None, style: SlideStyle | SlideThemeName | None=None, footer: str | None=None, tooltips: bool=True, numbering: NumberingMode='flat', executables: ExecutablePaths | None=None)
+Presentation(title: str='Presentation', *, subtitle: str | None=None, aspect: SlideAspect='16:9', height: Number | None=None, width: Number | None=None, theme: SlideThemeName | None=None, style: SlideStyle | SlideThemeName | None=None, footer: str | None=None, slide_numbers: bool=True, tooltips: bool=True, numbering: NumberingMode='flat', executables: ExecutablePaths | None=None)
 ```
 
 A self-contained HTML slide deck of SVG `Slide` figures.
@@ -440,6 +441,7 @@ Create an empty deck with shared slide dimensions, theme and numbering mode.
 | `theme` | `None` | `SlideThemeName \| None (keyword-only)` |
 | `style` | `None` | `SlideStyle \| SlideThemeName \| None (keyword-only)` |
 | `footer` | `None` | `str \| None (keyword-only)` |
+| `slide_numbers` | `True` | `bool (keyword-only)` |
 | `tooltips` | `True` | `bool (keyword-only)` |
 | `numbering` | `'flat'` | `NumberingMode (keyword-only)` |
 | `executables` | `None` | `ExecutablePaths \| None (keyword-only)` |
@@ -559,7 +561,7 @@ In the HTML viewer, clicking any TOC row jumps directly to that slide.
 ## Presentation.addTitleSlide
 
 ```python
-Presentation.addTitleSlide(title: str | None=None, subtitle: str | None=None, *, meta: str | None=None, notes: str | Sequence[str] | None=None, theme: SlideThemeName | None=None, style: SlideStyle | SlideThemeName | None=None) -> Slide
+Presentation.addTitleSlide(title: str | None=None, subtitle: str | None=None, *, meta: str | None=None, notes: str | Sequence[str] | None=None, show_slide_number: bool=False, theme: SlideThemeName | None=None, style: SlideStyle | SlideThemeName | None=None) -> Slide
 ```
 
 Append and return a centered title or section-divider slide.
@@ -574,6 +576,7 @@ used. `meta` adds an optional author/date line below the subtitle;
 | `subtitle` | `None` | `str \| None` |
 | `meta` | `None` | `str \| None (keyword-only)` |
 | `notes` | `None` | `str \| Sequence[str] \| None (keyword-only)` |
+| `show_slide_number` | `False` | `bool (keyword-only)` |
 | `theme` | `None` | `SlideThemeName \| None (keyword-only)` |
 | `style` | `None` | `SlideStyle \| SlideThemeName \| None (keyword-only)` |
 
@@ -584,7 +587,7 @@ used. `meta` adds an optional author/date line below the subtitle;
 ## Presentation.addSlide
 
 ```python
-Presentation.addSlide(title: str | None=None, *, subtitle: str | None=None, rows: int=1, cols: int=1, canvas: Canvas | None=None, width_ratios: Sequence[Number] | None=None, height_ratios: Sequence[Number] | None=None, wspace: Number | None=None, hspace: Number | None=None, padding: Number | None=None, show_rule: bool=True, footer: str | None=None, notes: str | Sequence[str] | None=None, caption: str | None=None, label: str | None=None, numbered: bool | None=None, theme: SlideThemeName | None=None, style: SlideStyle | SlideThemeName | None=None, tooltips: bool | None=None) -> Slide
+Presentation.addSlide(title: str | None=None, *, subtitle: str | None=None, rows: int=1, cols: int=1, canvas: Canvas | None=None, width_ratios: Sequence[Number] | None=None, height_ratios: Sequence[Number] | None=None, wspace: Number | None=None, hspace: Number | None=None, padding: Number | None=None, show_rule: bool=True, footer: str | None=None, show_slide_number: bool | None=None, notes: str | Sequence[str] | None=None, caption: str | None=None, label: str | None=None, numbered: bool | None=None, theme: SlideThemeName | None=None, style: SlideStyle | SlideThemeName | None=None, tooltips: bool | None=None) -> Slide
 ```
 
 Create, append and return a `Slide` (or wrap an existing `canvas`).
@@ -610,6 +613,7 @@ drawn figure as a slide (with optional `caption`, `label` and
 | `padding` | `None` | `Number \| None (keyword-only)` |
 | `show_rule` | `True` | `bool (keyword-only)` |
 | `footer` | `None` | `str \| None (keyword-only)` |
+| `show_slide_number` | `None` | `bool \| None (keyword-only)` |
 | `notes` | `None` | `str \| Sequence[str] \| None (keyword-only)` |
 | `caption` | `None` | `str \| None (keyword-only)` |
 | `label` | `None` | `str \| None (keyword-only)` |

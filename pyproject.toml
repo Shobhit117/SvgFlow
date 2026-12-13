@@ -14,13 +14,33 @@ authors = [
   { name = "Shobhit Bhatnagar", email = "shb.bhatnagar.96@gmail.com" },
 ]
 dependencies = ["numpy>=1.23"]
+keywords = [
+  "svg",
+  "plotting",
+  "flowchart",
+  "diagram",
+  "latex",
+  "table",
+  "html-report",
+  "presentation",
+  "slides",
+  "visualization",
+]
 classifiers = [
-  "Development Status :: 3 - Alpha",
+  "Development Status :: 4 - Beta",
   "Intended Audience :: Developers",
+  "Intended Audience :: Science/Research",
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",
   "Topic :: Multimedia :: Graphics",
+  "Topic :: Scientific/Engineering :: Visualization",
 ]
+
+[project.urls]
+Homepage = "https://github.com/Shobhit117/SvgFlow"
+Repository = "https://github.com/Shobhit117/SvgFlow"
+Documentation = "https://github.com/Shobhit117/SvgFlow/blob/main/docs/README.md"
+Issues = "https://github.com/Shobhit117/SvgFlow/issues"
 
 [tool.setuptools.packages.find]
 include = ["svgflow*"]

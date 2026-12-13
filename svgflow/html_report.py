@@ -92,6 +92,15 @@ main { padding: 16px 28px 28px; }
 .sf-cap-num { color: var(--fg); font-weight: 650; }
 .sf-df-block { margin: 14px 0 20px; }
 .sf-table-block { margin: 14px 0 20px; max-width: 100%; }
+.sf-tbl-box { display: inline-flex; flex-direction: column; max-width: 100%; }
+.sf-tbl-tools { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-bottom: 5px; min-height: 25px; }
+.sf-tbl-tools-open { justify-content: space-between; }
+.sf-tbl-tools:not(.sf-tbl-tools-open) .sf-tbl-acts { opacity: 0; transition: opacity .15s; }
+.sf-table-block:hover .sf-tbl-acts, .sf-tbl-tools:focus-within .sf-tbl-acts { opacity: 1; }
+.sf-tbl-acts { display: inline-flex; gap: 4px; margin-left: auto; }
+.sf-tbl-search { font: inherit; font-size: .82rem; padding: 3px 9px; width: 12.5rem; max-width: 55vw; border: 1px solid #cbd5e1; border-radius: 6px; background: var(--card); color: var(--fg); }
+.sf-tbl-search:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px rgba(37,99,235,.15); }
+.sf-tbl-count { font-size: .76rem; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sf-table-wrap { display: inline-block; max-width: 100%; overflow-x: auto; background: var(--sf-tr-bg, #ffffff); }
 .sf-table { border-collapse: collapse; font-size: var(--sf-tf-size, 14px); line-height: var(--sf-tlh, 1.25); color: var(--sf-tr-fg, var(--fg)); font-variant-numeric: tabular-nums; min-width: 240px; }
 .sf-table thead th { position: sticky; top: 0; z-index: 1; background: var(--sf-th-bg, #f1f5f9); color: var(--sf-th-fg, #0f172a); font-size: var(--sf-th-size, 14px); font-weight: var(--sf-th-wt, 700); padding: var(--sf-tpad-y, 7px) var(--sf-tpad-x, 12px); white-space: nowrap; user-select: none; }
@@ -477,9 +486,74 @@ _JS = r"""
     activate(start);
   }
 
-  // Clickable cross-references (<a class="sf-ref" href="#sf-..." data-sf-tab="i">)
-  // and click-to-sort HTML table headers.
+  function extractTableRows(tbl, sep, csvQuote) {
+    var lines = [];
+    function fmtRow(tr) {
+      return Array.prototype.map.call(tr.cells, function (c) {
+        var s = (c.textContent || "").replace(/\r?\n/g, " ").trim();
+        if (csvQuote && (s.indexOf(",") >= 0 || s.indexOf('"') >= 0 || s.indexOf("\n") >= 0)) {
+          return '"' + s.replace(/"/g, '""') + '"';
+        }
+        return csvQuote ? s : s.replace(/\t/g, " ");
+      }).join(sep);
+    }
+    if (tbl.tHead && tbl.tHead.rows.length) lines.push(fmtRow(tbl.tHead.rows[0]));
+    var tb = tbl.tBodies[0];
+    if (tb) {
+      Array.prototype.forEach.call(tb.rows, function (r) { if (!r.hidden) lines.push(fmtRow(r)); });
+    }
+    return lines.join("\r\n");
+  }
+
+  function flashBtn(btn, msg) {
+    var orig = btn._orig || (btn._orig = btn.textContent);
+    btn.textContent = msg;
+    clearTimeout(btn._tm);
+    btn._tm = setTimeout(function () { btn.textContent = orig; }, 1200);
+  }
+
+  main.addEventListener("input", function (e) {
+    var inp = e.target;
+    if (!inp || !inp.classList || !inp.classList.contains("sf-tbl-search")) return;
+    var block = inp.closest(".sf-table-block"), tbl = block && block.querySelector("table.sf-table");
+    var tb = tbl && tbl.tBodies[0];
+    if (!tb) return;
+    var q = (inp.value || "").trim().toLowerCase(), shown = 0, tot = tb.rows.length;
+    Array.prototype.forEach.call(tb.rows, function (r) {
+      var match = !q || (r.textContent || "").toLowerCase().indexOf(q) >= 0;
+      r.hidden = !match;
+      if (match) shown++;
+    });
+    var badge = block.querySelector(".sf-tbl-count");
+    if (badge) badge.textContent = q ? (shown + " / " + tot + " rows") : (tot + " rows");
+  });
+
+  // Clickable cross-references (<a class="sf-ref" href="#sf-..." data-sf-tab="i">),
+  // table copy/CSV export buttons, and click-to-sort HTML table headers.
   main.addEventListener("click", function (e) {
+    var copyBtn = e.target && e.target.closest && e.target.closest("button.sf-tbl-copy");
+    if (copyBtn) {
+      var blkC = copyBtn.closest(".sf-table-block"), tblC = blkC && blkC.querySelector("table.sf-table");
+      if (tblC && navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(extractTableRows(tblC, "\t", false)).then(function () {
+          flashBtn(copyBtn, "\u2713 Copied");
+        });
+      }
+      return;
+    }
+    var csvBtn = e.target && e.target.closest && e.target.closest("button.sf-tbl-csv");
+    if (csvBtn) {
+      var blkD = csvBtn.closest(".sf-table-block"), tblD = blkD && blkD.querySelector("table.sf-table");
+      if (tblD) {
+        var name = ((blkD.getAttribute("data-sf-tname") || "table").replace(/[^\w.-]+/g, "_") || "table") + ".csv";
+        var blob = new Blob(["\ufeff" + extractTableRows(tblD, ",", true)], { type: "text/csv;charset=utf-8" });
+        var url = URL.createObjectURL(blob), a = document.createElement("a");
+        a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+        flashBtn(csvBtn, "\u2713 CSV");
+      }
+      return;
+    }
     var refLink = e.target && e.target.closest && e.target.closest("a.sf-ref");
     if (refLink) {
       var href = refLink.getAttribute("href") || "";
@@ -1808,6 +1882,8 @@ class HtmlReport:
         formats: Mapping[Any, Any] | Sequence[Any] | None = None,
         missing: str = "\u2014",
         sortable: bool = True,
+        searchable: bool | Literal["auto"] = "auto",
+        export_csv: bool = True,
         max_height: Number | None = None,
         style: TableStyle | None = None,
         lines: TableLines | None = None,
@@ -1843,7 +1919,7 @@ class HtmlReport:
         """
         tab_idx, tab = self._currentTab()
         anchor_id = self._nextAnchor("tbl")
-        _, prefix, _ = self._refs.allocate(
+        num_str, prefix, _ = self._refs.allocate(
             "table",
             caption,
             label=label,
@@ -1886,6 +1962,7 @@ class HtmlReport:
                 "pad_y": pad_y,
             },
         )
+        base_name = f"table_{num_str}" if num_str else (label or "table")
         tab.blocks.append({
             "kind": "html_table",
             "table": norm,
@@ -1896,6 +1973,9 @@ class HtmlReport:
             "caption": caption,
             "caption_position": caption_position,
             "sortable": sortable,
+            "searchable": searchable,
+            "export_csv": export_csv,
+            "base_name": base_name,
             "max_height": max_height,
             "id": anchor_id,
         })
@@ -2026,6 +2106,9 @@ class HtmlReport:
                             caption_html=cap_html,
                             caption_position=blk["caption_position"],
                             sortable=blk["sortable"],
+                            searchable=blk["searchable"],
+                            export_csv=blk["export_csv"],
+                            base_name=blk["base_name"],
                             max_height=blk["max_height"],
                             anchor_id=blk["id"],
                         )

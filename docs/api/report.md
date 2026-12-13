@@ -315,7 +315,7 @@ when `numbering="section"`).
 ## HtmlReport.addTable
 
 ```python
-HtmlReport.addTable(data: Any, *, caption: str | None=None, caption_position: CaptionPosition='top', label: str | None=None, numbered: bool | None=None, headers: Sequence[str] | bool | None=None, columns: Sequence[str] | None=None, align: TableAlign | Sequence[TableAlign] | Mapping[Any, TableAlign] | None=None, decimals: int | None=2, formats: Mapping[Any, Any] | Sequence[Any] | None=None, missing: str='—', sortable: bool=True, max_height: Number | None=None, style: TableStyle | None=None, lines: TableLines | None=None, header_fill: Color | None=None, header_color: Color | None=None, row_fill: Color | None=None, stripe_fill: Color | None=None, text_color: Color | None=None, line_color: Color | None=None, header_line_color: Color | None=None, outer_border: Color | None=None, thickness: Number | None=None, header_thickness: Number | None=None, outer_thickness: Number | None=None, corner_radius: Number | None=None, row_lines: bool | None=None, col_lines: bool | None=None, outer_lines: bool | None=None, header_line: bool | None=None, font_size: Number | None=None, header_size: Number | None=None, pad_x: Number | None=None, pad_y: Number | None=None, bold_rows: Sequence[int] | None=None, row_fills: Mapping[int, Color] | None=None) -> 'HtmlReport'
+HtmlReport.addTable(data: Any, *, caption: str | None=None, caption_position: CaptionPosition='top', label: str | None=None, numbered: bool | None=None, headers: Sequence[str] | bool | None=None, columns: Sequence[str] | None=None, align: TableAlign | Sequence[TableAlign] | Mapping[Any, TableAlign] | None=None, decimals: int | None=2, formats: Mapping[Any, Any] | Sequence[Any] | None=None, missing: str='—', sortable: bool=True, searchable: bool | Literal['auto']='auto', export_csv: bool=True, max_height: Number | None=None, style: TableStyle | None=None, lines: TableLines | None=None, header_fill: Color | None=None, header_color: Color | None=None, row_fill: Color | None=None, stripe_fill: Color | None=None, text_color: Color | None=None, line_color: Color | None=None, header_line_color: Color | None=None, outer_border: Color | None=None, thickness: Number | None=None, header_thickness: Number | None=None, outer_thickness: Number | None=None, corner_radius: Number | None=None, row_lines: bool | None=None, col_lines: bool | None=None, outer_lines: bool | None=None, header_line: bool | None=None, font_size: Number | None=None, header_size: Number | None=None, pad_x: Number | None=None, pad_y: Number | None=None, bold_rows: Sequence[int] | None=None, row_fills: Mapping[int, Color] | None=None) -> 'HtmlReport'
 ```
 
 Append a styled native HTML `<table>` with optional `Table N:` caption and sorting.
@@ -339,6 +339,8 @@ and inline rule/color/padding customization options as
 | `formats` | `None` | `Mapping[Any, Any] \| Sequence[Any] \| None (keyword-only)` |
 | `missing` | `'—'` | `str (keyword-only)` |
 | `sortable` | `True` | `bool (keyword-only)` |
+| `searchable` | `'auto'` | `bool \| Literal['auto'] (keyword-only)` |
+| `export_csv` | `True` | `bool (keyword-only)` |
 | `max_height` | `None` | `Number \| None (keyword-only)` |
 | `style` | `None` | `TableStyle \| None (keyword-only)` |
 | `lines` | `None` | `TableLines \| None (keyword-only)` |

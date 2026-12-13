@@ -2,7 +2,7 @@
 
 ![SvgFlow](docs/logo/svgflow-wordmark.svg)
 
-**SvgFlow** is a lightweight Python library (**only `numpy` required**) for creating publication-quality SVG plots, routed flow diagrams, LaTeX math figures, and **zero-dependency single-file HTML** reports and slide decks.
+**SvgFlow** is a lightweight Python library (**only `numpy` required**) for creating publication-quality SVG plots, routed flow diagrams, vector tables, LaTeX math figures, and **zero-dependency single-file HTML** reports and slide decks.
 
 **[Documentation](docs/README.md)** · **[Plotting](docs/plotting.md)** · **[Subplots](docs/figures.md)** · **[Flow Diagrams](docs/flow-diagrams.md)** · **[LaTeX & Export](docs/composition-and-export.md)** · **[HTML Reports](docs/html-reports.md)** · **[HTML Presentations](docs/presentations.md)** · **[API Reference](docs/README.md#api-reference)**
 
@@ -28,7 +28,7 @@ Route straight, curved, self-loop, and orthogonal elbow edges automatically clip
 
 ### Standalone Interactive HTML Reports & Slide Decks
 
-Package interactive dataframe explorers (`DataFramePlots` + `HtmlReport`) or full 16:9 slide presentations (`Presentation` + `Slide`) into **one self-contained `.html` file**—inline SVGs, inline CSS/JS, 14 light/editorial/dark themes, and zero external dependencies.
+Package interactive dataframe explorers (`DataFramePlots` + `HtmlReport`) or full 16:9 slide presentations (`Presentation` + `Slide`) into **one self-contained, gzip-compressed `.html` file**—inline SVGs, base64 raster images, vector & sortable HTML tables, hover tooltips & crosshairs, interactive legends, pan/zoom lightbox, live Presenter Console (`P`) with remote Laser Pointer (`L`), Beamer-style automatic TOC & `{ref:label}` cross-references, 14 light/editorial/dark themes, and zero external dependencies.
 
 ![Composite presentation slide combining a Flow diagram, bullets, and a Plot](docs/figures/showcase-slide.svg)
 
@@ -100,9 +100,9 @@ f.addElbowEdge("update", "loss", from_port="S", to_port="S",
 f.save("optimization-flow.svg")
 ```
 
-### 3. Interactive Dataframe HTML Reports (`DataFramePlots`, `HtmlReport`)
+### 3. Interactive Dataframe & Document HTML Reports (`DataFramePlots`, `HtmlReport`)
 
-Generate one plot per unique key combination with cascading hierarchical drop-downs, **parameter slider bars** (`sliders=True` or `sliders=["a", "b"]`), multi-plot grids (`dropdowns=m`), and multi-table tabs—all in one shareable HTML file (works with pandas/polars DataFrames, column dicts, or row dicts):
+Generate interactive plot explorers (cascading drop-downs, **parameter slider bars**, hover tooltips with multi-series comparison crosshairs, interactive legends, and pan/zoom + PNG/SVG export) alongside numbered sections, sortable/searchable HTML tables with one-click Excel/CSV export, embedded raster images, automatic `Figure N` / `Table N` captions, and clickable `{ref:label}` cross-references—all gzip-compressed into one shareable HTML file:
 
 ```python
 from svgflow import DataFramePlots, HtmlReport
@@ -113,32 +113,38 @@ report.addTab(
                    x="month", y=["revenue", "target"], dropdowns=2,
                    sharey=True, theme="nord"),
     name="Sales",
+    caption="Monthly regional sales explorer.",
+    label="fig:sales",
 )
-report.addTab(
-    DataFramePlots(sweep_df, keys=["a", "b", "c"], x="t", y="signal",
-                   sliders=True, sharey=True, theme="ocean"),
-    name="Parameter Sweep",
-)
+report.addTab(name="Summary")
+report.addSection("Executive Rollup")
+report.addText("Compare {ref:tbl:kpis} against the full curves in {ref:fig:sales}.")
+report.addTable(kpi_df, caption="Key metrics by region.", label="tbl:kpis", lines="booktabs")
 report.save("review.html")
 ```
 
 ### 4. Single-File HTML Presentations (`Presentation`, `Slide`)
 
-Every `Slide` is a composite SVG `Figure` combining wrapped bullets, cards, `Plot` subplots, and `Flow` diagrams, bundled into a clean presentation viewer (keyboard/touch navigation, slide-jump menu, `G` thumbnail overview grid, `F` fullscreen, and `Ctrl+P` vector PDF printing):
+Every `Slide` is a composite SVG `Figure` combining wrapped bullets, cards, `Plot` subplots, `Flow` diagrams, vector SVG tables (`addTable`), and embedded base64 raster images (`addImageBox`), bundled into a live presentation viewer:
+- **LaTeX Beamer structure**: `addTocSlide()` automatic clickable Outline, `addSection()` / `addSubsection()`, automatic `Figure N` / `Table N` captions, and `{ref:label}` cross-references.
+- **Screen-share-safe live tools**: detached **Presenter Console (`P`)** with speaker notes, timer & next-slide preview, **Clean-Stage mode (`H`)**, remote **Laser Pointer (`L`)**, `1–9 + Enter` direct slide jump, `G` overview grid, `Z` pan/zoom lightbox, and multi-page vector PDF export via Inkscape (`deck.export("talk.pdf")`):
 
 ```python
 from svgflow import Presentation
 
 deck = Presentation("Research Review", subtitle="Q4 Modeling", theme="ocean")
 deck.addTitleSlide(meta="December 2026")
+deck.addTocSlide("Outline")
 
-s = deck.addSlide("Pipeline & Results", rows=2, cols=2, width_ratios=[1, 1.3])
+deck.addSection("Pipeline & Results")
+s = deck.addSlide("Pipeline & Results", rows=2, cols=2, width_ratios=[1, 1.3],
+                  notes="Point the laser (L) at the tail gap above 95% service level.")
 s.addBullets(
-    ["Exact convolution captures bursty tails",
+    ["Exact convolution captures bursty tails ({ref:fig:pipe})",
      ("Highlights:", ["41% lower p95 error", "14 light & dark themes"])],
     row=0, col=0, rowspan=2, title="Summary", card=True,
 )
-flow = s.subflow(0, 1)
+flow = s.subflow(0, 1, caption="Two-stage policy pipeline", label="fig:pipe")
 flow.addNode("a", 120, flow.height / 2, label="Demand")
 flow.addNode("b", 380, flow.height / 2, label="Policy")
 flow.addEdge("a", "b", directed=True)

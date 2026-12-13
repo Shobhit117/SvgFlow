@@ -175,9 +175,11 @@ report.save("q4_report.html")
 
 - **Native HTML tables**: `report.addTable(...)` shares the same `TableStyle`
   and inline rule/color/padding customization as `Canvas.addTable()` and
-  `Slide.addTable()`, while rendering a real `<table>` for text selection,
-  copy-paste into spreadsheets, optional `max_height=` scrolling with sticky
-  headers, and click-to-sort column headers (`sortable=True`).
+  `Slide.addTable()`, while rendering a real `<table>` with one-click
+  `⧉ Copy` (Excel/Sheets TSV) and `⤓ CSV` download buttons, live row filtering
+  on tables with 15+ rows (`searchable="auto" | True | False`), optional
+  `max_height=` scrolling with sticky headers, and click-to-sort column headers
+  (`sortable=True`).
 - **Unified counters & cross-references**: plots, flow diagrams, composite
   figures, raster images, and interactive `DataFramePlots` added with
   `report.addFigure(..., caption=..., label=...)` share the `Figure N` counter

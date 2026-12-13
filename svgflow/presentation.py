@@ -446,6 +446,7 @@ class Slide(Figure):
         height_ratios: Sequence[Number] | None = None,
         show_rule: bool = True,
         footer: str | None = None,
+        show_slide_number: bool | None = None,
         notes: str | Sequence[str] | None = None,
         tooltips: bool = True,
         numbering: NumberingMode = "flat",
@@ -464,6 +465,7 @@ class Slide(Figure):
         self.tooltips = bool(tooltips)
         self._refs = RefBook(numbering)
         self._deck: Presentation | None = None
+        self._show_slide_number: bool | None = show_slide_number
         self.title = title
         self.subtitle = subtitle
         self.notes = self._normalizeNotes(notes)
@@ -554,7 +556,25 @@ class Slide(Figure):
         """Populate any deferred TOC slides on the parent deck and serialize markup."""
         if self._deck is not None:
             self._deck._prepareTocSlides()
-        return Figure._renderParts(self)
+        defs, contents, fonts = Figure._renderParts(self)
+        if self._deck is not None:
+            show_num = self._deck.slide_numbers if self._show_slide_number is None else bool(self._show_slide_number)
+            idx = self._deck._indexOfSlide(self)
+            if show_num and idx is not None:
+                total = len(self._deck._slides)
+                s = self.slide_style
+                pad = float(s.padding)
+                fsize = max(12.0, round(0.65 * float(s.body_size), 1))
+                font = self.default_font or DEFAULT_FONT
+                fonts.add(font)
+                font_esc = xml_escape(get_font(font).css_family(), {'"': "&quot;"})
+                contents.append(
+                    f'<text class="sf-slide-num" x="{float(self.width) - pad:.2f}" '
+                    f'y="{float(self.height) - 0.52 * pad:.2f}" fill="{s.muted_color}" '
+                    f'font-family="{font_esc}" font-size="{fsize}" text-anchor="end" '
+                    f'dominant-baseline="middle">{idx + 1} / {total}</text>'
+                )
+        return defs, contents, fonts
 
     def subflow(
         self,
@@ -1202,6 +1222,7 @@ _DECK_JS = r"""
     var grid = el("div", "sf-help-grid");
     [
       ["\u2190 / \u2192 / Space", "Previous / next slide"],
+      ["1\u20139 + Enter", "Jump directly to slide number"],
       ["Home / End", "First / last slide"],
       ["P", "Open private Presenter Console (notes, timer, next slide)"],
       ["H", "Hide / show bottom control bar (clean window share)"],
@@ -1625,12 +1646,50 @@ _DECK_JS = r"""
   document.addEventListener("fullscreenchange", bumpActivity);
   document.addEventListener("mousemove", bumpActivity);
 
+  var numBuf = "", numTimer = null;
+  function clearNumBuf() {
+    numBuf = "";
+    clearTimeout(numTimer);
+    numTimer = null;
+  }
+
   document.addEventListener("keydown", function (e) {
     bumpActivity();
     if (SF.isLightboxOpen()) return;
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     var tag = e.target && e.target.tagName;
     if (tag === "SELECT" || tag === "INPUT" || tag === "TEXTAREA") return;
+    if (e.key >= "0" && e.key <= "9") {
+      if (numBuf.length < 4 && (numBuf.length > 0 || e.key !== "0")) {
+        e.preventDefault();
+        numBuf += e.key;
+        clearTimeout(numTimer);
+        numTimer = setTimeout(clearNumBuf, 1800);
+        return;
+      }
+    }
+    if (e.key === "Enter" && numBuf) {
+      e.preventDefault();
+      var targetNum = parseInt(numBuf, 10);
+      clearNumBuf();
+      if (!isNaN(targetNum) && targetNum >= 1) {
+        setGrid(false);
+        go(targetNum - 1);
+      }
+      return;
+    }
+    if (e.key === "Escape" && numBuf) {
+      e.preventDefault();
+      clearNumBuf();
+      return;
+    }
+    if (e.key === "Backspace" && numBuf) {
+      e.preventDefault();
+      numBuf = numBuf.slice(0, -1);
+      if (!numBuf) clearNumBuf();
+      return;
+    }
+    clearNumBuf();
     if (e.key === "?") {
       e.preventDefault();
       helpEl.hidden = !helpEl.hidden;
@@ -1805,6 +1864,7 @@ class Presentation:
         theme: SlideThemeName | None = None,
         style: SlideStyle | SlideThemeName | None = None,
         footer: str | None = None,
+        slide_numbers: bool = True,
         tooltips: bool = True,
         numbering: NumberingMode = "flat",
         executables: ExecutablePaths | None = None,
@@ -1824,6 +1884,7 @@ class Presentation:
         self.width = width
         self.style = _resolve_style(style, theme)
         self.footer = footer
+        self.slide_numbers = bool(slide_numbers)
         self.tooltips = bool(tooltips)
         self.numbering = normalize_numbering_mode(numbering)
         self._refs = RefBook(self.numbering)
@@ -2168,6 +2229,7 @@ class Presentation:
         *,
         meta: str | None = None,
         notes: str | Sequence[str] | None = None,
+        show_slide_number: bool = False,
         theme: SlideThemeName | None = None,
         style: SlideStyle | SlideThemeName | None = None,
     ) -> Slide:
@@ -2194,6 +2256,7 @@ class Presentation:
             executables=self.executables,
         )
         slide._deck = self
+        slide._show_slide_number = bool(show_slide_number)
         if self._slides:
             self._refs.bind_pending_sections(len(self._slides))
         slide.title = main_title
@@ -2279,6 +2342,7 @@ class Presentation:
         padding: Number | None = None,
         show_rule: bool = True,
         footer: str | None = None,
+        show_slide_number: bool | None = None,
         notes: str | Sequence[str] | None = None,
         caption: str | None = None,
         label: str | None = None,
@@ -2329,6 +2393,7 @@ class Presentation:
             executables=self.executables,
         )
         slide._deck = self
+        slide._show_slide_number = show_slide_number
         self._slides.append((title, slide))
         if canvas is not None:
             slide.placeCanvas(canvas, 0, 0, fit=True, caption=caption, label=label, numbered=numbered)

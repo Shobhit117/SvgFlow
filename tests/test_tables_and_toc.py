@@ -181,6 +181,12 @@ class PresentationTocNumberingAndRefTests(unittest.TestCase):
         self.assertIn('<tspan font-weight="bold">Table 1:</tspan>', res_svg)
         self.assertIn('<tspan class="sf-ref" data-sf-goto="2">Figure 1</tspan>', res_svg)
 
+        # Title slide omits page badge by default; content slides show "k / N".
+        self.assertNotIn('class="sf-slide-num"', data["slides"][0]["s"])
+        self.assertIn('>2 / 7</text>', toc_svg)
+        self.assertIn('>7 / 7</text>', res_svg)
+        self.assertIn(r"1\u20139 + Enter", html_doc)
+
         # Every slide SVG in the deck must parse as valid XML.
         for item in data["slides"]:
             ET.fromstring(item["s"])
@@ -282,8 +288,16 @@ class HtmlReportTablesNumberingAndRefTests(unittest.TestCase):
         self.assertIn(">Figure 2.2</a>", prose_html)
         tbl_html = blocks[5]["s"]
         self.assertIn('<table class="sf-table" data-sf-sortable="1">', tbl_html)
+        self.assertIn("sf-tbl-copy", tbl_html)
+        self.assertIn("sf-tbl-csv", tbl_html)
+        self.assertNotIn("sf-tbl-search", tbl_html)  # 3 rows < 15 auto threshold
         self.assertIn("Table 2.1:", tbl_html)
         self.assertIn('data-sf-num="420.0"', tbl_html)
+
+        # Tables with >= 15 rows auto-enable the live filter input.
+        big_rep = HtmlReport("Big Table").addTable({"idx": list(range(18)), "val": [i * 2.5 for i in range(18)]})
+        big_tbl_html = extract_payload(big_rep.toHtml(compress=False))["tabs"][0]["blocks"][0]["s"]
+        self.assertIn('class="sf-tbl-search"', big_tbl_html)
 
         # Verify compress=True packs HTML tables and SVG/image blocks with gzip ("z").
         packed_data = extract_payload(rep.toHtml(compress=True))

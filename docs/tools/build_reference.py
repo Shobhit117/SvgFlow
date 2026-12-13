@@ -121,7 +121,8 @@ def render_all():
     "| `FlowThemeName` | " + ", ".join(f"`'{k}'`" for k in svgflow.FLOW_THEMES) + " |\n"
     "| `SlideThemeName` | " + ", ".join(f"`'{k}'`" for k in svgflow.SLIDE_THEMES) + " |\n"
     "| `SlideAspect` | `'16:9'`, `'4:3'`, `'16:10'` |\n"
-                  "| `NodeShape` | Shape tuple; see [flow guide](../flow-diagrams.md) |\n"]
+                  "| `NodeShape` | Shape tuple; see [flow guide](../flow-diagrams.md) |\n"
+                  "| `TooltipSpec` | `bool`, format `str`, `Sequence[str]`, `Callable`, or `None`; see [plotting guide](../plotting.md) |\n"]
         for obj in objects:
             parts.append(entry(obj, obj.__name__))
             if not inspect.isclass(obj):

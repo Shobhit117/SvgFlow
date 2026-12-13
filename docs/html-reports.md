@@ -64,7 +64,9 @@ continuously as you drag (or click `‹` / `›`).
 
 The selection is stored in the URL fragment
 (`sales.html#region=Asia&product=Widget`), so a link can open the page at a
-specific plot. Each plot also has a button that downloads it as a standalone SVG.
+specific plot. Hovering each plot card reveals quick actions to **expand &
+pan/zoom** (`⤢`, or double-click the plot), **copy as high-DPI PNG** (`⧉ PNG`),
+**download PNG** (`⤓ PNG`), or **download standalone SVG** (`⤓ SVG`).
 
 ## Several tables: tabs
 
@@ -93,8 +95,32 @@ scrolling, and a direct **Jump to tab** drop-down appear automatically.
 | `sharex`, `sharey`, `x_range`, `y_range` | Common or explicit axis ranges |
 | `colors`, `thickness`, `marker_scale`, `legend`, `grid`, `background` | Appearance; `legend` is an anchor (`"NE"`, ...) or `None` |
 | `sort_keys`, `sort_x` | Sort menu values or keep table order; sort points by x |
+| `tooltips` | `True` (default: exact `x` and `y` values on hover), `False`, extra column name(s) `["orders", "note"]`, a format string `"{month}: ${revenue:,.2f}"`, or `callable(row_dict)` |
 | `name`, `description` | Tab label and a short text shown above the menus |
 | `render` | `render(key_dict, rows) -> Canvas` for fully custom panels |
+
+### Hover tooltips, crosshairs & interactive legends
+
+Data points, lines, steps, bars, box plots and Gantt charts display interactive
+hover tooltips automatically in `HtmlReport` (with zero external scripts). On
+line and step plots, moving the cursor anywhere inside the plot area snaps a
+vertical crosshair to the nearest `x` position and compares **all visible
+series at that `x`** in a single unified card. On multi-series plots, the
+legend is interactive as well: **hover** a legend item to highlight that
+series, **click** to hide/show it, or **double-click** (`Alt`-click) to solo
+it. Pass `tooltips=` to `DataFramePlots` to customize or disable tooltips:
+
+```python
+# Include extra table columns in the hover card:
+DataFramePlots(df, keys="region", x="month", y="revenue", tooltips=["orders", "note"])
+
+# Or format hover text explicitly (any table column + {x}, {y}, {x_label}, {y_label}, {series}):
+DataFramePlots(df, keys="region", x="month", y=["revenue", "target"],
+               tooltips="{series} ({x_label}): ${y:,.2f}")
+```
+
+Pass `tooltips=False` on `DataFramePlots` (for one tab) or `HtmlReport(..., tooltips=False)`
+(for the entire report) to turn hover tooltips off.
 
 Missing y values (`None`, `NaN`, `NaT`) leave gaps in lines. Missing key values
 show up in the menus as `(missing)`.

@@ -38,6 +38,7 @@ PaletteName: TypeAlias = Literal[
     "default", "vibrant", "pastel", "colorblind", "ocean", "warm", "monochrome",
     "forest", "lavender", "rose", "sunset", "nord", "earth", "solarized", "neon",
 ]
+TooltipSpec: TypeAlias = bool | str | Sequence[Any] | Any | None
 FlowThemeName: TypeAlias = Literal[
     "default", "ocean", "forest", "sunset", "slate", "lavender", "minimal",
     "rose", "nord", "earth", "solarized", "midnight", "carbon", "dracula",
@@ -196,6 +197,58 @@ def font_face_css(fonts: Iterable[str]) -> str:
                 data = base64.b64encode(f.read()).decode('ascii')
             rules.append(f"@font-face {{ font-family: '{name}'; font-weight: {weight}; font-style: {style}; src: url(data:font/{fmt};base64,{data}) format('{fmt}'); }}")
     return '\n'.join(rules)
+
+
+def _format_tooltip_number(v: Any, decimals: int = 2) -> str:
+    """Format a scalar value cleanly for hover tooltips (defaulting to at most 2 decimal places)."""
+    if v is None:
+        return "(missing)"
+    if isinstance(v, str):
+        return v
+    if isinstance(v, bool):
+        return str(v)
+    if isinstance(v, (int, np.integer)):
+        return str(int(v))
+    if isinstance(v, (float, np.floating)):
+        f = 0.0 if v == 0.0 else float(v)
+        if not np.isfinite(f):
+            return str(f)
+        if f.is_integer() and abs(f) < 1e15:
+            return str(int(f))
+        low_cutoff = 10.0 ** (-decimals) if decimals > 0 else 1.0
+        if low_cutoff <= abs(f) < 1e12:
+            s = f"{round(f, decimals):.{decimals}f}"
+            if "." in s:
+                s = s.rstrip("0").rstrip(".")
+            return "0" if s in ("", "-0") else s
+        return f"{f:.{max(1, decimals)}g}"
+    return str(v)
+
+
+def _tooltip_attrs(
+    tip: str,
+    *,
+    header: str | None = None,
+    color: Color | None = None,
+    cls: str = "sf-mark",
+    series_id: int | None = None,
+    xy: tuple[float, float] | None = None,
+) -> str:
+    """Serialize XML-safe ``data-sf-*`` hover attributes (preserving newlines via ``&#10;``)."""
+    def esc(s: str) -> str:
+        """Escape XML attribute characters and encode line breaks as ``&#10;``."""
+        return xml_escape(s, {'"': "&quot;"}).replace("\r\n", "\n").replace("\r", "\n").replace("\n", "&#10;")
+
+    parts = [f'class="{cls}"', f'data-sf-tip="{esc(tip)}"']
+    if header:
+        parts.append(f'data-sf-h="{esc(header)}"')
+    if color and color != "none" and not str(color).startswith("url("):
+        parts.append(f'data-sf-c="{esc(str(color))}"')
+    if series_id is not None:
+        parts.append(f'data-sf-s="{series_id}"')
+    if xy is not None:
+        parts.append(f'data-sf-xy="{xy[0]:.2f},{xy[1]:.2f}"')
+    return " " + " ".join(parts)
 
 
 class Canvas:
@@ -1291,7 +1344,7 @@ class Plot(Canvas):
     for data annotations.
     """
 
-    def __init__(self, height: Number, width: Number, origin: Point | Literal["auto"] | None = "auto", margins: Point | Literal["auto"] | None = "auto", x_range: Point = (0, 1), y_range: Point = (0, 1), *, style: PlotStyle | None = None, extra_margins: Sequence[Number] = (0, 0, 0, 0), background: Color | None = None, executables: ExecutablePaths | None = None) -> None:
+    def __init__(self, height: Number, width: Number, origin: Point | Literal["auto"] | None = "auto", margins: Point | Literal["auto"] | None = "auto", x_range: Point = (0, 1), y_range: Point = (0, 1), *, style: PlotStyle | None = None, extra_margins: Sequence[Number] = (0, 0, 0, 0), background: Color | None = None, tooltips: bool = True, executables: ExecutablePaths | None = None) -> None:
         """Create a plotting canvas with data-to-canvas coordinate mapping.
 
         ``origin`` is the canvas position of the bottom-left corner of the plot
@@ -1301,6 +1354,8 @@ class Plot(Canvas):
         legacy percentage-based layout (15%/15% left/bottom, 10%/10% right/top).
         ``extra_margins`` = ``(left, bottom, right, top)``
         is added on top of the automatic margins (e.g. room for rotated tick labels).
+        ``tooltips=True`` embeds hover metadata on plotted marks for HTML reports
+        and presentations (ignored visually by standalone SVG and PDF/PNG exports).
 
         Range endpoints must be distinct. Automatic margins are estimated at
         construction time, not recomputed after every drawing call. Too-small
@@ -1308,6 +1363,7 @@ class Plot(Canvas):
         """
         Canvas.__init__(self, height, width, background=background, executables=executables)
         self.style = style if style is not None else PlotStyle()
+        self.tooltips = bool(tooltips)
         (self._x, self.x_) = x_range # the values on the x axis will range between [_x, x_]
         (self._y, self.y_) = y_range # the values on the y axis will range between [_y, y_]
         self._extra_margins = tuple(extra_margins)
@@ -1318,7 +1374,57 @@ class Plot(Canvas):
         # Distance from each axis line to the outer edge of its tick labels;
         # used to place axis labels automatically. None until ticks are drawn.
         self._tick_extent: dict[str, float | None] = {'x': None, 'y': None}
+        self._tick_labels: dict[str, list[tuple[float, str]]] = {'x': [], 'y': []}
+        self._in_easy_ticks = False
         self._color_index = 0
+        self._series_seq = 0
+        self._active_series_id: int | None = None
+        self._line_markers = False
+        self._legend_hits: list[tuple[float, float, float, float, int]] = []
+
+    def _nextSeriesId(self) -> int:
+        """Return the active series override ID or allocate a new sequential series ID."""
+        if self._active_series_id is not None:
+            return self._active_series_id
+        sid = self._series_seq
+        self._series_seq += 1
+        return sid
+
+    def _tagAttrLast(self, attr_str: str, count: int = 1) -> None:
+        """Inject raw XML attribute text in-place onto the last ``count`` SVG elements."""
+        if not attr_str:
+            return
+        n = len(self.contents)
+        for idx in range(max(0, n - count), n):
+            elem = self.contents[idx]
+            if not isinstance(elem, str):
+                continue
+            if elem.endswith("/>"):
+                self.contents[idx] = elem[:-2] + attr_str + "/>"
+            else:
+                close = elem.find(">")
+                if close > 0:
+                    self.contents[idx] = elem[:close] + attr_str + elem[close:]
+
+    def _renderParts(self) -> tuple[list[str], list[str], set[str]]:
+        """Collect definitions, drawing markup (scoped to this plot's bounds) and used fonts."""
+        defs, contents, fonts = Canvas._renderParts(self)
+        if not self.contents:
+            return defs, contents, fonts
+        bx0 = min(float(self.O_x), float(self.width - self.m_x))
+        by0 = min(float(self.m_y), float(self.O_y))
+        bx1 = max(float(self.O_x), float(self.width - self.m_x))
+        by1 = max(float(self.m_y), float(self.O_y))
+        box_attr = f' data-sf-box="{bx0:.2f},{by0:.2f},{bx1:.2f},{by1:.2f}"' if self.tooltips else ""
+        panel_attr = f' data-sf-panel="0,0,{float(self.width):.2f},{float(self.height):.2f}"'
+        leg_rects = [
+            f'<rect class="sf-leg-hit" data-sf-leg="{sid}" x="{lx:.2f}" y="{ly:.2f}" width="{lw:.2f}" height="{lh:.2f}" rx="4" fill="#64748b" fill-opacity="0" stroke="none"/>'
+            for (lx, ly, lw, lh, sid) in self._legend_hits
+        ]
+        has_bg = bool(self.background and self.background != "none")
+        prefix = contents[:1] if has_bg else []
+        body = contents[1:] if has_bg else contents
+        return defs, prefix + [f'<g class="sf-plot-scope"{box_attr}{panel_attr}>', *body, *leg_rects, "</g>"], fonts
 
     def nextColor(self) -> Color:
         """Return the next color from ``self.style.palette`` and advance the cycle.
@@ -1420,7 +1526,155 @@ class Plot(Canvas):
         y_canvas = self.O_y * (1 - beta) + self.m_y * beta
         return (x_canvas, y_canvas)
 
-    def putMarker(self, x: Number, y: Number, marker_type: MarkerType = 'circle', size: Number = 1, color: Color = 'red', on_canvas: bool = True) -> None:
+    def _recordTickLabel(self, axis: str, value: Number, label: Any) -> None:
+        """Remember explicit non-trivial tick labels so tooltips show category/custom names."""
+        if self._in_easy_ticks:
+            return
+        fv = float(value)
+        text = "\n".join(str(t) for t in label) if isinstance(label, (list, tuple)) else str(label)
+        try:
+            if abs(float(text) - fv) <= 1e-9 * max(1.0, abs(fv)):
+                return
+        except ValueError:
+            pass
+        self._tick_labels[axis].append((fv, text))
+
+    def _formatAxisValue(self, axis: str, value: Number) -> str:
+        """Format a data value along ``axis``, preferring a matching custom tick label."""
+        fv = float(value)
+        tol = 1e-9 * max(1.0, abs(fv))
+        for tv, text in reversed(self._tick_labels[axis]):
+            if abs(tv - fv) <= tol:
+                return text
+        return _format_tooltip_number(fv)
+
+    def _tagLast(
+        self,
+        tip: str | None,
+        *,
+        header: str | None = None,
+        color: Color | None = None,
+        cls: str = "sf-mark",
+        count: int = 1,
+        series_id: int | None = None,
+        xy: tuple[float, float] | None = None,
+    ) -> None:
+        """Attach tooltip attributes in-place to the most recently appended ``count`` SVG elements."""
+        if not tip:
+            return
+        attrs = _tooltip_attrs(tip, header=header, color=color, cls=cls, series_id=series_id, xy=xy)
+        n = len(self.contents)
+        for idx in range(max(0, n - count), n):
+            elem = self.contents[idx]
+            if not isinstance(elem, str):
+                continue
+            if elem.endswith("/>"):
+                self.contents[idx] = elem[:-2] + attrs + "/>"
+            else:
+                close = elem.find(">")
+                if close > 0:
+                    self.contents[idx] = elem[:close] + attrs + elem[close:]
+
+    @staticmethod
+    def _materializeTooltipSeq(tooltip: Any) -> Any:
+        """Materialize generator/iterable tooltip specs while leaving strings, bools and callables intact."""
+        if tooltip is None or isinstance(tooltip, (bool, str, bytes)) or callable(tooltip):
+            return tooltip
+        if isinstance(tooltip, Iterable):
+            return list(tooltip)
+        raise TypeError("tooltip must be a bool, format string, sequence, callable, or None")
+
+    @staticmethod
+    def _unwrapNum(v: Number) -> int | float:
+        """Unwrap NumPy scalar numbers while preserving Python ``int`` vs ``float``."""
+        if isinstance(v, np.generic):
+            return v.item()
+        return v  # type: ignore[return-value]
+
+    def _resolvePointTooltip(
+        self,
+        tooltip: Any,
+        index: int,
+        x_val: Number,
+        y_val: Number,
+        *,
+        label: str | None = None,
+        default_body: str | None = None,
+        extra: dict[str, Any] | None = None,
+    ) -> tuple[str | None, str | None]:
+        """Resolve ``(header, body)`` tooltip strings for point ``index`` of a 2D series."""
+        if tooltip is False or (tooltip is None and not self.tooltips):
+            return (None, None)
+        xv, yv = self._unwrapNum(x_val), self._unwrapNum(y_val)
+        x_lbl = self._formatAxisValue("x", xv)
+        y_lbl = self._formatAxisValue("y", yv)
+        if tooltip is None or tooltip is True:
+            body = default_body if default_body is not None else f"x: {x_lbl}\ny: {y_lbl}"
+            return (label, body)
+        if isinstance(tooltip, str):
+            ctx: dict[str, Any] = {
+                "x": xv,
+                "y": yv,
+                "x_label": x_lbl,
+                "y_label": y_lbl,
+                "label": label or "",
+                "i": index,
+            }
+            if extra:
+                ctx.update(extra)
+            return (None, tooltip.format(**ctx))
+        if callable(tooltip):
+            res = tooltip(xv, yv)
+            if res is None or res is False:
+                return (None, None)
+            if isinstance(res, tuple) and len(res) == 2:
+                return (None if res[0] is None else str(res[0]), None if res[1] is None else str(res[1]))
+            return (None, str(res))
+        if isinstance(tooltip, Sequence):
+            if index >= len(tooltip):
+                return (None, None)
+            entry = tooltip[index]
+            if entry is None or entry is False:
+                return (None, None)
+            if isinstance(entry, tuple) and len(entry) == 2:
+                return (None if entry[0] is None else str(entry[0]), None if entry[1] is None else str(entry[1]))
+            return (None, str(entry))
+        raise TypeError("tooltip must be a bool, format string, sequence, callable, or None")
+
+    def _resolveItemTooltip(
+        self,
+        tooltip: Any,
+        index: int,
+        info: dict[str, Any],
+        default_header: str | None,
+        default_body: str,
+    ) -> tuple[str | None, str | None]:
+        """Resolve ``(header, body)`` tooltip strings for structured items (box plots, Gantt bars)."""
+        if tooltip is False or (tooltip is None and not self.tooltips):
+            return (None, None)
+        if tooltip is None or tooltip is True:
+            return (default_header, default_body)
+        if isinstance(tooltip, str):
+            return (None, tooltip.format(**info))
+        if callable(tooltip):
+            res = tooltip(info)
+            if res is None or res is False:
+                return (None, None)
+            if isinstance(res, tuple) and len(res) == 2:
+                return (None if res[0] is None else str(res[0]), None if res[1] is None else str(res[1]))
+            return (None, str(res))
+        if isinstance(tooltip, Sequence):
+            if index >= len(tooltip):
+                return (None, None)
+            entry = tooltip[index]
+            if entry is None or entry is False:
+                return (None, None)
+            if isinstance(entry, tuple) and len(entry) == 2:
+                return (None if entry[0] is None else str(entry[0]), None if entry[1] is None else str(entry[1]))
+            return (None, str(entry))
+        raise TypeError("tooltip must be a bool, format string, sequence, callable, or None")
+
+    def putMarker(self, x: Number, y: Number, marker_type: MarkerType = 'circle', size: Number = 1, color: Color = 'red', on_canvas: bool = True, *, tooltip: bool | str | tuple[str | None, str | None] | None = None) -> None:
         """Draw a circle, cross or square marker; invalid types raise ``ValueError``.
 
         Despite its name, ``on_canvas=True`` maps ``(x, y)`` from DATA space.
@@ -1428,6 +1682,7 @@ class Plot(Canvas):
         circles have radius ``5*size``, squares side ``9*size``, crosses span
         ``10*size`` user units. Marker sizes do not scale with data ranges.
         """
+        raw_x, raw_y = x, y
         if on_canvas:
             (x, y) = self.mapToCanvas(x, y)
         if marker_type == 'circle':
@@ -1444,6 +1699,17 @@ class Plot(Canvas):
             self.contents.append(f'<use xlink:href="#square" transform="translate({x:.4f} {y:.4f}) scale({size:.4f} {size:.4f})" stroke="none" fill="{color}"/>')
         else:
             raise ValueError(f"invalid marker type {marker_type}: supported markers are: circle, cross, square")
+
+        if tooltip is False or (tooltip is None and (not on_canvas or not self.tooltips)):
+            return
+        mark_cls = "sf-mark sf-lpt" if self._line_markers else "sf-mark"
+        pt_xy = (float(x), float(y))
+        if tooltip is None or tooltip is True:
+            self._tagLast(f"x: {self._formatAxisValue('x', raw_x)}\ny: {self._formatAxisValue('y', raw_y)}", color=color, cls=mark_cls, series_id=self._active_series_id, xy=pt_xy)
+        elif isinstance(tooltip, tuple) and len(tooltip) == 2:
+            self._tagLast(None if tooltip[1] is None else str(tooltip[1]), header=None if tooltip[0] is None else str(tooltip[0]), color=color, cls=mark_cls, series_id=self._active_series_id, xy=pt_xy)
+        else:
+            self._tagLast(str(tooltip), color=color, cls=mark_cls, series_id=self._active_series_id, xy=pt_xy)
 
     def _axisOverhang(self, directed: bool, thickness: Number, arrow_size: Number = 1, arrow_style: ArrowStyle | None = None) -> float:
         """How far an axis runs past the plot area: ``style.axis_gap`` plus the head length."""
@@ -1494,6 +1760,7 @@ class Plot(Canvas):
         sin_t, cos_t = np.sin(theta), abs(np.cos(theta))
         extent = offset
         for x, label in labels:
+            self._recordTickLabel('x', x, label)
             (x_tick, y_tick) = self.mapToCanvas(x, self._y)
             w, h = self._blockSize(label, size)
             if abs(sin_t) < 1e-9:
@@ -1533,6 +1800,7 @@ class Plot(Canvas):
         sin_t, cos_t = abs(np.sin(theta)), abs(np.cos(theta))
         extent = offset
         for y, label in labels:
+            self._recordTickLabel('y', y, label)
             (x_tick, y_tick) = self.mapToCanvas(self._x, y)
             w, h = self._blockSize(label, size)
             if sin_t < 1e-9:
@@ -1548,7 +1816,7 @@ class Plot(Canvas):
                     self.addLine(y1 = y_tick, y2 = y_tick, x1 = self.O_x, x2 = self.width - self.m_x, color = self.style.grid_color, thickness = 1, dashed = True, opacity = 0.45)
         self._recordTickExtent('y', extent)
 
-    def addBar(self, x: Number, y: Number, bar_width: Number, _y: Number = 0, bar_color: Color = "orange", opacity: Number = 1, border: Color = "none", thickness: Number = 1, corner_radius: Number = 0) -> None:
+    def addBar(self, x: Number, y: Number, bar_width: Number, _y: Number = 0, bar_color: Color = "orange", opacity: Number = 1, border: Color = "none", thickness: Number = 1, corner_radius: Number = 0, *, tooltip: bool | str | tuple[str | None, str | None] | None = None) -> None:
         """Draw a vertical bar centered at data x, between data ``_y`` and ``y``.
 
         ``bar_width`` and ``corner_radius`` are in canvas units, not data units;
@@ -1561,8 +1829,21 @@ class Plot(Canvas):
         top = min(y1, y2)
         height = abs(y1 - y2)
         self.addRectangle(height=height, width=bar_width, x=(x1 - bar_width / 2), y=top, color=bar_color, border=border, thickness=thickness, opacity=opacity, corner_radius=corner_radius)
+        if tooltip is False or (tooltip is None and not self.tooltips):
+            return
+        if tooltip is None or tooltip is True:
+            x_lbl = self._formatAxisValue("x", x)
+            y_lbl = self._formatAxisValue("y", y)
+            base_f = float(_y)
+            has_base = abs(base_f) > 1e-12 and abs(base_f - float(self._y)) > 1e-12
+            body = f"x: {x_lbl}\ny: {y_lbl}\nbase: {_format_tooltip_number(base_f)}" if has_base else f"x: {x_lbl}\ny: {y_lbl}"
+            self._tagLast(body, color=bar_color)
+        elif isinstance(tooltip, tuple) and len(tooltip) == 2:
+            self._tagLast(None if tooltip[1] is None else str(tooltip[1]), header=None if tooltip[0] is None else str(tooltip[0]), color=bar_color)
+        else:
+            self._tagLast(str(tooltip), color=bar_color)
 
-    def addHorizontalBar(self, y: Number, x_end: Number, bar_height: Number, x_start: Number = 0, bar_color: Color = "orange", opacity: Number = 1, border: Color = "none", thickness: Number = 1, corner_radius: Number = 0) -> None:
+    def addHorizontalBar(self, y: Number, x_end: Number, bar_height: Number, x_start: Number = 0, bar_color: Color = "orange", opacity: Number = 1, border: Color = "none", thickness: Number = 1, corner_radius: Number = 0, *, tooltip: bool | str | tuple[str | None, str | None] | None = None) -> None:
         """Draw a horizontal bar centered at data y, between data ``x_start`` and ``x_end``.
 
         ``bar_height`` and ``corner_radius`` are in canvas units, not data units;
@@ -1575,6 +1856,18 @@ class Plot(Canvas):
         left = min(x1, x2)
         width = abs(x2 - x1)
         self.addRectangle(height=bar_height, width=width, x=left, y=(y1 - bar_height / 2), color=bar_color, border=border, thickness=thickness, opacity=opacity, corner_radius=corner_radius)
+        if tooltip is False or (tooltip is None and not self.tooltips):
+            return
+        if tooltip is None or tooltip is True:
+            y_lbl = self._formatAxisValue("y", y)
+            x1_lbl = self._formatAxisValue("x", x_start)
+            x2_lbl = self._formatAxisValue("x", x_end)
+            body = f"y: {y_lbl}\nx: {x1_lbl} \u2013 {x2_lbl}" if abs(float(x_start)) > 1e-12 else f"y: {y_lbl}\nx: {x2_lbl}"
+            self._tagLast(body, color=bar_color)
+        elif isinstance(tooltip, tuple) and len(tooltip) == 2:
+            self._tagLast(None if tooltip[1] is None else str(tooltip[1]), header=None if tooltip[0] is None else str(tooltip[0]), color=bar_color)
+        else:
+            self._tagLast(str(tooltip), color=bar_color)
 
     def addAxisLabels(self, xlabel: str | None = None, ylabel: str | None = None, xsize: Number | None = None, ysize: Number | None = None, color: Color | None = None, xpad: Number | None = None, ypad: Number | None = None, xrot: Number = 0, yrot: Number = 0, xlatex: bool = False, ylatex: bool = False) -> None:
         """Add optional x- and y-axis labels.
@@ -1631,7 +1924,7 @@ class Plot(Canvas):
         else:
             self.addText(title, x_mid, y, color=color, size=size, baseline="auto", anchor="middle")
 
-    def addPlot(self, x: Iterable[Number], y: Iterable[Number], color: Color | None = None, thickness: Number = 1, interp: bool = False, opacity: Number = 1, dashed: bool = False, label: str | None = None, *, step: Literal["post", "pre", "mid"] | None = None) -> None:
+    def addPlot(self, x: Iterable[Number], y: Iterable[Number], color: Color | None = None, thickness: Number = 1, interp: bool = False, opacity: Number = 1, dashed: bool = False, label: str | None = None, *, step: Literal["post", "pre", "mid"] | None = None, tooltip: TooltipSpec = None) -> None:
         """Draw paired data with straight segments, steps or an interpolating spline.
 
         ``interp=True`` fits a cubic spline and may overshoot. ``step`` may be
@@ -1641,60 +1934,92 @@ class Plot(Canvas):
         required. Iterables are consumed with ``zip``: extra values in a longer
         input are ignored. Data is neither clipped nor autoscaled. A non-None
         ``label`` registers an entry for :meth:`addLegend`.
+
+        ``tooltip`` controls interactive HTML hover labels per data vertex:
+        ``None``/``True`` shows automatic ``(x, y)`` values, ``False`` disables
+        them, a format string (e.g. ``"{y:.2f} at {x}"``) formats each point,
+        a sequence supplies one string per point, or ``callable(x, y) -> str``.
         """
         if step is not None and interp:
             raise ValueError("step cannot be combined with interp=True")
         if step not in (None, "post", "pre", "mid"):
             raise ValueError(f"invalid step mode {step!r}: supported modes are 'post', 'pre', 'mid'")
+        tip_spec = self._materializeTooltipSeq(tooltip)
         color = self.nextColor() if color is None else color
-        pairs = [(float(a), float(b)) for (a, b) in zip(x, y)]
-        if step is not None and len(pairs) >= 2:
+        orig_pairs = list(zip(x, y))
+        raw_pairs = [(float(a), float(b)) for (a, b) in orig_pairs]
+        pairs = raw_pairs
+        if step is not None and len(raw_pairs) >= 2:
             expanded: list[tuple[float, float]] = []
             if step == "post":
-                for (x0, y0), (x1, _) in zip(pairs[:-1], pairs[1:]):
+                for (x0, y0), (x1, _) in zip(raw_pairs[:-1], raw_pairs[1:]):
                     expanded.append((x0, y0))
                     expanded.append((x1, y0))
-                expanded.append(pairs[-1])
+                expanded.append(raw_pairs[-1])
             elif step == "pre":
-                expanded.append(pairs[0])
-                for (x0, _), (x1, y1) in zip(pairs[:-1], pairs[1:]):
+                expanded.append(raw_pairs[0])
+                for (x0, _), (x1, y1) in zip(raw_pairs[:-1], raw_pairs[1:]):
                     expanded.append((x0, y1))
                     expanded.append((x1, y1))
             elif step == "mid":
-                expanded.append(pairs[0])
-                for (x0, y0), (x1, y1) in zip(pairs[:-1], pairs[1:]):
+                expanded.append(raw_pairs[0])
+                for (x0, y0), (x1, y1) in zip(raw_pairs[:-1], raw_pairs[1:]):
                     xm = 0.5 * (x0 + x1)
                     expanded.append((xm, y0))
                     expanded.append((xm, y1))
-                expanded.append(pairs[-1])
+                expanded.append(raw_pairs[-1])
             pairs = expanded
 
         arr = [self.mapToCanvas(a, b) for (a, b) in pairs]
-
+        sid = self._nextSeriesId()
+        before_stroke = len(self.contents)
         if interp:
             self.addCurve(arr, color, thickness, opacity=opacity, dashed=dashed)
         else:
             self.addLinePath(arr, color, thickness, opacity=opacity, dashed=dashed)
+        self._tagAttrLast(f' data-sf-s="{sid}"', count=len(self.contents) - before_stroke)
+
+        if tip_spec is not False and (tip_spec is not None or self.tooltips):
+            hit_r = max(4.5, min(7.0, float(thickness) * 1.2 + 2.5))
+            hit_fill = self.style.ink_color if color == "none" else color
+            for i, ((ox, oy), (xi, yi)) in enumerate(zip(orig_pairs, raw_pairs)):
+                hdr, body = self._resolvePointTooltip(tip_spec, i, ox, oy, label=label)
+                if body:
+                    (cx, cy) = self.mapToCanvas(xi, yi)
+                    attrs = _tooltip_attrs(body, header=hdr, color=color, cls="sf-hit", series_id=sid, xy=(float(cx), float(cy)))
+                    self.contents.append(f'<circle cx="{cx:.4f}" cy="{cy:.4f}" r="{hit_r:.2f}" fill="{hit_fill}" fill-opacity="0" stroke="none"{attrs}/>')
 
         if label is not None:
-            self.legend_items.append((label, {'type': 'plot', 'color': color, 'thickness': thickness, 'opacity': opacity, 'dashed': dashed}))
+            self.legend_items.append((label, {'type': 'plot', 'color': color, 'thickness': thickness, 'opacity': opacity, 'dashed': dashed, 'sid': sid}))
     
-    def addScatterPlot(self, x: Iterable[Number], y: Iterable[Number], color: Color | None = None, marker_type: MarkerType = "circle", marker_scale: Number = 1, label: str | None = None) -> None:
+    def addScatterPlot(self, x: Iterable[Number], y: Iterable[Number], color: Color | None = None, marker_type: MarkerType = "circle", marker_scale: Number = 1, label: str | None = None, *, tooltip: TooltipSpec = None) -> None:
         """Draw circle/cross/square markers at paired data coordinates.
 
         ``marker_scale`` multiplies user-unit marker size (see :meth:`putMarker`)
         independently of data ranges. Inputs are consumed with ``zip``;
         unmatched trailing values are ignored. A non-None ``label`` registers
-        a legend entry.
+        a legend entry. ``tooltip`` customizes or disables per-point hover text
+        (same forms as :meth:`addPlot`).
         """
+        tip_spec = self._materializeTooltipSeq(tooltip)
         color = self.nextColor() if color is None else color
-        for (a, b) in zip(x, y):
-            self.putMarker(a, b, marker_type, marker_scale, color)
+        prev_sid = self._active_series_id
+        sid = prev_sid if prev_sid is not None else self._nextSeriesId()
+        self._active_series_id = sid
+        try:
+            for i, (a, b) in enumerate(zip(x, y)):
+                hdr, body = self._resolvePointTooltip(tip_spec, i, a, b, label=label)
+                before_m = len(self.contents)
+                self.putMarker(float(a), float(b), marker_type, marker_scale, color, tooltip=(hdr, body) if body else False)
+                if not body:
+                    self._tagAttrLast(f' data-sf-s="{sid}"', count=len(self.contents) - before_m)
+        finally:
+            self._active_series_id = prev_sid
         
         if label is not None:
-            self.legend_items.append((label, {'type': 'scatter', 'color': color, 'marker_type': marker_type, 'marker_scale': marker_scale}))
+            self.legend_items.append((label, {'type': 'scatter', 'color': color, 'marker_type': marker_type, 'marker_scale': marker_scale, 'sid': sid}))
     
-    def addBarPlot(self, x: Iterable[Number], y: Iterable[Number], _y: Iterable[Number] | Number | None = None, color: Color | None = None, bar_width: Number = 20, label: str | None = None, *, opacity: Number = 1, border: Color = "none", thickness: Number = 1, corner_radius: Number = 0) -> None:
+    def addBarPlot(self, x: Iterable[Number], y: Iterable[Number], _y: Iterable[Number] | Number | None = None, color: Color | None = None, bar_width: Number = 20, label: str | None = None, *, opacity: Number = 1, border: Color = "none", thickness: Number = 1, corner_radius: Number = 0, tooltip: TooltipSpec = None) -> None:
         """Draw data-space bars with a fixed canvas-unit ``bar_width``.
 
         ``_y`` supplies either a scalar baseline (e.g. ``_y=0`` for diverging
@@ -1702,24 +2027,41 @@ class Plot(Canvas):
         baseline is the lower y-range endpoint ``self._y``. Both ``y >= _y``
         and ``y < _y`` are normalized automatically. Inputs are zipped,
         truncating to the shortest. A non-None ``label`` registers a legend
-        entry. See :meth:`addBar`.
+        entry. ``tooltip`` customizes or disables per-bar hover text. See :meth:`addBar`.
         """
+        tip_spec = self._materializeTooltipSeq(tooltip)
         color = self.nextColor() if color is None else color
+        sid = self._nextSeriesId()
         if _y is None:
-            for (a, b) in zip(x, y):
-                self.addBar(a, b, bar_width, bar_color=color, _y=self._y, opacity=opacity, border=border, thickness=thickness, corner_radius=corner_radius)
+            triples = [(a, b, self._y) for (a, b) in zip(x, y)]
         elif isinstance(_y, (int, float, np.number)):
-            base = float(_y)
-            for (a, b) in zip(x, y):
-                self.addBar(a, b, bar_width, bar_color=color, _y=base, opacity=opacity, border=border, thickness=thickness, corner_radius=corner_radius)
+            triples = [(a, b, _y) for (a, b) in zip(x, y)]
         else:
-            for (a, b, c) in zip(x, y, _y):
-                self.addBar(a, b, bar_width, bar_color=color, _y=c, opacity=opacity, border=border, thickness=thickness, corner_radius=corner_radius)
+            triples = list(zip(x, y, _y))
+
+        for i, (oa, ob, obase) in enumerate(triples):
+            fa, fb, base = float(oa), float(ob), float(obase)
+            x_lbl = self._formatAxisValue("x", fa)
+            y_lbl = self._formatAxisValue("y", fb)
+            has_base = abs(base) > 1e-12 and abs(base - float(self._y)) > 1e-12
+            default_body = f"x: {x_lbl}\ny: {y_lbl}\nbase: {_format_tooltip_number(base)}" if has_base else f"x: {x_lbl}\ny: {y_lbl}"
+            hdr, body = self._resolvePointTooltip(
+                tip_spec,
+                i,
+                oa,
+                ob,
+                label=label,
+                default_body=default_body,
+                extra={"base": self._unwrapNum(obase), "height": self._unwrapNum(ob) - self._unwrapNum(obase)},
+            )
+            before_b = len(self.contents)
+            self.addBar(fa, fb, bar_width, bar_color=color, _y=base, opacity=opacity, border=border, thickness=thickness, corner_radius=corner_radius, tooltip=(hdr, body) if body else False)
+            self._tagAttrLast(f' data-sf-s="{sid}"', count=len(self.contents) - before_b)
 
         if label is not None:
-            self.legend_items.append((label, {'type': 'bar', 'marker_type': 'square', 'marker_scale': 1, 'color': color}))
+            self.legend_items.append((label, {'type': 'bar', 'marker_type': 'square', 'marker_scale': 1, 'color': color, 'sid': sid}))
 
-    def addFillBetween(self, x: Iterable[Number], y1: Iterable[Number], y2: Iterable[Number] | Number = 0, color: Color | None = None, opacity: Number = 0.2, border: Color = "none", thickness: Number = 1, label: str | None = None) -> None:
+    def addFillBetween(self, x: Iterable[Number], y1: Iterable[Number], y2: Iterable[Number] | Number = 0, color: Color | None = None, opacity: Number = 0.2, border: Color = "none", thickness: Number = 1, label: str | None = None, *, tooltip: bool | str | None = None) -> None:
         """Shade the data-space region between ``(x, y1)`` and ``(x, y2)``.
 
         ``y2`` may be an iterable of values paired with ``x`` or a scalar
@@ -1738,13 +2080,25 @@ class Plot(Canvas):
         if n < 2:
             raise ValueError("addFillBetween requires at least 2 points")
         color = self.nextColor() if color is None else color
+        sid = self._nextSeriesId()
         upper = [self.mapToCanvas(xs[i], y1s[i]) for i in range(n)]
         lower = [self.mapToCanvas(xs[i], y2s[i]) for i in range(n - 1, -1, -1)]
         self.addPolygon(upper + lower, color=color, border=border, thickness=thickness, opacity=opacity)
+        if not (tooltip is False or (tooltip is None and not self.tooltips)):
+            if isinstance(tooltip, str):
+                self._tagLast(tooltip, color=color, cls="sf-mark sf-band", series_id=sid)
+            elif tooltip is True or label is not None:
+                lo_v = min(min(y1s[:n]), min(y2s[:n]))
+                hi_v = max(max(y1s[:n]), max(y2s[:n]))
+                self._tagLast(f"y: {_format_tooltip_number(lo_v)} \u2013 {_format_tooltip_number(hi_v)}", header=label, color=color, cls="sf-mark sf-band", series_id=sid)
+            else:
+                self._tagAttrLast(f' data-sf-s="{sid}"')
+        else:
+            self._tagAttrLast(f' data-sf-s="{sid}"')
         if label is not None:
-            self.legend_items.append((label, {'type': 'bar', 'marker_type': 'square', 'marker_scale': 1, 'color': color}))
+            self.legend_items.append((label, {'type': 'bar', 'marker_type': 'square', 'marker_scale': 1, 'color': color, 'sid': sid}))
 
-    def addHLine(self, y: Number, x_min: Number | None = None, x_max: Number | None = None, color: Color | None = None, thickness: Number = 1.5, dashed: bool = True, opacity: Number = 1, label: str | None = None) -> None:
+    def addHLine(self, y: Number, x_min: Number | None = None, x_max: Number | None = None, color: Color | None = None, thickness: Number = 1.5, dashed: bool = True, opacity: Number = 1, label: str | None = None, *, tooltip: bool | str | None = None) -> None:
         """Draw a horizontal data-space reference line at ``y``.
 
         ``x_min`` and ``x_max`` default to the plot's full x-range endpoints;
@@ -1752,15 +2106,24 @@ class Plot(Canvas):
         A non-None ``label`` registers a line entry in :meth:`addLegend`.
         """
         color = self.style.ink_color if color is None else color
+        sid = self._nextSeriesId()
         x0 = self._x if x_min is None else x_min
         x1 = self.x_ if x_max is None else x_max
         (cx0, cy) = self.mapToCanvas(x0, y)
         (cx1, _) = self.mapToCanvas(x1, y)
         self.addLine(cx0, cy, cx1, cy, color=color, thickness=thickness, dashed=dashed, opacity=opacity)
+        if not (tooltip is False or (tooltip is None and not self.tooltips)):
+            y_lbl = self._formatAxisValue("y", y)
+            if tooltip is None or tooltip is True:
+                self._tagLast(f"y: {y_lbl}", header=label, color=color, series_id=sid)
+            else:
+                self._tagLast(tooltip.format(y=self._unwrapNum(y), y_label=y_lbl, label=label or ""), color=color, series_id=sid)
+        else:
+            self._tagAttrLast(f' data-sf-s="{sid}"')
         if label is not None:
-            self.legend_items.append((label, {'type': 'plot', 'color': color, 'thickness': thickness, 'opacity': opacity, 'dashed': dashed}))
+            self.legend_items.append((label, {'type': 'plot', 'color': color, 'thickness': thickness, 'opacity': opacity, 'dashed': dashed, 'sid': sid}))
 
-    def addVLine(self, x: Number, y_min: Number | None = None, y_max: Number | None = None, color: Color | None = None, thickness: Number = 1.5, dashed: bool = True, opacity: Number = 1, label: str | None = None) -> None:
+    def addVLine(self, x: Number, y_min: Number | None = None, y_max: Number | None = None, color: Color | None = None, thickness: Number = 1.5, dashed: bool = True, opacity: Number = 1, label: str | None = None, *, tooltip: bool | str | None = None) -> None:
         """Draw a vertical data-space reference line at ``x``.
 
         ``y_min`` and ``y_max`` default to the plot's full y-range endpoints;
@@ -1768,13 +2131,22 @@ class Plot(Canvas):
         A non-None ``label`` registers a line entry in :meth:`addLegend`.
         """
         color = self.style.ink_color if color is None else color
+        sid = self._nextSeriesId()
         y0 = self._y if y_min is None else y_min
         y1 = self.y_ if y_max is None else y_max
         (cx, cy0) = self.mapToCanvas(x, y0)
         (_, cy1) = self.mapToCanvas(x, y1)
         self.addLine(cx, cy0, cx, cy1, color=color, thickness=thickness, dashed=dashed, opacity=opacity)
+        if not (tooltip is False or (tooltip is None and not self.tooltips)):
+            x_lbl = self._formatAxisValue("x", x)
+            if tooltip is None or tooltip is True:
+                self._tagLast(f"x: {x_lbl}", header=label, color=color, series_id=sid)
+            else:
+                self._tagLast(tooltip.format(x=self._unwrapNum(x), x_label=x_lbl, label=label or ""), color=color, series_id=sid)
+        else:
+            self._tagAttrLast(f' data-sf-s="{sid}"')
         if label is not None:
-            self.legend_items.append((label, {'type': 'plot', 'color': color, 'thickness': thickness, 'opacity': opacity, 'dashed': dashed}))
+            self.legend_items.append((label, {'type': 'plot', 'color': color, 'thickness': thickness, 'opacity': opacity, 'dashed': dashed, 'sid': sid}))
 
     @staticmethod
     def _normalizeErrors(err: Any, count: int) -> tuple[list[float], list[float]] | None:
@@ -1792,7 +2164,7 @@ class Plot(Canvas):
         vals = [abs(float(v)) for v in err_list][:count]
         return vals, vals
 
-    def addErrorBars(self, x: Iterable[Number], y: Iterable[Number], yerr: Iterable[Number] | Sequence[Iterable[Number]] | Number | None = None, xerr: Iterable[Number] | Sequence[Iterable[Number]] | Number | None = None, color: Color | None = None, thickness: Number = 1.5, cap_size: Number = 6, opacity: Number = 1) -> None:
+    def addErrorBars(self, x: Iterable[Number], y: Iterable[Number], yerr: Iterable[Number] | Sequence[Iterable[Number]] | Number | None = None, xerr: Iterable[Number] | Sequence[Iterable[Number]] | Number | None = None, color: Color | None = None, thickness: Number = 1.5, cap_size: Number = 6, opacity: Number = 1, *, tooltip: TooltipSpec = None) -> None:
         """Draw vertical and/or horizontal error bars at paired data points ``(x, y)``.
 
         ``yerr`` and ``xerr`` each accept a scalar symmetric error, a 1D
@@ -1800,34 +2172,65 @@ class Plot(Canvas):
         of asymmetric magnitudes. ``cap_size`` sets the total cap length in
         canvas units (``0`` omits caps). ``color`` defaults to ``style.ink_color``.
         """
+        tip_spec = self._materializeTooltipSeq(tooltip)
         color = self.style.ink_color if color is None else color
-        pts = [(float(a), float(b)) for (a, b) in zip(x, y)]
+        orig_pts = list(zip(x, y))
+        pts = [(float(a), float(b)) for (a, b) in orig_pts]
         n = len(pts)
         y_bounds = self._normalizeErrors(yerr, n)
         x_bounds = self._normalizeErrors(xerr, n)
         half_cap = cap_size / 2
 
+        resolved_tips: list[tuple[str | None, str | None]] = []
+        for i, ((ox, oy), (xi, yi)) in enumerate(zip(orig_pts, pts)):
+            x_lbl = self._formatAxisValue("x", xi)
+            y_lbl = self._formatAxisValue("y", yi)
+            x_line = f"x: {x_lbl}"
+            y_line = f"y: {y_lbl}"
+            extra: dict[str, Any] = {}
+            if x_bounds is not None and i < len(x_bounds[0]) and i < len(x_bounds[1]):
+                dx_lo, dx_hi = x_bounds[0][i], x_bounds[1][i]
+                extra["xerr_low"], extra["xerr_high"] = dx_lo, dx_hi
+                if abs(dx_lo - dx_hi) <= 1e-12:
+                    x_line += f" \u00b1 {_format_tooltip_number(dx_lo)}"
+                else:
+                    x_line += f" (-{_format_tooltip_number(dx_lo)}, +{_format_tooltip_number(dx_hi)})"
+            if y_bounds is not None and i < len(y_bounds[0]) and i < len(y_bounds[1]):
+                dy_lo, dy_hi = y_bounds[0][i], y_bounds[1][i]
+                extra["yerr_low"], extra["yerr_high"] = dy_lo, dy_hi
+                if abs(dy_lo - dy_hi) <= 1e-12:
+                    y_line += f" \u00b1 {_format_tooltip_number(dy_lo)}"
+                else:
+                    y_line += f" (-{_format_tooltip_number(dy_lo)}, +{_format_tooltip_number(dy_hi)})"
+            resolved_tips.append(self._resolvePointTooltip(tip_spec, i, ox, oy, default_body=f"{x_line}\n{y_line}", extra=extra))
+
         if y_bounds is not None:
             y_lo, y_hi = y_bounds
-            for (xi, yi), dlo, dhi in zip(pts, y_lo, y_hi):
+            for i, ((xi, yi), dlo, dhi) in enumerate(zip(pts, y_lo, y_hi)):
+                before = len(self.contents)
                 (cx, cy_lo) = self.mapToCanvas(xi, yi - dlo)
                 (_, cy_hi) = self.mapToCanvas(xi, yi + dhi)
                 self.addLine(cx, cy_lo, cx, cy_hi, color=color, thickness=thickness, opacity=opacity)
                 if cap_size > 0:
                     self.addLine(cx - half_cap, cy_lo, cx + half_cap, cy_lo, color=color, thickness=thickness, opacity=opacity)
                     self.addLine(cx - half_cap, cy_hi, cx + half_cap, cy_hi, color=color, thickness=thickness, opacity=opacity)
+                hdr, body = resolved_tips[i]
+                self._tagLast(body, header=hdr, color=color, count=len(self.contents) - before)
 
         if x_bounds is not None:
             x_lo, x_hi = x_bounds
-            for (xi, yi), dlo, dhi in zip(pts, x_lo, x_hi):
+            for i, ((xi, yi), dlo, dhi) in enumerate(zip(pts, x_lo, x_hi)):
+                before = len(self.contents)
                 (cx_lo, cy) = self.mapToCanvas(xi - dlo, yi)
                 (cx_hi, _) = self.mapToCanvas(xi + dhi, yi)
                 self.addLine(cx_lo, cy, cx_hi, cy, color=color, thickness=thickness, opacity=opacity)
                 if cap_size > 0:
                     self.addLine(cx_lo, cy - half_cap, cx_lo, cy + half_cap, color=color, thickness=thickness, opacity=opacity)
                     self.addLine(cx_hi, cy - half_cap, cx_hi, cy + half_cap, color=color, thickness=thickness, opacity=opacity)
+                hdr, body = resolved_tips[i]
+                self._tagLast(body, header=hdr, color=color, count=len(self.contents) - before)
 
-    def addBoxPlot(self, data: Sequence[Sequence[Number] | dict[str, Any]], positions: Sequence[Number] | None = None, *, box_width: Number = 28, color: Color | Sequence[Color] | None = None, border: Color = "#1e293b", thickness: Number = 1.5, opacity: Number = 0.78, median_color: Color | None = None, whisker_scale: Number = 1.5, cap_width: Number | None = None, show_outliers: bool = True, show_means: bool = False, labels: Sequence[str] | None = None, grid: bool = False, label: str | None = None) -> None:
+    def addBoxPlot(self, data: Sequence[Sequence[Number] | dict[str, Any]], positions: Sequence[Number] | None = None, *, box_width: Number = 28, color: Color | Sequence[Color] | None = None, border: Color = "#1e293b", thickness: Number = 1.5, opacity: Number = 0.78, median_color: Color | None = None, whisker_scale: Number = 1.5, cap_width: Number | None = None, show_outliers: bool = True, show_means: bool = False, labels: Sequence[str] | None = None, grid: bool = False, label: str | None = None, tooltip: TooltipSpec = None) -> None:
         """Draw box-and-whisker distributions at ``positions`` along the x axis.
 
         Each entry in ``data`` is either a 1D sample sequence (from which the
@@ -1840,11 +2243,14 @@ class Plot(Canvas):
         ``color`` may be ``None`` (takes one color from the plot palette),
         ``"cycle"`` (advances the palette per box), a single color string, or a
         sequence of colors per box. Passing ``labels`` also draws categorical
-        x-axis ticks at ``positions``.
+        x-axis ticks at ``positions``. ``tooltip`` customizes or disables hover
+        summaries (format string using ``label``, ``median``, ``q1``, ``q3``,
+        ``iqr``, ``whislo``, ``whishi``, ``mean``; sequence; or ``callable(stats_dict)``).
         """
         n = len(data)
         if n == 0:
             return
+        tip_spec = self._materializeTooltipSeq(tooltip)
         if positions is None:
             if self._x <= 0 and abs(self.x_ - n) < 1e-9:
                 pos_list = [i + 0.5 for i in range(n)]
@@ -1871,6 +2277,9 @@ class Plot(Canvas):
 
         cap_w = box_width * 0.5 if cap_width is None else cap_width
         med_col = border if median_color is None else median_color
+        tips_active = tip_spec is not False and (tip_spec is not None or self.tooltips)
+        sid = self._nextSeriesId()
+        before_all_boxes = len(self.contents)
 
         for i, (item, x_pos) in enumerate(zip(data, pos_list)):
             b_color = box_colors[i]
@@ -1896,12 +2305,39 @@ class Plot(Canvas):
                 fliers = [float(v) for v in arr[(arr < lo_fence) | (arr > hi_fence)]]
                 mean_val = float(np.mean(arr))
 
+            has_lbl = labels is not None and i < len(labels)
+            box_name = str(labels[i]) if has_lbl else self._formatAxisValue("x", x_pos)
+            default_hdr = f"{label} \u00b7 {box_name}" if (label and has_lbl) else (box_name if has_lbl else (label or f"x = {box_name}"))
+            summary_lines = [
+                f"median: {_format_tooltip_number(med)}",
+                f"Q1 \u2013 Q3: {_format_tooltip_number(q1)} \u2013 {_format_tooltip_number(q3)}",
+                f"whiskers: {_format_tooltip_number(wlo)} \u2013 {_format_tooltip_number(whi)}",
+            ]
+            if mean_val is not None and show_means:
+                summary_lines.append(f"mean: {_format_tooltip_number(mean_val)}")
+            stats_info = {
+                "i": i,
+                "x": x_pos,
+                "label": box_name,
+                "series": label or "",
+                "q1": q1,
+                "median": med,
+                "q3": q3,
+                "iqr": q3 - q1,
+                "whislo": wlo,
+                "whishi": whi,
+                "mean": mean_val,
+                "outliers": len(fliers),
+            }
+            box_hdr, box_body = self._resolveItemTooltip(tip_spec, i, stats_info, default_hdr, "\n".join(summary_lines))
+
             (cx, y_q1) = self.mapToCanvas(x_pos, q1)
             (_, y_q3) = self.mapToCanvas(x_pos, q3)
             (_, y_med) = self.mapToCanvas(x_pos, med)
             (_, y_wlo) = self.mapToCanvas(x_pos, wlo)
             (_, y_whi) = self.mapToCanvas(x_pos, whi)
 
+            before_box = len(self.contents)
             # Whiskers and caps
             self.addLine(cx, y_q1, cx, y_wlo, color=border, thickness=thickness)
             self.addLine(cx, y_q3, cx, y_whi, color=border, thickness=thickness)
@@ -1914,24 +2350,33 @@ class Plot(Canvas):
             box_h = max(abs(y_q1 - y_q3), 1.0)
             self.addRectangle(height=box_h, width=box_width, x=cx - box_width / 2, y=top, color=b_color, border=border, thickness=thickness, opacity=opacity, corner_radius=2)
             self.addLine(cx - box_width / 2, y_med, cx + box_width / 2, y_med, color=med_col, thickness=round(thickness * 1.4, 2))
+            self._tagLast(box_body, header=box_hdr, color=b_color, count=len(self.contents) - before_box)
 
             if show_means and mean_val is not None:
                 (_, y_mean) = self.mapToCanvas(x_pos, mean_val)
                 self.addCircle(cx, y_mean, 3.5, color="white", border=border, thickness=thickness)
+                if tips_active:
+                    m_hdr = f"{box_name} (mean)" if has_lbl else (f"{label} (mean)" if label else "mean")
+                    self._tagLast(f"x: {box_name}\nmean: {_format_tooltip_number(mean_val)}", header=m_hdr, color=b_color)
 
             if show_outliers and fliers:
                 out_border = b_color if border == "none" else border
+                o_hdr = f"{box_name} (outlier)" if has_lbl else (f"{label} (outlier)" if label else "outlier")
                 for out_v in fliers:
                     (_, y_out) = self.mapToCanvas(x_pos, out_v)
                     self.addCircle(cx, y_out, 3.5, color="none", border=out_border, thickness=max(1.0, round(thickness * 0.85, 2)), opacity=0.85)
+                    if tips_active:
+                        self._tagLast(f"x: {box_name}\ny: {_format_tooltip_number(out_v)}", header=o_hdr, color=b_color)
+
+        self._tagAttrLast(f' data-sf-s="{sid}"', count=len(self.contents) - before_all_boxes)
 
         if labels is not None:
             self.addTicksX(list(zip(pos_list, labels)), grid=grid)
 
         if label is not None:
-            self.legend_items.append((label, {'type': 'bar', 'marker_type': 'square', 'marker_scale': 1, 'color': box_colors[0]}))
+            self.legend_items.append((label, {'type': 'bar', 'marker_type': 'square', 'marker_scale': 1, 'color': box_colors[0], 'sid': sid}))
 
-    def addGantt(self, tasks: Iterable[tuple[Any, ...] | dict[str, Any]], *, bar_height: Number = 22, color: Color | Sequence[Color] | None = None, opacity: Number = 0.9, border: Color = "none", thickness: Number = 1, corner_radius: Number = 4, show_labels: bool = True, text_color: Color | None = None, text_size: Number | None = None, grid: bool = True, show_durations: bool = False, label: str | None = None) -> None:
+    def addGantt(self, tasks: Iterable[tuple[Any, ...] | dict[str, Any]], *, bar_height: Number = 22, color: Color | Sequence[Color] | None = None, opacity: Number = 0.9, border: Color = "none", thickness: Number = 1, corner_radius: Number = 4, show_labels: bool = True, text_color: Color | None = None, text_size: Number | None = None, grid: bool = True, show_durations: bool = False, label: str | None = None, tooltip: TooltipSpec = None) -> None:
         """Draw a horizontal Gantt chart from task intervals.
 
         Each item in ``tasks`` can be:
@@ -1945,8 +2390,11 @@ class Plot(Canvas):
         Unique task names are ordered top-to-bottom automatically so the first
         task appears on the top row. When ``start == end``, a diamond milestone
         marker is drawn instead of a bar. When ``show_labels=True``, task names
-        are added as y-axis ticks via :meth:`addTicksY`.
+        are added as y-axis ticks via :meth:`addTicksY`. ``tooltip`` customizes
+        or disables hover cards (format string using ``name``/``task``, ``start``,
+        ``end``, ``duration``, ``progress``, ``text``; sequence; or ``callable(task_dict)``).
         """
+        tip_spec = self._materializeTooltipSeq(tooltip)
         parsed: list[dict[str, Any]] = []
         unique_names: list[str] = []
         for item in tasks:
@@ -2012,33 +2460,63 @@ class Plot(Canvas):
 
         annot_size = max(10, round(0.8 * (self.style.tick_size if text_size is None else text_size), 2))
         first_color = None
-        for entry in parsed:
+        sid = self._nextSeriesId()
+        before_gantt_bars = len(self.contents)
+        for idx, entry in enumerate(parsed):
             y_val = entry['row'] if entry['row'] is not None else name_to_y[entry['name']]
             t_color = entry['color'] if entry['color'] is not None else row_colors[entry['name']]
             if first_color is None:
                 first_color = t_color
             start, end = entry['start'], entry['end']
             prog = entry['progress']
+            dur = end - start
 
-            if abs(end - start) < 1e-9:
+            if abs(dur) < 1e-9:
+                default_lines = [f"milestone: {self._formatAxisValue('x', start)}"]
+            else:
+                default_lines = [
+                    f"range: {self._formatAxisValue('x', start)} \u2013 {self._formatAxisValue('x', end)}",
+                    f"duration: {_format_tooltip_number(abs(dur))}",
+                ]
+            if prog is not None:
+                default_lines.append(f"progress: {_format_tooltip_number(max(0.0, min(1.0, prog)) * 100)}%")
+            if entry['text'] is not None:
+                default_lines.append(f"note: {entry['text']}")
+
+            task_info = {
+                "i": idx,
+                "name": entry['name'],
+                "task": entry['name'],
+                "start": start,
+                "end": end,
+                "duration": dur,
+                "progress": prog,
+                "text": "" if entry['text'] is None else str(entry['text']),
+                "row": y_val,
+            }
+            t_hdr, t_body = self._resolveItemTooltip(tip_spec, idx, task_info, entry['name'] or label, "\n".join(default_lines))
+            bar_tip: bool | tuple[str | None, str | None] = (t_hdr, t_body) if t_body else False
+
+            if abs(dur) < 1e-9:
                 # Milestone diamond
                 (cx, cy) = self.mapToCanvas(start, y_val)
                 r = bar_height * 0.45
                 pts = [(cx, cy - r), (cx + r, cy), (cx, cy + r), (cx - r, cy)]
                 self.addPolygon(pts, color=t_color, border=border if border != "none" else "white", thickness=max(1.0, thickness), opacity=opacity)
+                self._tagLast(t_body, header=t_hdr, color=t_color)
             elif prog is not None:
                 prog_clamped = max(0.0, min(1.0, prog))
-                self.addHorizontalBar(y_val, end, bar_height, x_start=start, bar_color=t_color, opacity=round(opacity * 0.35, 3), border=border, thickness=thickness, corner_radius=corner_radius)
+                self.addHorizontalBar(y_val, end, bar_height, x_start=start, bar_color=t_color, opacity=round(opacity * 0.35, 3), border=border, thickness=thickness, corner_radius=corner_radius, tooltip=bar_tip)
                 if prog_clamped > 0:
                     p_end = start + prog_clamped * (end - start)
-                    self.addHorizontalBar(y_val, p_end, bar_height, x_start=start, bar_color=t_color, opacity=opacity, border="none", corner_radius=corner_radius)
+                    self.addHorizontalBar(y_val, p_end, bar_height, x_start=start, bar_color=t_color, opacity=opacity, border="none", corner_radius=corner_radius, tooltip=bar_tip)
             else:
-                self.addHorizontalBar(y_val, end, bar_height, x_start=start, bar_color=t_color, opacity=opacity, border=border, thickness=thickness, corner_radius=corner_radius)
+                self.addHorizontalBar(y_val, end, bar_height, x_start=start, bar_color=t_color, opacity=opacity, border=border, thickness=thickness, corner_radius=corner_radius, tooltip=bar_tip)
 
             note = entry['text']
-            if note is None and show_durations and abs(end - start) >= 1e-9:
-                dur = abs(end - start)
-                note = f"{int(round(dur))}" if abs(dur - round(dur)) < 1e-9 else f"{dur:g}"
+            if note is None and show_durations and abs(dur) >= 1e-9:
+                abs_dur = abs(dur)
+                note = f"{int(round(abs_dur))}" if abs(abs_dur - round(abs_dur)) < 1e-9 else f"{abs_dur:g}"
             if note is not None:
                 (x1, cy) = self.mapToCanvas(start, y_val)
                 (x2, _) = self.mapToCanvas(end, y_val)
@@ -2047,9 +2525,12 @@ class Plot(Canvas):
                     self.addText(str(note), 0.5 * (x1 + x2), cy, color="white", size=annot_size, baseline="middle", anchor="middle", style="bold")
                 else:
                     self.addText(str(note), max(x1, x2) + 6, cy, color=text_color, size=annot_size, baseline="middle", anchor="start")
+                self._tagLast(t_body, header=t_hdr, color=t_color)
+
+        self._tagAttrLast(f' data-sf-s="{sid}"', count=len(self.contents) - before_gantt_bars)
 
         if label is not None and first_color is not None:
-            self.legend_items.append((label, {'type': 'bar', 'marker_type': 'square', 'marker_scale': 1, 'color': first_color}))
+            self.legend_items.append((label, {'type': 'bar', 'marker_type': 'square', 'marker_scale': 1, 'color': first_color, 'sid': sid}))
     
     def _computeLegendPosition(self, legend_width: Number, legend_height: Number, anchor: LegendAnchor = 'NE') -> Point:
         """Place a legend by compass anchor inside the data rectangle."""
@@ -2143,14 +2624,39 @@ class Plot(Canvas):
             fit_width=True,
             valign="top",
         )
+        text_idx = len(self.contents) - 1
+        text_elem = self.contents[text_idx]
+        if len(self.legend_items) == 1:
+            sid0 = self.legend_items[0][1].get('sid')
+            if sid0 is not None:
+                close = text_elem.find(">")
+                if close > 0:
+                    self.contents[text_idx] = text_elem[:close] + f' data-sf-leg-txt="{sid0}"' + text_elem[close:]
+        else:
+            parts = text_elem.split("<tspan ")
+            if len(parts) == len(self.legend_items) + 1:
+                rebuilt = [parts[0]]
+                for i, (_, pinfo) in enumerate(self.legend_items):
+                    lsid = pinfo.get('sid')
+                    attr = f'data-sf-leg-txt="{lsid}" ' if lsid is not None else ''
+                    rebuilt.append(f"<tspan {attr}" + parts[i + 1])
+                self.contents[text_idx] = "".join(rebuilt)
+
+        row_h = 1.2 * float(text_size)
+        box_x = float(x - 5 * marker_scale)
         for i, (_, plot_info) in enumerate(self.legend_items):
             y_item = y_text + i * 1.2 * text_size
+            lsid = plot_info.get('sid')
+            before_sw = len(self.contents)
             if plot_info['type'] == 'plot':
                 x1 = x + 10 * marker_scale
                 self.addLine(x, y_item, x1, y_item, color=plot_info['color'], thickness=plot_info['thickness'], dashed=plot_info['dashed'], opacity=plot_info['opacity'])
             elif (plot_info['type'] == 'scatter') or (plot_info['type']=='bar'):
                 x1 = x + 5 * marker_scale
                 self.putMarker(x1, y_item, marker_type=plot_info['marker_type'], size=marker_scale, color=plot_info['color'], on_canvas=False)
+            if lsid is not None:
+                self._tagAttrLast(f' data-sf-leg-sw="{lsid}"', count=len(self.contents) - before_sw)
+                self._legend_hits.append((box_x, float(y) + i * row_h, float(legend_width), row_h, int(lsid)))
     
     @staticmethod
     def _niceTicks(lo: Number, hi: Number, target_count: int) -> list[tuple[float, str]]:
@@ -2217,20 +2723,24 @@ class Plot(Canvas):
         num_x_ticks = int(round(X * ticks_per_unit))
         num_y_ticks = int(round(Y * ticks_per_unit))
         
-        if num_x_ticks > 0:
-            if nice:
-                x_labels = self._niceTicks(self._x, self.x_, num_x_ticks)
-            else:
-                x_ticks = np.linspace(self._x, self.x_, num=num_x_ticks)
-                x_labels = [(x, f'{x:.2f}') for x in x_ticks]
-            self.addTicksX(x_labels, color, notch_thickness, notch_length, rot_x, None, text_size, grid)
-        if num_y_ticks > 0:
-            if nice:
-                y_labels = self._niceTicks(self._y, self.y_, num_y_ticks)
-            else:
-                y_ticks = np.linspace(self._y, self.y_, num=num_y_ticks)
-                y_labels = [(y, f'{y:.2f}') for y in y_ticks]
-            self.addTicksY(y_labels, color, notch_thickness, notch_length, rot_y, "middle", text_size, grid)
+        self._in_easy_ticks = True
+        try:
+            if num_x_ticks > 0:
+                if nice:
+                    x_labels = self._niceTicks(self._x, self.x_, num_x_ticks)
+                else:
+                    x_ticks = np.linspace(self._x, self.x_, num=num_x_ticks)
+                    x_labels = [(x, f'{x:.2f}') for x in x_ticks]
+                self.addTicksX(x_labels, color, notch_thickness, notch_length, rot_x, None, text_size, grid)
+            if num_y_ticks > 0:
+                if nice:
+                    y_labels = self._niceTicks(self._y, self.y_, num_y_ticks)
+                else:
+                    y_ticks = np.linspace(self._y, self.y_, num=num_y_ticks)
+                    y_labels = [(y, f'{y:.2f}') for y in y_ticks]
+                self.addTicksY(y_labels, color, notch_thickness, notch_length, rot_y, "middle", text_size, grid)
+        finally:
+            self._in_easy_ticks = False
     
     def easyAxes(self, color: Color | None = None, thickness: Number = 2, directed: bool = True, ticks_per_unit: Number = 0.01, notch_length: Number | None = None, rot_x: Number = 0, rot_y: Number = 0, text_size: Number | None = None, grid: bool = False, *, nice: bool = True, arrow_size: Number = 1, arrow_style: ArrowStyle | None = None) -> None:
         """Draw axes and automatically chosen ticks."""
@@ -2267,7 +2777,7 @@ class Figure(Canvas):
     sharing a style and compatible label-width estimates get aligned plot areas.
     """
 
-    def __init__(self, height: Number, width: Number, rows: int = 1, cols: int = 1, *, title: str | None = None, title_size: Number | None = None, style: PlotStyle | None = None, wspace: Number = 10, hspace: Number = 10, padding: Number = 10, width_ratios: Sequence[Number] | None = None, height_ratios: Sequence[Number] | None = None, background: Color | None = None, executables: ExecutablePaths | None = None) -> None:
+    def __init__(self, height: Number, width: Number, rows: int = 1, cols: int = 1, *, title: str | None = None, title_size: Number | None = None, style: PlotStyle | None = None, wspace: Number = 10, hspace: Number = 10, padding: Number = 10, width_ratios: Sequence[Number] | None = None, height_ratios: Sequence[Number] | None = None, background: Color | None = None, tooltips: bool = True, executables: ExecutablePaths | None = None) -> None:
         """Create a grid with user-unit padding, inter-cell gaps and a title band.
 
         ``rows``/``cols`` must be positive. ``width_ratios`` and ``height_ratios``
@@ -2279,6 +2789,7 @@ class Figure(Canvas):
         """
         Canvas.__init__(self, height, width, background=background, executables=executables)
         self.style = style if style is not None else PlotStyle()
+        self.tooltips = bool(tooltips)
         self._validateGridArgs(rows, cols, width_ratios, height_ratios)
 
         top = padding
@@ -2347,7 +2858,7 @@ class Figure(Canvas):
         self._slots.append(slot)
         self.contents.append(slot)
 
-    def subplot(self, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, x_range: Point = (0, 1), y_range: Point = (0, 1), origin: Point | Literal["auto"] | None = "auto", margins: Point | Literal["auto"] | None = "auto", style: PlotStyle | None = None, extra_margins: Sequence[Number] = (0, 0, 0, 0)) -> Plot:
+    def subplot(self, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, x_range: Point = (0, 1), y_range: Point = (0, 1), origin: Point | Literal["auto"] | None = "auto", margins: Point | Literal["auto"] | None = "auto", style: PlotStyle | None = None, extra_margins: Sequence[Number] = (0, 0, 0, 0), tooltips: bool | None = None) -> Plot:
         """Create a :class:`Plot` occupying the given grid cell(s) and return it.
 
         ``row``/``col`` are zero-based. ``origin``/``margins`` are in the
@@ -2359,7 +2870,8 @@ class Figure(Canvas):
         drawing on the returned Plot is reflected in subsequent figure saves.
         """
         x, y, w, h, cells = self._claimCells(row, col, rowspan, colspan)
-        plot = Plot(h, w, None, None, x_range, y_range, style=style if style is not None else self.style, extra_margins=extra_margins, executables=self.executables)
+        use_tips = getattr(self, "tooltips", True) if tooltips is None else tooltips
+        plot = Plot(h, w, None, None, x_range, y_range, style=style if style is not None else self.style, extra_margins=extra_margins, tooltips=use_tips, executables=self.executables)
         plot.default_font = self.default_font
         plot.arrow_style = self.arrow_style
         plot._setLayout(origin, margins)  # re-run now that the figure's font is set

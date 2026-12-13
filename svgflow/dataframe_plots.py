@@ -12,17 +12,20 @@ returns a sequence works, as do plain Python containers.
 from __future__ import annotations
 
 import datetime as _dt
+import inspect
 import math
+import string
 from typing import Any, Callable, Iterable, Literal, Mapping, Sequence
 
 import numpy as np
 
-from .canvas import PALETTES, Canvas, Color, PaletteName, Plot, PlotStyle
+from .canvas import PALETTES, Canvas, Color, PaletteName, Plot, PlotStyle, _format_tooltip_number
 from .text_metrics import text_width, wrap_text
 
 PlotKind = Literal["line", "scatter", "line+markers", "step", "bar"]
 PLOT_KINDS = ("line", "scatter", "line+markers", "step", "bar")
 MISSING_LABEL = "(missing)"
+_BUILTIN_TIP_VARS = {"x", "y", "series", "x_label", "y_label"}
 
 _EPOCH = _dt.datetime(1970, 1, 1)
 _EPOCH_UTC = _dt.datetime(1970, 1, 1, tzinfo=_dt.timezone.utc)
@@ -314,6 +317,7 @@ class DataFramePlots:
         sort_keys: bool = True,
         sort_x: bool = True,
         background: Color | None = None,
+        tooltips: bool | str | Sequence[str] | Callable[..., Any] = True,
         render: Callable[[dict[str, Any], dict[str, list[Any]]], Canvas] | None = None,
         name: str | None = None,
         description: str | None = None,
@@ -362,14 +366,99 @@ class DataFramePlots:
         self.x_range, self.y_range = x_range, y_range
         self.sort_keys, self.sort_x = sort_keys, sort_x
         self.background = default_bg if background is None else background
+        self.tooltips = False if tooltips is None else tooltips
+        self._tip_extra_cols, self._tip_callable_arity = self._parseTooltipsSpec(self.tooltips)
         self.render = render
         self.name, self.description, self.columns = name, description, columns
 
-        needed = None if render is not None else list(dict.fromkeys(self.keys + [x] + self.y))
+        if render is not None or callable(self.tooltips):
+            needed = None
+        else:
+            needed = list(dict.fromkeys(self.keys + [x] + self.y + self._tip_extra_cols))
         self._columns = _table_columns(data, needed)
         self._nrows = len(next(iter(self._columns.values()), []))
         self.sliders = self._resolveSliders(sliders)
         self._groups = self._group()
+
+    @staticmethod
+    def _parseTooltipsSpec(tooltips: Any) -> tuple[list[str], int]:
+        """Validate ``tooltips`` and return ``(extra_column_names, callable_arity)``."""
+        if isinstance(tooltips, bool):
+            return ([], 0)
+        if isinstance(tooltips, str):
+            cols: list[str] = []
+            for _, field_name, _, _ in string.Formatter().parse(tooltips):
+                if not field_name:
+                    continue
+                root = field_name.split(".")[0].split("[")[0]
+                if root and not root.isdigit() and root not in _BUILTIN_TIP_VARS and root not in cols:
+                    cols.append(root)
+            return (cols, 0)
+        if callable(tooltips):
+            arity = 1
+            try:
+                params = [
+                    p for p in inspect.signature(tooltips).parameters.values()
+                    if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                ]
+                has_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in inspect.signature(tooltips).parameters.values())
+                if len(params) >= 2 or (len(params) == 1 and has_varargs):
+                    arity = 2
+            except (TypeError, ValueError):
+                arity = 1
+            return ([], arity)
+        if isinstance(tooltips, Sequence) and not isinstance(tooltips, (str, bytes)):
+            return ([str(c) for c in tooltips], 0)
+        raise TypeError("tooltips must be a bool, format string, sequence of column names, or callable")
+
+    @staticmethod
+    def _tooltipValueLabel(v: Any) -> str:
+        """Format a table value for hover cards (using 2-decimal rounding on floats)."""
+        if _is_number(v):
+            return _format_tooltip_number(v)
+        return value_label(v)
+
+    def _pointTooltip(self, row_idx: int, series_idx: int) -> tuple[str | None, str] | None:
+        """Build the ``(header, body)`` hover tooltip for one table row and y-series."""
+        if self.tooltips is False:
+            return None
+        series_name = self.y[series_idx]
+        raw_x = self._columns[self.x][row_idx]
+        raw_y = self._columns[series_name][row_idx]
+        x_lbl = self._tooltipValueLabel(raw_x)
+        y_lbl = self._tooltipValueLabel(raw_y)
+        hdr = series_name if len(self.y) > 1 else None
+
+        if self.tooltips is True:
+            return (hdr, f"{self.x}: {x_lbl}\n{series_name}: {y_lbl}")
+        if isinstance(self.tooltips, str):
+            ctx: dict[str, Any] = {
+                name: (MISSING_LABEL if col[row_idx] is None else col[row_idx])
+                for name, col in self._columns.items()
+            }
+            ctx["x"] = MISSING_LABEL if raw_x is None else raw_x
+            ctx["y"] = MISSING_LABEL if raw_y is None else raw_y
+            ctx["x_label"] = x_lbl
+            ctx["y_label"] = y_lbl
+            if "series" not in self._columns:
+                ctx["series"] = series_name
+            return (None, self.tooltips.format(**ctx))
+        if callable(self.tooltips):
+            row_dict: dict[str, Any] = {name: col[row_idx] for name, col in self._columns.items()}
+            row_dict.setdefault("x", raw_x)
+            row_dict.setdefault("y", raw_y)
+            row_dict.setdefault("series", series_name)
+            res = self.tooltips(row_dict, series_name) if self._tip_callable_arity == 2 else self.tooltips(row_dict)
+            if res is None or res is False:
+                return None
+            if isinstance(res, tuple) and len(res) == 2:
+                return (None if res[0] is None else str(res[0]), str(res[1]))
+            return (None, str(res))
+        lines = [f"{self.x}: {x_lbl}", f"{series_name}: {y_lbl}"]
+        for col_name in self._tip_extra_cols:
+            if col_name != self.x and col_name != series_name:
+                lines.append(f"{col_name}: {self._tooltipValueLabel(self._columns[col_name][row_idx])}")
+        return (hdr, "\n".join(lines))
 
     def _resolveSliders(self, sliders: bool | str | Sequence[str]) -> list[str]:
         """Validate ``sliders`` and return the subset of controlled key columns rendered as sliders."""
@@ -475,7 +564,7 @@ class DataFramePlots:
 
         series_per_group = []
         for idx in self._groups.values():
-            pts = [(xnum(xcol[i]), [ynum(c[i]) for c in ycols]) for i in idx]
+            pts = [(xnum(xcol[i]), [ynum(c[i]) for c in ycols], i) for i in idx]
             pts = [p for p in pts if p[0] is not None]
             if self.sort_x and x_kind != "category":
                 pts.sort(key=lambda p: p[0])
@@ -567,7 +656,8 @@ class DataFramePlots:
         extra_top = max(0, len(title_lines) - 1) * s.line_height * s.title_size
 
         plot = Plot(self.height, self.width, x_range=(xlo, xhi), y_range=(ylo, yhi), style=s,
-                    extra_margins=(extra_left, max(extra_bottom, 0.0), 0, extra_top), background=self.background)
+                    extra_margins=(extra_left, max(extra_bottom, 0.0), 0, extra_top),
+                    background=self.background, tooltips=bool(self.tooltips))
         if self.colors:
             plot.style = s.copy(palette=self.colors)
         plot.addAxes(thickness=1.5)
@@ -579,7 +669,7 @@ class DataFramePlots:
             self._drawBars(plot, pts, labelled)
         else:
             for j, name in enumerate(self.y):
-                self._drawSeries(plot, [(p[0], p[1][j]) for p in pts], name if labelled else None)
+                self._drawSeries(plot, [(p[0], p[1][j], p[2]) for p in pts], name if labelled else None, j)
 
         plot.addAxisLabels(self.x if self.xlabel is None else self.xlabel or None,
                            (self.y[0] if len(self.y) == 1 else None) if self.ylabel is None else self.ylabel or None)
@@ -589,36 +679,54 @@ class DataFramePlots:
             plot.addLegend(anchor=self.legend)
         return plot
 
-    def _drawSeries(self, plot: Plot, xy: list[tuple[float, float | None]], label: str | None) -> None:
+    def _drawSeries(self, plot: Plot, xyr: list[tuple[float, float | None, int]], label: str | None, series_idx: int) -> None:
         """Draw one series; ``None`` y values split lines into segments."""
         color = plot.nextColor()
         kind = self.kind
-        valid = [(x, y) for x, y in xy if y is not None]
+        tips_on = self.tooltips is not False
+        valid = [(x, y, r) for x, y, r in xyr if y is not None]
         if kind == "scatter" or not valid:
             if valid:
-                plot.addScatterPlot([p[0] for p in valid], [p[1] for p in valid], color=color, marker_scale=self.marker_scale, label=label)
+                tips = [self._pointTooltip(r, series_idx) for _, _, r in valid] if tips_on else False
+                plot.addScatterPlot([p[0] for p in valid], [p[1] for p in valid], color=color, marker_scale=self.marker_scale, label=label, tooltip=tips)
             return
-        segments, current = [], []
-        for x, y in xy:
+        segments: list[list[tuple[float, float, int]]] = []
+        current: list[tuple[float, float, int]] = []
+        for x, y, r in xyr:
             if y is None:
                 if current:
                     segments.append(current)
                 current = []
             else:
-                current.append((x, y))
+                current.append((x, y, r))
         if current:
             segments.append(current)
         step = "post" if kind == "step" else None
         pending = label
-        for seg in segments:
-            if len(seg) >= 2:
-                plot.addPlot([p[0] for p in seg], [p[1] for p in seg], color=color, thickness=self.thickness, step=step, label=pending)
-                pending = None
-        isolated = [p for seg in segments if len(seg) == 1 for p in seg]
-        if kind == "line+markers":
-            plot.addScatterPlot([p[0] for p in valid], [p[1] for p in valid], color=color, marker_scale=self.marker_scale, label=pending)
-        elif isolated:
-            plot.addScatterPlot([p[0] for p in isolated], [p[1] for p in isolated], color=color, marker_scale=self.marker_scale, label=pending)
+        plot._active_series_id = series_idx
+        try:
+            for seg in segments:
+                if len(seg) >= 2:
+                    seg_tips: Any = False if (not tips_on or kind == "line+markers") else [self._pointTooltip(r, series_idx) for _, _, r in seg]
+                    plot.addPlot([p[0] for p in seg], [p[1] for p in seg], color=color, thickness=self.thickness, step=step, label=pending, tooltip=seg_tips)
+                    pending = None
+            isolated = [p for seg in segments if len(seg) == 1 for p in seg]
+            if kind == "line+markers":
+                tips = [self._pointTooltip(r, series_idx) for _, _, r in valid] if tips_on else False
+                plot._line_markers = True
+                try:
+                    plot.addScatterPlot([p[0] for p in valid], [p[1] for p in valid], color=color, marker_scale=self.marker_scale, label=pending, tooltip=tips)
+                finally:
+                    plot._line_markers = False
+            elif isolated:
+                iso_tips = [self._pointTooltip(r, series_idx) for _, _, r in isolated] if tips_on else False
+                plot._line_markers = True
+                try:
+                    plot.addScatterPlot([p[0] for p in isolated], [p[1] for p in isolated], color=color, marker_scale=self.marker_scale, label=pending, tooltip=iso_tips)
+                finally:
+                    plot._line_markers = False
+        finally:
+            plot._active_series_id = None
 
     def _drawBars(self, plot: Plot, pts: list, labelled: bool) -> None:
         """Draw (grouped) bars; bar widths adapt to the closest x spacing."""
@@ -630,12 +738,15 @@ class DataFramePlots:
         group_w = max(min(gap * per_unit * 0.8, area_w / 2), 2.0)
         bar_w = group_w / n
         baseline = 0.0 if plot._y <= 0 <= plot.y_ else plot._y
+        tips_on = self.tooltips is not False
         for j, name in enumerate(self.y):
             offset = (-group_w / 2 + bar_w * (j + 0.5)) / per_unit
-            xs = [p[0] + offset for p in pts if p[1][j] is not None]
-            ys = [p[1][j] for p in pts if p[1][j] is not None]
+            valid_pts = [p for p in pts if p[1][j] is not None]
+            xs = [p[0] + offset for p in valid_pts]
+            ys = [p[1][j] for p in valid_pts]
             if xs:
-                plot.addBarPlot(xs, ys, _y=baseline, color=plot.nextColor(), bar_width=bar_w * 0.92, label=name if labelled else None)
+                tips = [self._pointTooltip(p[2], j) for p in valid_pts] if tips_on else False
+                plot.addBarPlot(xs, ys, _y=baseline, color=plot.nextColor(), bar_width=bar_w * 0.92, label=name if labelled else None, tooltip=tips)
 
     # ------------------------------------------------------------------ #
     def save(self, filename: str, title: str = "Plots", **report_options: Any) -> None:

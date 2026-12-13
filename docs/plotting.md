@@ -487,6 +487,43 @@ Position is a canvas-space reference near the top-left; the box starts
 `anchor=None`, provide a position. `box_opacity` affects the box only, so text
 and symbols remain readable. The default box is white with a silver outline at
 0.92 opacity; override `box_color`/`box_border_color` to restyle it. Legend marker sizes use the
-legend's `marker_scale`, independently of the original scatter sizes.
+legend's `marker_scale`, independently of the original scatter sizes. When embedded in
+[`HtmlReport`](html-reports.md) or [`Presentation`](presentations.md), legend rows become
+interactive automatically: hover a row to highlight that series, click to toggle its
+visibility, or double-click (`Alt`-click) to solo it.
+
+## Interactive hover tooltips (HTML reports and presentations)
+
+When a `Plot` is embedded in an [`HtmlReport`](html-reports.md) or
+[`Presentation`](presentations.md), every plotted mark (line/spline/step
+vertices, scatter markers, vertical/horizontal bars, box-and-whisker summaries
+and outliers, Gantt tasks/milestones, error bars, labeled bands, and reference
+lines) carries hover metadata (`data-sf-tip`) enabled by default. Moving the
+cursor anywhere inside a line/step plot area snaps a vertical crosshair to the
+nearest `x` value and compares all curves at that position in one card, while
+scatter plots snap within cursor proximity. These attributes and invisible
+vertex hit targets leave zero visual trace in standalone `.svg`, `.png`, and
+`.pdf` exports.
+
+Customize or disable tooltips per series with `tooltip=`, or per plot with
+`Plot(..., tooltips=False)`:
+
+```python
+from svgflow import Plot
+
+p = Plot(320, 560, x_range=(0, 4), y_range=(0, 100))
+p.addTicksX([(1, "Q1"), (2, "Q2"), (3, "Q3")])
+p.addPlot([1, 2, 3], [42.5, 68.125, 81.0], label="Margin",
+          tooltip="{label} ({x_label}): {y:.1f}%")
+p.addScatterPlot([1, 2, 3], [40, 65, 80], tooltip=["Baseline Q1", "Baseline Q2", "Baseline Q3"])
+p.addHLine(50, label="Target", tooltip="Target: {y:.0f}%")
+```
+
+`tooltip` accepts:
+- `None` / `True` (default): automatic exact values (respecting custom non-numeric tick labels from `addTicksX` / `addTicksY`).
+- `False`: disables tooltips on that series or mark.
+- `str`: a Python `.format(...)` template (`{x}`, `{y}`, `{x_label}`, `{y_label}`, `{label}`, `{i}`; plus `{median}`, `{q1}`, `{q3}`, `{iqr}`, `{whislo}`, `{whishi}`, `{mean}` on `addBoxPlot`, and `{name}`, `{start}`, `{end}`, `{duration}`, `{progress}` on `addGantt`).
+- `Sequence[str]`: one string (or `(header, body)` tuple, or `None` to skip) per point.
+- `callable`: `fn(x, y) -> str` on 2D series, or `fn(info_dict) -> str` on `addBoxPlot` / `addGantt`.
 
 Next: [Subplots](figures.md) and [practical recipes](recipes.md).

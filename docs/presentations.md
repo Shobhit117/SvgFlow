@@ -102,7 +102,9 @@ control bar:
 - **Previous / Next**: `‹` / `›` buttons, `←` / `→` / `Space` / `PageUp` / `PageDown`, `Home` / `End`, or touch swipe.
 - **Direct jump menu**: dropdown listing `1 / N · Slide Title` for instant navigation, synced with the URL hash (`talk.html#slide=3`).
 - **Slide overview grid**: click `⊞ Slides` or press `G` (`Esc` to close) to view thumbnails of all slides and click any slide to jump.
-- **Download & Fullscreen**: `⤓ SVG` downloads the active slide as a standalone `.svg`; `⛶` (or `F`) enters fullscreen where controls auto-hide when idle.
+- **Expand & Pan/Zoom Lightbox**: click `⤢ Zoom` (press `Z`) or **double-click** any subplot on a slide to inspect it in a full-screen vector lightbox (scroll-wheel zoom up to `20x`, drag to pan, double-click or `0` to reset, `Esc` to close).
+- **Copy / Download PNG & SVG, Fullscreen**: `⧉ PNG` copies a high-DPI PNG to the clipboard, `⤓ PNG` and `⤓ SVG` download the active slide, and `⛶` (or `F`) enters fullscreen where controls auto-hide when idle.
+- **Interactive plot tooltips, crosshairs & legends**: hovering over any plot area snaps to the nearest data point (with a vertical comparison crosshair on multi-series curves) and shows exact values automatically; hovering a legend row highlights that series, clicking hides/shows it, and double-clicking (`Alt`-clicking) solos it.
 - **Vector PDF export**: export the entire deck from Python via Inkscape (1.2+) with `deck.export("talk.pdf")` (or open `talk.html` in a browser and use `Ctrl+P` → *Save as PDF*). `deck.toMultipageSvg()` also returns the Inkscape multi-page SVG document directly.
 
 See [`docs/examples/presentation_deck.py`](examples/presentation_deck.py) for a

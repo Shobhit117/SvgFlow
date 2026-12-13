@@ -85,8 +85,12 @@ def histogram(key, rows):
     values = rows["train loss"]
     left = fig.subplot(0, 0, x_range=(0, 50), y_range=(0, 2.5))
     left.easyAxes(directed=False, ticks_per_unit=0.02)
-    left.addPlot(rows["epoch"], values, thickness=2)
+    for seed in sorted(set(rows["seed"])):
+        xs = [e for e, s in zip(rows["epoch"], rows["seed"]) if s == seed]
+        ys = [v for v, s in zip(values, rows["seed"]) if s == seed]
+        left.addPlot(xs, ys, thickness=1.8, label=f"seed {seed}")
     left.addAxisLabels("epoch", "loss")
+    left.addLegend(anchor="NE")
     right = fig.subplot(0, 1, x_range=(0, 2.5), y_range=(0, 30))
     right.easyAxes(directed=False, ticks_per_unit=0.02)
     counts = [sum(1 for v in values if b / 4 <= v < (b + 1) / 4) for b in range(10)]

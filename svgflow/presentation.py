@@ -376,6 +376,7 @@ class Slide(Figure):
         height_ratios: Sequence[Number] | None = None,
         show_rule: bool = True,
         footer: str | None = None,
+        tooltips: bool = True,
         executables: ExecutablePaths | None = None,
     ) -> None:
         """Create a slide with an optional header band and a ``rows`` x ``cols`` content grid."""
@@ -388,6 +389,7 @@ class Slide(Figure):
         Canvas.__init__(self, height, width, background=s.background, executables=executables)
         self.slide_style = s
         self.style = s.plot_style
+        self.tooltips = bool(tooltips)
         self.title = title
         self.subtitle = subtitle
 
@@ -725,14 +727,17 @@ body { display: flex; flex-direction: column; }
 _DECK_JS = r"""
 (function () {
   "use strict";
+  var SF = window.__sf;
   var DATA = JSON.parse(document.getElementById("sf-data").textContent);
-  var fontEl = document.getElementById("sf-fonts");
   var stage = document.getElementById("sf-stage");
   var deck = document.getElementById("sf-deck");
   var prevBtn = document.getElementById("sf-prev");
   var nextBtn = document.getElementById("sf-next");
   var jump = document.getElementById("sf-jump");
   var gridBtn = document.getElementById("sf-grid-btn");
+  var zoomBtn = document.getElementById("sf-zoom-btn");
+  var cpPngBtn = document.getElementById("sf-cppng-btn");
+  var dlPngBtn = document.getElementById("sf-dlpng-btn");
   var dlBtn = document.getElementById("sf-dl-btn");
   var fsBtn = document.getElementById("sf-fs-btn");
   var prog = document.getElementById("sf-progress");
@@ -745,6 +750,16 @@ _DECK_JS = r"""
     return e;
   }
 
+  function slideBaseName(idx) {
+    var s = slides[idx]; if (!s) return "slide";
+    return ["slide", String(idx + 1)].concat(s.t ? [s.t] : []).join("_").replace(/[^\w.-]+/g, "_").replace(/^_+|_+$/g, "") || "slide";
+  }
+
+  function slideTitle(idx) {
+    var s = slides[idx]; if (!s) return "Slide";
+    return "Slide " + (idx + 1) + (s.t ? " \u00b7 " + s.t : "");
+  }
+
   var cards = slides.map(function (s, i) {
     var art = el("article", "sf-slide");
     art.style.setProperty("--w", s.w);
@@ -752,6 +767,13 @@ _DECK_JS = r"""
     art.dataset.index = String(i);
     var frame = el("div", "sf-frame");
     frame.innerHTML = s.s;
+    frame.addEventListener("dblclick", function (e) {
+      if (gridOpen) return;
+      if (e.target && e.target.closest && e.target.closest(".sf-leg-hit")) return;
+      var svgEl = frame.querySelector("svg");
+      var focus = svgEl ? SF.focusBoxFromEvent(svgEl, e) : null;
+      SF.openLightbox(s.s, slideTitle(i), focus, slideBaseName(i));
+    });
     var cap = el("div", "sf-caption");
     cap.append(el("span", "sf-num", (i + 1) + "."), el("span", null, s.t || "Slide " + (i + 1)));
     art.append(frame, cap);
@@ -789,18 +811,9 @@ _DECK_JS = r"""
     writeHash();
   }
 
-  function downloadCurrent() {
+  function openCurrentZoom() {
     var s = slides[cur]; if (!s) return;
-    var svg = s.s;
-    if (fontEl && fontEl.textContent.trim()) {
-      svg = svg.replace(/<svg[^>]*>/, function (m) { return m + "<style>" + fontEl.textContent + "</style>"; });
-    }
-    var base = ["slide", String(cur + 1)].concat(s.t ? [s.t] : []).join("_").replace(/[^\w.-]+/g, "_").replace(/^_+|_+$/g, "");
-    var a = el("a");
-    a.href = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
-    a.download = (base || "slide") + ".svg";
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+    SF.openLightbox(s.s, slideTitle(cur), null, slideBaseName(cur));
   }
 
   function toggleFullscreen() {
@@ -823,13 +836,17 @@ _DECK_JS = r"""
   nextBtn.addEventListener("click", function () { setGrid(false); go(cur + 1); });
   jump.addEventListener("change", function () { setGrid(false); go(parseInt(jump.value, 10) || 0); jump.blur(); });
   gridBtn.addEventListener("click", function () { setGrid(!gridOpen); });
-  dlBtn.addEventListener("click", downloadCurrent);
+  zoomBtn.addEventListener("click", openCurrentZoom);
+  cpPngBtn.addEventListener("click", function () { if (slides[cur]) SF.copyPng(slides[cur].s, slideBaseName(cur), cpPngBtn); });
+  dlPngBtn.addEventListener("click", function () { if (slides[cur]) SF.downloadPng(slides[cur].s, slideBaseName(cur), dlPngBtn); });
+  dlBtn.addEventListener("click", function () { if (slides[cur]) SF.downloadSvg(slides[cur].s, slideBaseName(cur)); });
   fsBtn.addEventListener("click", toggleFullscreen);
   document.addEventListener("fullscreenchange", bumpActivity);
   document.addEventListener("mousemove", bumpActivity);
 
   document.addEventListener("keydown", function (e) {
     bumpActivity();
+    if (SF.isLightboxOpen()) return;
     if (e.ctrlKey || e.altKey || e.metaKey) return;
     var tag = e.target && e.target.tagName;
     if (tag === "SELECT" || tag === "INPUT" || tag === "TEXTAREA") return;
@@ -843,6 +860,8 @@ _DECK_JS = r"""
       e.preventDefault(); setGrid(false); go(total - 1);
     } else if (e.key === "g" || e.key === "G") {
       e.preventDefault(); setGrid(!gridOpen);
+    } else if (e.key === "z" || e.key === "Z") {
+      e.preventDefault(); openCurrentZoom();
     } else if (e.key === "Escape" && gridOpen) {
       e.preventDefault(); setGrid(false);
     } else if (e.key === "f" || e.key === "F") {
@@ -878,6 +897,10 @@ _DECK_BODY = (
     '<button type="button" id="sf-next" title="Next slide (\u2192)">\u203a</button>'
     '<span class="sf-sep"></span>'
     '<button type="button" id="sf-grid-btn" aria-pressed="false" title="Slide overview (G)">\u229e Slides</button>'
+    '<button type="button" id="sf-zoom-btn" title="Expand & pan/zoom (Z or double-click plot)">\u2922 Zoom</button>'
+    '<span class="sf-sep"></span>'
+    '<button type="button" id="sf-cppng-btn" title="Copy current slide as high-DPI PNG">\u29c9 PNG</button>'
+    '<button type="button" id="sf-dlpng-btn" title="Download current slide as PNG">\u2913 PNG</button>'
     '<button type="button" id="sf-dl-btn" title="Download current slide as SVG">\u2913 SVG</button>'
     '<button type="button" id="sf-fs-btn" title="Toggle fullscreen (F)">\u26f6</button>'
     "</nav>\n"
@@ -906,6 +929,7 @@ class Presentation:
         theme: SlideThemeName | None = None,
         style: SlideStyle | SlideThemeName | None = None,
         footer: str | None = None,
+        tooltips: bool = True,
         executables: ExecutablePaths | None = None,
     ) -> None:
         """Create an empty deck with shared slide dimensions and default :class:`SlideStyle`."""
@@ -923,6 +947,7 @@ class Presentation:
         self.width = width
         self.style = _resolve_style(style, theme)
         self.footer = footer
+        self.tooltips = bool(tooltips)
         self.executables = executables
         self._slides: list[ tuple[str | None, Canvas] ] = []
 
@@ -960,6 +985,7 @@ class Presentation:
             cols=1,
             style=s,
             show_rule=False,
+            tooltips=self.tooltips,
             executables=self.executables,
         )
         slide.title = main_title
@@ -1047,6 +1073,7 @@ class Presentation:
         footer: str | None = None,
         theme: SlideThemeName | None = None,
         style: SlideStyle | SlideThemeName | None = None,
+        tooltips: bool | None = None,
     ) -> Slide:
         """Create, append and return a :class:`Slide` (or wrap an existing ``canvas``).
 
@@ -1078,6 +1105,7 @@ class Presentation:
             height_ratios=None if canvas is not None else height_ratios,
             show_rule=show_rule,
             footer=foot,
+            tooltips=self.tooltips if tooltips is None else tooltips,
             executables=self.executables,
         )
         if canvas is not None:
@@ -1097,7 +1125,7 @@ class Presentation:
                 "h": canvas.height,
                 "s": uniquify_svg_ids(svg, f"s{i}"),
             })
-        return {"title": self.title, "slides": slides}, fonts
+        return {"title": self.title, "tooltips": self.tooltips, "slides": slides}, fonts
 
     def toHtml(self) -> str:
         """Return the complete single-file HTML presentation as a string."""

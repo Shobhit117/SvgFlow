@@ -63,14 +63,14 @@ optional header (`title`, `subtitle`, accent rule) above a `rows × cols` grid:
 
 | Method | Purpose |
 | --- | --- |
-| `s.addBullets(items, row=0, col=0, ...)` | Word-wrapped bullets; use `(text, [sub_items])` tuples for nested levels and `card=True` for a rounded card |
-| `s.addTextBox(text, row=0, col=0, ...)` | Wrapped paragraphs, callouts or centered metric cards (`align=`, `valign=`, `card=True`) |
+| `s.addBullets(items, row=0, col=0, ...)` | Word-wrapped bullets (auto-shrinks font if needed so long lists never overflow; `auto_fit=False` to disable); use `(text, [sub_items])` tuples for nested levels and `card=True` for a rounded card |
+| `s.addTextBox(text, row=0, col=0, ...)` | Wrapped paragraphs, callouts or centered metric cards (`align=`, `valign=`, `auto_fit=True`, `card=True`) |
 | `s.addImageBox(source, row=0, col=0, ...)` | Embed a raster image (path, bytes, NumPy array, PIL image) as base64, fitted into the cell (`fit="contain"/"cover"/"stretch"`, optional `title=`, `caption=`, `label=`, `card=True`) |
 | `s.addTable(data, row=0, col=0, ...)` | Draw a theme-aware vector SVG table from a DataFrame, dict or 2D list (`lines="horizontal"/"booktabs"/"grid"/"outer"/"none"`, `style=TableStyle(...)`, `caption=`, `label=`, `bold_rows=`) |
-| `s.subplot(row=0, col=0, ...)` | Create a `Plot` sized to the grid cell(s) (optional `caption=`, `label=`) |
-| `s.subflow(row=0, col=0, ...)` | Create a `Flow` diagram sized to the grid cell(s) (optional `caption=`, `label=`) |
-| `s.subcanvas(row=0, col=0, ...)` | Create a free-form `Canvas` sized to the grid cell(s) (optional `caption=`, `label=`) |
-| `s.placeCanvas(canvas, row=0, col=0, ...)` | Fit and center an already-built `Plot`, `Flow`, `Figure` or `Canvas` inside a cell (optional `caption=`, `label=`) |
+| `s.subplot(row=0, col=0, ...)` | Create a `Plot` sized to the grid cell(s) with its own local coordinates (optional `caption=`, `label=`) |
+| `s.subflow(row=0, col=0, ...)` | Create a `Flow` diagram sized to the grid cell(s) with its own local `(0, 0) .. (flow.width, flow.height)` coordinates (optional `caption=`, `label=`) |
+| `s.subcanvas(row=0, col=0, ...)` | Create a free-form `Canvas` sized to the grid cell(s) with its own local coordinates (optional `caption=`, `label=`) |
+| `s.placeCanvas(canvas, row=0, col=0, ...)` | Uniformly scale and center an already-built `Plot`, `Flow`, `Figure` or `Canvas` (drawn in its own coordinate system) inside a cell (optional `caption=`, `label=`) |
 | `s.addNotes(notes, append=True)` | Attach private speaker notes (or pass `notes=...` to `addSlide` / `addTitleSlide`) shown only in the detached Presenter Console (`P`) |
 
 `Figure` itself also supports `subflow`, `subcanvas` and `placeCanvas`, so

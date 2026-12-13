@@ -124,6 +124,26 @@ class SlideAndPresentationTests(unittest.TestCase):
         for expected in ("Overview", "Sub", "Foot", "Points", "Nested A", "Metric"):
             self.assertIn(expected, svg)
 
+    def test_bullets_and_textbox_auto_fit_prevent_cell_overflow(self):
+        many_bullets = [
+            f"Point {i}: compound discrete lead-time demand convolution preserves bursty upper-tail quantiles."
+            for i in range(1, 11)
+        ]
+        s_fit = Slide(rows=2, cols=2, title="Dense Slide")
+        _, cy, _, ch = s_fit.cellBox(0, 0)
+        end_fit = s_fit.addBullets(many_bullets, row=0, col=0, title="Auto-fitted", card=True)
+        # Visual bottom sits cleanly within the card boundary.
+        self.assertLessEqual(end_fit, cy + ch + 4.0)
+
+        long_prose = "\n\n".join([f"Paragraph {i} with detailed methodology notes and assumptions." for i in range(7)])
+        _, th_fit = s_fit.addTextBox(long_prose, row=0, col=1, title="Prose", card=True)
+        self.assertLess(th_fit, ch)
+
+        # Disabling auto_fit preserves the unshrunk font size and exceeds the cell height.
+        end_no_fit = s_fit.addBullets(many_bullets, row=1, col=0, title="Unfitted", card=True, auto_fit=False)
+        _, cy1, _, ch1 = s_fit.cellBox(1, 0)
+        self.assertGreater(end_no_fit, cy1 + ch1)
+
     def test_presentation_html_is_self_contained_and_ids_unique(self):
         deck = Presentation("My <Deck>", subtitle="Intro", aspect="4:3", style="warm")
         self.assertEqual((deck.height, deck.width), (720, 960))

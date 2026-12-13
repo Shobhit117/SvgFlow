@@ -663,6 +663,8 @@ class Slide(Figure):
         bullet_color: Color | None = None,
         line_height: Number | None = None,
         item_gap: Number | None = None,
+        auto_fit: bool = True,
+        min_size: Number = 10,
         card: bool = False,
         box_color: Color | None = None,
         border: Color | None = None,
@@ -671,17 +673,66 @@ class Slide(Figure):
         """Draw a word-wrapped (optionally nested) bullet list inside grid cell(s).
 
         Each element of ``items`` is either a text value or a ``(text, sub_items)``
-        2-tuple for nested bullets. Pass ``card=True`` to enclose the cell in a
-        themed rounded card and ``title`` for a bold heading above the list.
-        Returns the y coordinate just below the last bullet.
+        2-tuple for nested bullets. When ``auto_fit=True`` (default), the font
+        size shrinks down toward ``min_size`` only if the wrapped list would
+        overflow the available cell height. Pass ``card=True`` to enclose the
+        cell in a themed rounded card and ``title`` for a bold heading above the
+        list. Returns the y coordinate just below the last bullet.
         """
         s = self.slide_style
-        ix, iy, iw, _ = self._prepareTextCell(row, col, rowspan, colspan, title, card, box_color, border, pad)
-        base_size = float(s.body_size if size is None else size)
+        ix, iy, iw, ih = self._prepareTextCell(row, col, rowspan, colspan, title, card, box_color, border, pad)
+        req_size = float(s.body_size if size is None else size)
         fg = s.text_color if color is None else color
         bcol = s.accent_color if bullet_color is None else bullet_color
         lh = float(s.line_height if line_height is None else line_height)
-        gap = float(0.48 * base_size if item_gap is None else item_gap)
+
+        def gap_for(sz: float) -> float:
+            """Compute inter-bullet vertical gap scaled for ``sz``."""
+            if item_gap is None:
+                return 0.48 * sz
+            return float(item_gap) * (sz / req_size) if req_size > 0 else float(item_gap)
+
+        def measure_list(entries: Sequence[Any], sz: float, depth: int) -> tuple[float, float]:
+            """Return ``(total_advance_with_trailing_gap, last_gap)`` at base font size ``sz``."""
+            cur_sz = round(sz * (0.9 ** min(depth, 2)), 2)
+            indent = depth * (1.35 * sz)
+            text_x = ix + indent + 1.05 * cur_sz
+            avail_w = max(iw - (text_x - ix), 20.0)
+            g = gap_for(sz)
+            total = 0.0
+            last_g = 0.0
+            for entry in entries:
+                if isinstance(entry, tuple) and len(entry) == 2 and isinstance(entry[1], (list, tuple)):
+                    label, children = entry
+                else:
+                    label, children = entry, ()
+                lines = self._textLines(label, cur_sz, self.default_font, False, False, avail_w)
+                bh = len(lines) * lh * cur_sz
+                step_g = 0.55 * g if children else g
+                total += bh + step_g
+                last_g = step_g
+                if children:
+                    ch_tot, ch_last = measure_list(children, sz, depth + 1)
+                    total += ch_tot
+                    last_g = ch_last
+            return total, last_g
+
+        base_size = req_size
+        if auto_fit and items:
+            tot0, lg0 = measure_list(items, req_size, 0)
+            if tot0 - lg0 > ih:
+                floor_sz = max(4.0, min(float(min_size), req_size))
+                lo, hi = floor_sz, req_size
+                for _ in range(14):
+                    mid = (lo + hi) / 2.0
+                    tot_m, lg_m = measure_list(items, mid, 0)
+                    if tot_m - lg_m <= ih:
+                        lo = mid
+                    else:
+                        hi = mid
+                base_size = round(lo, 2)
+
+        gap = gap_for(base_size)
 
         def draw_list(entries: Sequence[Any], cur_y: float, depth: int) -> float:
             """Recursively render one indentation level of bullet entries."""
@@ -735,6 +786,8 @@ class Slide(Figure):
         align: Literal["left", "center", "right"] = "left",
         valign: Literal["top", "center", "bottom"] = "top",
         line_height: Number | None = None,
+        auto_fit: bool = True,
+        min_size: Number = 10,
         card: bool = False,
         box_color: Color | None = None,
         border: Color | None = None,
@@ -743,11 +796,13 @@ class Slide(Figure):
         """Draw word-wrapped paragraph text (or a callout/metric card) inside grid cell(s).
 
         ``text`` may be a string (``\\n\\n`` separates paragraphs) or a sequence
-        of paragraph strings. Returns ``(max_line_width, total_text_height)``.
+        of paragraph strings. When ``auto_fit=True`` (default), the font size
+        shrinks toward ``min_size`` only if the wrapped paragraphs would exceed
+        the available cell height. Returns ``(max_line_width, total_text_height)``.
         """
         s = self.slide_style
         ix, iy, iw, ih = self._prepareTextCell(row, col, rowspan, colspan, title, card, box_color, border, pad)
-        fsize = float(s.body_size if size is None else size)
+        req_size = float(s.body_size if size is None else size)
         fg = s.text_color if color is None else color
         lh = float(s.line_height if line_height is None else line_height)
         bold = weight in ("bold", 700, "700")
@@ -757,9 +812,26 @@ class Slide(Figure):
             parts = p.split("\n\n") if "\n\n" in p else [p]
             expanded.extend(parts)
 
-        para_blocks = [self._textLines(p, fsize, self.default_font, bold, False, iw) for p in expanded]
-        para_gap = 0.55 * fsize
-        total_h = sum(len(b) * lh * fsize for b in para_blocks) + para_gap * max(len(para_blocks) - 1, 0)
+        def layout_at(sz: float) -> tuple[list[list[str]], float, float]:
+            """Wrap ``expanded`` paragraphs at ``sz`` and return ``(blocks, gap, total_h)``."""
+            blocks = [self._textLines(p, sz, self.default_font, bold, False, iw) for p in expanded]
+            pg = 0.55 * sz
+            th = sum(len(b) * lh * sz for b in blocks) + pg * max(len(blocks) - 1, 0)
+            return blocks, pg, th
+
+        fsize = req_size
+        para_blocks, para_gap, total_h = layout_at(fsize)
+        if auto_fit and total_h > ih:
+            floor_sz = max(4.0, min(float(min_size), req_size))
+            lo, hi = floor_sz, req_size
+            for _ in range(14):
+                mid = (lo + hi) / 2.0
+                if layout_at(mid)[2] <= ih:
+                    lo = mid
+                else:
+                    hi = mid
+            fsize = round(lo, 2)
+            para_blocks, para_gap, total_h = layout_at(fsize)
 
         if valign == "center":
             cur_y = iy + max((ih - total_h) / 2, 0.0)

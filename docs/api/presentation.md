@@ -229,15 +229,17 @@ Create a `~svgflow.Flow` in the given cell(s), defaulting to the slide's flow st
 ## Slide.addBullets
 
 ```python
-Slide.addBullets(items: Sequence[Any], row: int=0, col: int=0, rowspan: int=1, colspan: int=1, *, title: str | None=None, size: Number | None=None, color: Color | None=None, bullet_color: Color | None=None, line_height: Number | None=None, item_gap: Number | None=None, card: bool=False, box_color: Color | None=None, border: Color | None=None, pad: Number | None=None) -> float
+Slide.addBullets(items: Sequence[Any], row: int=0, col: int=0, rowspan: int=1, colspan: int=1, *, title: str | None=None, size: Number | None=None, color: Color | None=None, bullet_color: Color | None=None, line_height: Number | None=None, item_gap: Number | None=None, auto_fit: bool=True, min_size: Number=10, card: bool=False, box_color: Color | None=None, border: Color | None=None, pad: Number | None=None) -> float
 ```
 
 Draw a word-wrapped (optionally nested) bullet list inside grid cell(s).
 
 Each element of `items` is either a text value or a `(text, sub_items)`
-2-tuple for nested bullets. Pass `card=True` to enclose the cell in a
-themed rounded card and `title` for a bold heading above the list.
-Returns the y coordinate just below the last bullet.
+2-tuple for nested bullets. When `auto_fit=True` (default), the font
+size shrinks down toward `min_size` only if the wrapped list would
+overflow the available cell height. Pass `card=True` to enclose the
+cell in a themed rounded card and `title` for a bold heading above the
+list. Returns the y coordinate just below the last bullet.
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
@@ -252,6 +254,8 @@ Returns the y coordinate just below the last bullet.
 | `bullet_color` | `None` | `Color \| None (keyword-only)` |
 | `line_height` | `None` | `Number \| None (keyword-only)` |
 | `item_gap` | `None` | `Number \| None (keyword-only)` |
+| `auto_fit` | `True` | `bool (keyword-only)` |
+| `min_size` | `10` | `Number (keyword-only)` |
 | `card` | `False` | `bool (keyword-only)` |
 | `box_color` | `None` | `Color \| None (keyword-only)` |
 | `border` | `None` | `Color \| None (keyword-only)` |
@@ -264,13 +268,15 @@ Returns the y coordinate just below the last bullet.
 ## Slide.addTextBox
 
 ```python
-Slide.addTextBox(text: str | Sequence[str], row: int=0, col: int=0, rowspan: int=1, colspan: int=1, *, title: str | None=None, size: Number | None=None, color: Color | None=None, weight: str | Number | None=None, align: Literal['left', 'center', 'right']='left', valign: Literal['top', 'center', 'bottom']='top', line_height: Number | None=None, card: bool=False, box_color: Color | None=None, border: Color | None=None, pad: Number | None=None) -> tuple[float, float]
+Slide.addTextBox(text: str | Sequence[str], row: int=0, col: int=0, rowspan: int=1, colspan: int=1, *, title: str | None=None, size: Number | None=None, color: Color | None=None, weight: str | Number | None=None, align: Literal['left', 'center', 'right']='left', valign: Literal['top', 'center', 'bottom']='top', line_height: Number | None=None, auto_fit: bool=True, min_size: Number=10, card: bool=False, box_color: Color | None=None, border: Color | None=None, pad: Number | None=None) -> tuple[float, float]
 ```
 
 Draw word-wrapped paragraph text (or a callout/metric card) inside grid cell(s).
 
 `text` may be a string (`\n\n` separates paragraphs) or a sequence
-of paragraph strings. Returns `(max_line_width, total_text_height)`.
+of paragraph strings. When `auto_fit=True` (default), the font size
+shrinks toward `min_size` only if the wrapped paragraphs would exceed
+the available cell height. Returns `(max_line_width, total_text_height)`.
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
@@ -286,6 +292,8 @@ of paragraph strings. Returns `(max_line_width, total_text_height)`.
 | `align` | `'left'` | `Literal['left', 'center', 'right'] (keyword-only)` |
 | `valign` | `'top'` | `Literal['top', 'center', 'bottom'] (keyword-only)` |
 | `line_height` | `None` | `Number \| None (keyword-only)` |
+| `auto_fit` | `True` | `bool (keyword-only)` |
+| `min_size` | `10` | `Number (keyword-only)` |
 | `card` | `False` | `bool (keyword-only)` |
 | `box_color` | `None` | `Color \| None (keyword-only)` |
 | `border` | `None` | `Color \| None (keyword-only)` |

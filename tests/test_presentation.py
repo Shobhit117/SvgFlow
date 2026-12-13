@@ -4,9 +4,11 @@ import re
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 import zlib
 
 from svgflow import Canvas, DataFramePlots, Figure, Flow, FlowStyle, Plot, PlotStyle, Presentation, Slide, SlideStyle
+import svgflow.presentation as presentation_mod
 
 
 def deck_payload(deck: Presentation) -> tuple[str, dict]:
@@ -143,6 +145,58 @@ class SlideAndPresentationTests(unittest.TestCase):
         end_no_fit = s_fit.addBullets(many_bullets, row=1, col=0, title="Unfitted", card=True, auto_fit=False)
         _, cy1, _, ch1 = s_fit.cellBox(1, 0)
         self.assertGreater(end_no_fit, cy1 + ch1)
+
+    def test_add_latex_box_alignment_dark_theme_autofit_and_equation_ref(self):
+        def fake_tex2svg(tex, eq_num, backend="inkscape", executables=None):
+            w = 1800.0 if "WIDE" in tex else 120.0
+            h = 36.0
+            # Include both a filled glyph use and a fill="none" fraction bar stroke.
+            frag = (
+                f'<g id="eq{eq_num}_g" fill="rgb(0%, 0%, 0%)"><rect width="10" height="10"/></g>'
+                f'<path id="eq{eq_num}_bar" fill="none" stroke="rgb(0%, 0%, 0%)" d="M 0 0 L 10 0"/>'
+            )
+            return frag, w, h
+
+        deck = Presentation("Math Talk", theme="midnight")
+        s = deck.addSlide("Optimization", rows=2, cols=3)
+        with patch.object(presentation_mod, "tex2svg", side_effect=fake_tex2svg):
+            x_c, _, w_c, _ = s.addLaTeXBox(r"f(x) = x^2", row=0, col=0)  # default align="center"
+            x_l, _, w_l, _ = s.addLaTeXBox(r"f(x) = x^2", row=0, col=1, align="left")
+            x_r, _, w_r, _ = s.addLaTeXBox(r"f(x) = x^2", row=0, col=2, align="right")
+            # Stacked + wide auto-fitted equation with Equation N caption & {ref:...} label:
+            _, _, w_wide, _ = s.addLaTeXBox(
+                [r"g_k = \nabla f(x_k)", r"WIDE\_EQUATION"],
+                row=1,
+                col=0,
+                colspan=2,
+                title="Update Rule",
+                caption="Projected gradient step.",
+                label="eq:step",
+                card=True,
+            )
+            s.addTextBox("Derived from {ref:eq:step}.", row=1, col=2, card=True)
+            with self.assertRaises(ValueError):
+                s.addLaTeXBox(r"x", align="justify")  # type: ignore[arg-type]
+
+        cx0, _, cw0, _ = s.cellBox(0, 0)
+        cx1, _, cw1, _ = s.cellBox(0, 1)
+        cx2, _, cw2, _ = s.cellBox(0, 2)
+        # Verify center vs left (pad=4) vs right (cx + cw - 4 - w) horizontal placement:
+        self.assertAlmostEqual(x_c, cx0 + (cw0 - w_c) / 2.0, places=2)
+        self.assertAlmostEqual(x_l, cx1 + 4.0, places=2)
+        self.assertAlmostEqual(x_r + w_r, cx2 + cw2 - 4.0, places=2)
+
+        # Wide 1800-unit equation auto-fits inside the 2-column card width:
+        _, _, span_w, _ = s.cellBox(1, 0, colspan=2)
+        self.assertLessEqual(w_wide, span_w - 48.0 + 1e-6)
+
+        # Equation counter & cross-reference + dark-theme color preserving fill="none":
+        self.assertEqual(deck.ref("eq:step"), "Equation 1")
+        svg = s.toSvg()
+        self.assertIn("Equation 1:", svg)
+        self.assertIn("Derived from Equation 1.", svg)
+        self.assertIn(f'fill="{s.slide_style.text_color}"', svg)
+        self.assertIn('fill="none"', svg)
 
     def test_presentation_html_is_self_contained_and_ids_unique(self):
         deck = Presentation("My <Deck>", subtitle="Intro", aspect="4:3", style="warm")

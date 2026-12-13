@@ -929,6 +929,15 @@ class Canvas:
             dx, dy = -r * np.cos(angle) * scale, -r * np.sin(angle) * scale
         return dx, dy
 
+    @staticmethod
+    def _recolorLatexSvg(svg: str, color: Color) -> str:
+        """Replace non-``none`` fill and stroke paints inside compiled LaTeX SVG markup."""
+        return re.sub(
+            r'\b(fill|stroke)=(["\'])(?!none\2)(.+?)\2',
+            lambda m: f"{m.group(1)}={m.group(2)}{color}{m.group(2)}",
+            svg,
+        )
+
     def addLaTeX(self, tex: str, x: Number, y: Number, scale: Number = 1, rot: Number = 0, baseline: PositionBaseline = "middle", anchor: TextAnchor = "middle", color: Color = "black", backend: SvgBackend = "inkscape") -> None:
         """Render LaTeX math at ``(x, y)`` using external commands.
 
@@ -952,8 +961,7 @@ class Canvas:
             latex_color = ''
         else:
             latex_color = f'fill="{color}"'
-            svg = self._replaceAttribute(svg, 'fill', color)
-            svg = self._replaceAttribute(svg, 'stroke', color)
+            svg = self._recolorLatexSvg(svg, color)
         self.contents.append(f'<g transform="translate({x+dx} {y+dy}) rotate({rot}) scale({scale})" {latex_color}>\n<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{W}" height="{H}" viewBox="0 0 {W} {H}">\n{svg}\n</svg>\n</g>')
 
     def addTable(
@@ -3071,7 +3079,7 @@ class Figure(Canvas):
 
     def _allocateItemCaption(
         self,
-        kind: Literal["figure", "table"],
+        kind: Literal["figure", "table", "equation"],
         caption: str | None,
         label: str | None,
         numbered: bool | None,

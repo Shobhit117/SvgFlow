@@ -177,7 +177,7 @@ Create a slide with an optional header band and a `rows` x `cols` content grid.
 
 **Inherited drawing API:** all [Canvas methods](canvas.md), including text, paths, gradients, imports, `toSvg`, `save` and `export`. Inherited primitives use canvas coordinates.
 
-**Own methods/properties:** [addNotes](#slide-addnotes), [subflow](#slide-subflow), [addBullets](#slide-addbullets), [addTextBox](#slide-addtextbox), [addImageBox](#slide-addimagebox), [addTable](#slide-addtable).
+**Own methods/properties:** [addNotes](#slide-addnotes), [subflow](#slide-subflow), [addBullets](#slide-addbullets), [addTextBox](#slide-addtextbox), [addLaTeXBox](#slide-addlatexbox), [addImageBox](#slide-addimagebox), [addTable](#slide-addtable).
 
 <a id="slide-addnotes"></a>
 
@@ -298,6 +298,53 @@ the available cell height. Returns `(max_line_width, total_text_height)`.
 | `box_color` | `None` | `Color \| None (keyword-only)` |
 | `border` | `None` | `Color \| None (keyword-only)` |
 | `pad` | `None` | `Number \| None (keyword-only)` |
+
+[Source](../../svgflow/presentation.py)
+
+<a id="slide-addlatexbox"></a>
+
+## Slide.addLaTeXBox
+
+```python
+Slide.addLaTeXBox(tex: str | Sequence[str], row: int=0, col: int=0, rowspan: int=1, colspan: int=1, *, title: str | None=None, caption: str | None=None, caption_size: Number | None=None, label: str | None=None, numbered: bool | None=None, align: Literal['left', 'center', 'right']='center', valign: Literal['top', 'center', 'bottom']='center', scale: Number | None=None, eq_gap: Number | None=None, auto_fit: bool=True, color: Color | None=None, card: bool=False, box_color: Color | None=None, border: Color | None=None, pad: Number | None=None, backend: SvgBackend='inkscape') -> tuple[float, float, float, float]
+```
+
+Render one or more LaTeX equations inside grid cell(s) and return `(x, y, width, height)`.
+
+`tex` may be a single math string (without `$` delimiters) or a
+sequence of math strings stacked top-to-bottom. `align` selects
+horizontal placement (`"center"` by default, `"left"` or
+`"right"`) and `valign` selects vertical placement (`"center"` by
+default, `"top"` or `"bottom"`). `color` defaults to the slide
+theme's `text_color` (so dark-mode themes render light equations
+automatically). When `auto_fit=True` (default), wide or tall equation
+blocks scale down uniformly so they never overflow the cell or card.
+When `caption` or `label` is provided, `Equation N:` numbering
+and `{ref:label}` cross-references work automatically.
+
+| Parameter | Default | Type / calling convention |
+| --- | --- | --- |
+| `tex` | `required` | `str \| Sequence[str]` |
+| `row` | `0` | `int` |
+| `col` | `0` | `int` |
+| `rowspan` | `1` | `int` |
+| `colspan` | `1` | `int` |
+| `title` | `None` | `str \| None (keyword-only)` |
+| `caption` | `None` | `str \| None (keyword-only)` |
+| `caption_size` | `None` | `Number \| None (keyword-only)` |
+| `label` | `None` | `str \| None (keyword-only)` |
+| `numbered` | `None` | `bool \| None (keyword-only)` |
+| `align` | `'center'` | `Literal['left', 'center', 'right'] (keyword-only)` |
+| `valign` | `'center'` | `Literal['top', 'center', 'bottom'] (keyword-only)` |
+| `scale` | `None` | `Number \| None (keyword-only)` |
+| `eq_gap` | `None` | `Number \| None (keyword-only)` |
+| `auto_fit` | `True` | `bool (keyword-only)` |
+| `color` | `None` | `Color \| None (keyword-only)` |
+| `card` | `False` | `bool (keyword-only)` |
+| `box_color` | `None` | `Color \| None (keyword-only)` |
+| `border` | `None` | `Color \| None (keyword-only)` |
+| `pad` | `None` | `Number \| None (keyword-only)` |
+| `backend` | `'inkscape'` | `SvgBackend (keyword-only)` |
 
 [Source](../../svgflow/presentation.py)
 

@@ -16,8 +16,8 @@ import tempfile
 from typing import Any, Literal, Mapping, Sequence, TypeAlias
 from xml.sax.saxutils import escape as xml_escape
 
-from .canvas import Canvas, Color, ExportType, Figure, Flow, FlowStyle, Number, PlotStyle, font_face_css
-from .external_figures import ExecutablePaths, uniquify_svg_ids
+from .canvas import Canvas, Color, ExportType, Figure, Flow, FlowStyle, Number, PlotStyle, SvgBackend, font_face_css
+from .external_figures import ExecutablePaths, tex2svg, uniquify_svg_ids
 from .html_report import build_html_page, svg_field
 from .images import image_data_uri
 from .inkscape_fonts import inkscape_font_env
@@ -861,6 +861,139 @@ class Slide(Figure):
             max_w = max(max_w, bw)
             cur_y += bh + para_gap
         return max_w, total_h
+
+    def addLaTeXBox(
+        self,
+        tex: str | Sequence[str],
+        row: int = 0,
+        col: int = 0,
+        rowspan: int = 1,
+        colspan: int = 1,
+        *,
+        title: str | None = None,
+        caption: str | None = None,
+        caption_size: Number | None = None,
+        label: str | None = None,
+        numbered: bool | None = None,
+        align: Literal["left", "center", "right"] = "center",
+        valign: Literal["top", "center", "bottom"] = "center",
+        scale: Number | None = None,
+        eq_gap: Number | None = None,
+        auto_fit: bool = True,
+        color: Color | None = None,
+        card: bool = False,
+        box_color: Color | None = None,
+        border: Color | None = None,
+        pad: Number | None = None,
+        backend: SvgBackend = "inkscape",
+    ) -> tuple[float, float, float, float]:
+        """Render one or more LaTeX equations inside grid cell(s) and return ``(x, y, width, height)``.
+
+        ``tex`` may be a single math string (without ``$`` delimiters) or a
+        sequence of math strings stacked top-to-bottom. ``align`` selects
+        horizontal placement (``"center"`` by default, ``"left"`` or
+        ``"right"``) and ``valign`` selects vertical placement (``"center"`` by
+        default, ``"top"`` or ``"bottom"``). ``color`` defaults to the slide
+        theme's ``text_color`` (so dark-mode themes render light equations
+        automatically). When ``auto_fit=True`` (default), wide or tall equation
+        blocks scale down uniformly so they never overflow the cell or card.
+        When ``caption`` or ``label`` is provided, ``Equation N:`` numbering
+        and ``{ref:label}`` cross-references work automatically.
+        """
+        if align not in ("left", "center", "right"):
+            raise ValueError(f"invalid align {align!r}; choose 'left', 'center' or 'right'")
+        if valign not in ("top", "center", "bottom"):
+            raise ValueError(f"invalid valign {valign!r}; choose 'top', 'center' or 'bottom'")
+        equations = [tex] if isinstance(tex, str) else [str(eq) for eq in tex if str(eq).strip()]
+        if not equations or (len(equations) == 1 and not equations[0].strip()):
+            raise ValueError("tex must contain at least one non-empty LaTeX expression")
+
+        s = self.slide_style
+        ix, iy, iw, ih = self._prepareTextCell(row, col, rowspan, colspan, title, card, box_color, border, pad)
+        prefix, body = self._allocateItemCaption("equation", caption, label, numbered)
+        csize = float(0.75 * s.body_size if caption_size is None else caption_size)
+        font = self.default_font or DEFAULT_FONT
+        cap_lines: list[str] = []
+        cap_h = 0.0
+        if prefix or body:
+            full_cap = f"{prefix} {body}".strip() if (prefix and body) else (prefix or body or "")
+            cap_lines = _wrap_cell(full_cap, max(iw, 20.0), csize, font, False)
+            cap_h = len(cap_lines) * 1.25 * csize + 0.5 * csize
+        box_h = max(ih - cap_h, 10.0)
+
+        fg = s.text_color if color is None else color
+        compiled: list[tuple[str, float, float]] = []
+        for eq in equations:
+            svg_frag, w_raw, h_raw = tex2svg(eq, self.curr_latex_eq_num, backend=backend, executables=self.executables)
+            self.curr_latex_eq_num += 1
+            compiled.append((svg_frag, float(w_raw), float(h_raw)))
+
+        base_scale = round(float(s.body_size) / 12.0, 4) if scale is None else float(scale)
+        if base_scale <= 0:
+            raise ValueError("scale must be positive")
+        raw_gap = float(0.6 * float(s.body_size) if eq_gap is None else eq_gap) / base_scale
+        raw_max_w = max(w for _, w, _ in compiled)
+        raw_total_h = sum(h for _, _, h in compiled) + raw_gap * max(len(compiled) - 1, 0)
+
+        eff_scale = base_scale
+        if auto_fit and raw_max_w > 0 and raw_total_h > 0:
+            if raw_max_w * eff_scale > iw:
+                eff_scale = min(eff_scale, iw / raw_max_w)
+            if raw_total_h * eff_scale > box_h:
+                eff_scale = min(eff_scale, box_h / raw_total_h)
+
+        block_w = raw_max_w * eff_scale
+        block_h = raw_total_h * eff_scale
+        gap = raw_gap * eff_scale
+
+        if valign == "top":
+            start_y = iy
+        elif valign == "bottom":
+            start_y = iy + max(box_h - block_h, 0.0)
+        else:
+            start_y = iy + max((box_h - block_h) / 2.0, 0.0)
+
+        if align == "left":
+            block_x = ix
+        elif align == "right":
+            block_x = ix + iw - block_w
+        else:
+            block_x = ix + (iw - block_w) / 2.0
+
+        latex_color = "" if fg == "black" else f' fill="{fg}"'
+        cur_y = start_y
+        for svg_frag, w_raw, h_raw in compiled:
+            eq_w = w_raw * eff_scale
+            eq_h = h_raw * eff_scale
+            if align == "left":
+                eq_x = ix
+            elif align == "right":
+                eq_x = ix + iw - eq_w
+            else:
+                eq_x = ix + (iw - eq_w) / 2.0
+            colored = svg_frag if fg == "black" else self._recolorLatexSvg(svg_frag, fg)
+            self.contents.append(
+                f'<g transform="translate({eq_x:.2f} {cur_y:.2f}) scale({eff_scale:.4f})"{latex_color}>\n'
+                f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+                f'width="{w_raw}" height="{h_raw}" viewBox="0 0 {w_raw} {h_raw}">\n{colored}\n</svg>\n</g>'
+            )
+            cur_y += eq_h + gap
+
+        if cap_lines:
+            self.used_fonts.add(font)
+            self.contents.extend(
+                _svg_caption_lines(
+                    cap_lines,
+                    prefix,
+                    body,
+                    ix + iw / 2.0,
+                    start_y + block_h + 0.5 * csize,
+                    csize,
+                    s.muted_color,
+                    font,
+                )
+            )
+        return block_x, start_y, block_w, block_h
 
     def addImageBox(
         self,

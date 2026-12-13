@@ -12,7 +12,7 @@ import datetime as dt
 import math
 import random
 
-from svgflow import DataFramePlots, Figure, HtmlReport, PlotStyle
+from svgflow import DataFramePlots, Figure, Flow, FlowStyle, HtmlReport, PlotStyle
 
 random.seed(7)
 
@@ -110,7 +110,9 @@ report.addTab(DataFramePlots(sales, keys=["region", "product", "channel"], x="mo
 # Menu for the model only; a grid with every dataset x seed.
 report.addTab(DataFramePlots(runs, keys=["model", "dataset", "seed"], x="epoch", y=["train loss", "accuracy"],
                              dropdowns=1, width=420, height=300, style=PlotStyle.scaled(12), columns=3,
-                             name="Training runs", ylabel="value"))
+                             name="Training runs", ylabel="value"),
+              caption="Training loss and accuracy curves across models, datasets and random seeds.",
+              label="fig:training")
 report.addTab(DataFramePlots(survey, keys=["year", "team"], x="answer", y=["yes", "no"], kind="bar",
                              name="Survey (bars)", ylabel="% of answers"))
 report.addTab(DataFramePlots(runs, keys=["model", "dataset"], render=histogram, name="Custom render"))
@@ -119,5 +121,76 @@ report.addTab(DataFramePlots(waves, keys=["wave", "damping", "freq", "phase"], x
                              sliders=True, y_range=(-1.1, 1.1), theme="ocean",
                              name="Parameter sliders", ylabel="amplitude",
                              description="Drag the sliders (or click \u2039 \u203a) to morph the curve in real time."))
+
+# Structured summary tab: numbered sections, sortable native HTML tables, static Flow figure & {ref:...} links.
+report.addTab(
+    name="Tables & summary",
+    description="Click any table column header to sort, or click cross-references to jump across sections and tabs.",
+)
+report.addSection("Executive Summary", label="sec:summary")
+report.addText(
+    "This tab combines numbered sections, native HTML tables ({ref:tbl:sales} and {ref:tbl:models}), "
+    "a static architecture diagram ({ref:fig:pipeline}), and a cross-tab reference back to {ref:fig:training}."
+)
+
+pipe = Flow(150, 620, style=FlowStyle.theme("ocean", text_size=14, node_shape=("rectangle", 54, 150, 10)))
+for nid, cx, lbl in [("raw", 105, "Raw Tables"), ("agg", 310, "Group & Format"), ("out", 515, "Single-File HTML")]:
+    pipe.addNode(nid, cx, 75, label=lbl)
+pipe.addEdge("raw", "agg", directed=True)
+pipe.addEdge("agg", "out", directed=True)
+report.addFigure(pipe, caption="Report generation pipeline.", label="fig:pipeline")
+
+report.addSubsection("Regional Sales Rollup")
+sales_summary = {"Region": [], "Product": [], "Revenue (k$)": [], "Target (k$)": [], "Attainment": []}
+for region in ["Europe", "Asia", "Americas"]:
+    for product in ["Widget", "Gadget", "Gizmo"]:
+        idxs = [i for i, (r, p) in enumerate(zip(sales["region"], sales["product"])) if r == region and p == product]
+        if not idxs:
+            continue
+        rev = sum(sales["revenue"][i] for i in idxs)
+        tgt = sum(sales["target"][i] for i in idxs)
+        sales_summary["Region"].append(region)
+        sales_summary["Product"].append(product)
+        sales_summary["Revenue (k$)"].append(rev)
+        sales_summary["Target (k$)"].append(tgt)
+        sales_summary["Attainment"].append(rev / tgt)
+tot_rev = sum(sales_summary["Revenue (k$)"])
+tot_tgt = sum(sales_summary["Target (k$)"])
+sales_summary["Region"].append("Total")
+sales_summary["Product"].append("All products")
+sales_summary["Revenue (k$)"].append(tot_rev)
+sales_summary["Target (k$)"].append(tot_tgt)
+sales_summary["Attainment"].append(tot_rev / tot_tgt)
+
+report.addTable(
+    sales_summary,
+    caption="24-month revenue vs. target by region and product (click any column header to sort).",
+    label="tbl:sales",
+    formats={"Revenue (k$)": "${:,.1f}", "Target (k$)": "${:,.1f}", "Attainment": "{:.1%}"},
+    bold_rows=[-1],
+)
+
+report.addSection("Model Benchmark Table", label="sec:models")
+model_rows = []
+for model in ["small", "large"]:
+    for dataset in ["cifar", "imagenet"]:
+        final = [r for r in runs if r["model"] == model and r["dataset"] == dataset and r["epoch"] == 50]
+        mean_loss = sum(r["train loss"] for r in final) / len(final)
+        mean_acc = sum(r["accuracy"] for r in final if r["accuracy"] is not None) / len(final)
+        model_rows.append({
+            "Model": model,
+            "Dataset": dataset,
+            "Seeds": len(final),
+            "Final Loss": mean_loss,
+            "Final Accuracy": mean_acc,
+        })
+report.addTable(
+    model_rows,
+    caption="Epoch-50 mean metrics across seeds (full curves in {ref:fig:training}).",
+    label="tbl:models",
+    lines="booktabs",
+    formats={"Final Loss": "{:.3f}", "Final Accuracy": "{:.2%}"},
+)
+
 report.save("dataframe_report.html")
 print("wrote dataframe_report.html")

@@ -280,10 +280,16 @@ class HtmlReportTablesNumberingAndRefTests(unittest.TestCase):
         self.assertIn(">Figure 1.1</a>", prose_html)
         self.assertIn(">Table 2.1</a>", prose_html)
         self.assertIn(">Figure 2.2</a>", prose_html)
-        tbl_html = blocks[5]["html"]
+        tbl_html = blocks[5]["s"]
         self.assertIn('<table class="sf-table" data-sf-sortable="1">', tbl_html)
         self.assertIn("Table 2.1:", tbl_html)
         self.assertIn('data-sf-num="420.0"', tbl_html)
+
+        # Verify compress=True packs HTML tables and SVG/image blocks with gzip ("z").
+        packed_data = extract_payload(rep.toHtml(compress=True))
+        packed_blocks = packed_data["tabs"][0]["blocks"]
+        self.assertIn("z", packed_blocks[2])  # Plot SVG
+        self.assertIn("z", packed_blocks[5])  # Native HTML table
 
 
 if __name__ == "__main__":

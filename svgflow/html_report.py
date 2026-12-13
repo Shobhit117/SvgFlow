@@ -275,8 +275,13 @@ _JS = r"""
         section.appendChild(div);
       } else if (blk.type === "html_table") {
         var holder = document.createElement("div");
-        holder.innerHTML = blk.html;
-        if (holder.firstElementChild) section.appendChild(holder.firstElementChild);
+        section.appendChild(holder);
+        Hydrators.push(function () {
+          SF.withSvgs([blk], function (chunks) {
+            holder.innerHTML = chunks[0];
+            if (holder.firstElementChild) holder.replaceWith(holder.firstElementChild);
+          });
+        });
       } else if (blk.type === "svg") {
         var fig = el("figure", "sf-plot sf-doc-fig");
         if (blk.id) fig.id = blk.id;
@@ -2024,7 +2029,7 @@ class HtmlReport:
                             max_height=blk["max_height"],
                             anchor_id=blk["id"],
                         )
-                        out_blocks.append({"type": "html_table", "html": tbl_html})
+                        out_blocks.append({"type": "html_table", **svg_field(tbl_html, compress)})
                     elif bkind == "svg":
                         svg, used = blk["canvas"]._svgDocument(embed_fonts=False)
                         svg = self._resolveSvgTextRefs(svg)

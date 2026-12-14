@@ -112,7 +112,7 @@ def render_all():
                   "| `TextBaseline` | `'hanging'`, `'middle'`, `'text-top'`, `'auto'` |\n"
                   "| `PositionBaseline` | `'hanging'`, `'middle'`, `'text-top'` |\n"
                   "| `MarkerType` | `'circle'`, `'cross'`, `'square'` |\n"
-                  "| `LegendAnchor` | `'NE'`, `'N'`, `'NW'`, `'W'`, `'E'`, `'SW'`, `'S'`, `'SE'` |\n"
+                  "| `LegendAnchor` | `'auto'`, `'NE'`, `'N'`, `'NW'`, `'W'`, `'E'`, `'SW'`, `'S'`, `'SE'` |\n"
                   "| `Port` | `'N'`, `'S'`, `'E'`, `'W'` |\n"
                   "| `SvgBackend` / `Backend` | `'inkscape'`, `'dvisvgm'`, `'pdf2svg'` |\n"
                   "| `ExportType` | `'png'`, `'pdf'` |\n"

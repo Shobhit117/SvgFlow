@@ -311,7 +311,7 @@ class DataFramePlots:
         colors: Sequence[Color] | None = None,
         thickness: float = 2,
         marker_scale: float = 0.8,
-        legend: Literal["NE", "N", "NW", "W", "E", "SW", "S", "SE"] | bool | None = "NE",
+        legend: Literal["auto", "NE", "N", "NW", "W", "E", "SW", "S", "SE"] | bool | None = "auto",
         grid: bool = True,
         sharex: bool = False,
         sharey: bool = False,
@@ -368,7 +368,7 @@ class DataFramePlots:
         self.title, self.xlabel, self.ylabel = title, xlabel, ylabel
         self.colors = list(colors) if colors is not None else None
         self.thickness, self.marker_scale = thickness, marker_scale
-        self.legend = ("NE" if legend is True else legend) or None
+        self.legend = ("auto" if legend is True else legend) or None
         self.grid, self.sharex, self.sharey = grid, sharex, sharey
         self.x_range, self.y_range = x_range, y_range
         self.sort_keys, self.sort_x = sort_keys, sort_x

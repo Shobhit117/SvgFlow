@@ -39,7 +39,7 @@ PositionBaseline: TypeAlias = Literal["hanging", "middle", "text-top"]
 TextAnchor: TypeAlias = Literal["start", "middle", "end"]
 SvgBackend: TypeAlias = Literal["inkscape", "dvisvgm", "pdf2svg"]
 MarkerType: TypeAlias = Literal["circle", "cross", "square"]
-LegendAnchor: TypeAlias = Literal["NE", "N", "NW", "W", "E", "SW", "S", "SE"]
+LegendAnchor: TypeAlias = Literal["auto", "NE", "N", "NW", "W", "E", "SW", "S", "SE"]
 ExportType: TypeAlias = Literal["png", "pdf"]
 GradientSpread: TypeAlias = Literal["pad", "reflect", "repeat"]
 ImageFit: TypeAlias = Literal["contain", "cover", "stretch"]
@@ -1655,6 +1655,8 @@ class Plot(Canvas):
         self._active_series_id: int | None = None
         self._line_markers = False
         self._legend_hits: list[tuple[float, float, float, float, int]] = []
+        self._legend_obstacles: list[tuple[Any, ...]] = []
+        self._last_legend_anchor: str | None = None
 
     def _nextSeriesId(self) -> int:
         """Return the active series override ID or allocate a new sequential series ID."""
@@ -1948,6 +1950,24 @@ class Plot(Canvas):
             return (None, str(entry))
         raise TypeError("tooltip must be a bool, format string, sequence, callable, or None")
 
+    def _recordObstacleRect(self, x0: Number, y0: Number, x1: Number, y1: Number) -> None:
+        """Record a canvas-space rectangle obstacle for automatic legend placement."""
+        fx0, fy0, fx1, fy1 = float(x0), float(y0), float(x1), float(y1)
+        if np.isfinite(fx0) and np.isfinite(fy0) and np.isfinite(fx1) and np.isfinite(fy1):
+            self._legend_obstacles.append(("rect", min(fx0, fx1), min(fy0, fy1), max(fx0, fx1), max(fy0, fy1)))
+
+    def _recordObstacleCircle(self, cx: Number, cy: Number, r: Number) -> None:
+        """Record a canvas-space circular marker obstacle for automatic legend placement."""
+        fcx, fcy, fr = float(cx), float(cy), max(0.0, float(r))
+        if np.isfinite(fcx) and np.isfinite(fcy) and np.isfinite(fr):
+            self._legend_obstacles.append(("circle", fcx, fcy, fr))
+
+    def _recordObstacleSeg(self, x1: Number, y1: Number, x2: Number, y2: Number, half_w: Number = 1.0) -> None:
+        """Record a canvas-space line segment obstacle for automatic legend placement."""
+        fx1, fy1, fx2, fy2, fhw = float(x1), float(y1), float(x2), float(y2), max(0.5, float(half_w))
+        if np.isfinite(fx1) and np.isfinite(fy1) and np.isfinite(fx2) and np.isfinite(fy2):
+            self._legend_obstacles.append(("seg", fx1, fy1, fx2, fy2, fhw))
+
     def putMarker(self, x: Number, y: Number, marker_type: MarkerType = 'circle', size: Number = 1, color: Color = 'red', on_canvas: bool = True, *, tooltip: bool | str | tuple[str | None, str | None] | None = None) -> None:
         """Draw a circle, cross or square marker; invalid types raise ``ValueError``.
 
@@ -1973,6 +1993,8 @@ class Plot(Canvas):
             self.contents.append(f'<use xlink:href="#square" transform="translate({x:.2f} {y:.2f}) scale({size:.2f} {size:.2f})" stroke="none" fill="{color}"/>')
         else:
             raise ValueError(f"invalid marker type {marker_type}: supported markers are: circle, cross, square")
+        if on_canvas:
+            self._recordObstacleCircle(x, y, 5.0 * float(size))
 
         if tooltip is False or (tooltip is None and (not on_canvas or not self.tooltips)):
             return
@@ -2103,6 +2125,7 @@ class Plot(Canvas):
         top = min(y1, y2)
         height = abs(y1 - y2)
         self.addRectangle(height=height, width=bar_width, x=(x1 - bar_width / 2), y=top, color=bar_color, border=border, thickness=thickness, opacity=opacity, corner_radius=corner_radius)
+        self._recordObstacleRect(x1 - bar_width / 2, top, x1 + bar_width / 2, top + height)
         if tooltip is False or (tooltip is None and not self.tooltips):
             return
         if tooltip is None or tooltip is True:
@@ -2130,6 +2153,7 @@ class Plot(Canvas):
         left = min(x1, x2)
         width = abs(x2 - x1)
         self.addRectangle(height=bar_height, width=width, x=left, y=(y1 - bar_height / 2), color=bar_color, border=border, thickness=thickness, opacity=opacity, corner_radius=corner_radius)
+        self._recordObstacleRect(left, y1 - bar_height / 2, left + width, y1 + bar_height / 2)
         if tooltip is False or (tooltip is None and not self.tooltips):
             return
         if tooltip is None or tooltip is True:
@@ -2249,8 +2273,24 @@ class Plot(Canvas):
         before_stroke = len(self.contents)
         if interp:
             self.addCurve(arr, color, thickness, opacity=opacity, dashed=dashed)
+            if len(arr) >= 2:
+                ctrl_a, ctrl_b = self._fitBezierCurve(arr, closed=False)
+                hw = float(thickness) / 2.0
+                for seg_i in range(len(arr) - 1):
+                    p0, p3 = np.asarray(arr[seg_i], dtype=float), np.asarray(arr[seg_i + 1], dtype=float)
+                    c1, c2 = np.asarray(ctrl_a[seg_i], dtype=float), np.asarray(ctrl_b[seg_i], dtype=float)
+                    prev_pt = p0
+                    for step_k in range(1, 5):
+                        t = step_k / 4.0
+                        mt = 1.0 - t
+                        cur_pt = (mt ** 3) * p0 + 3 * (mt ** 2) * t * c1 + 3 * mt * (t ** 2) * c2 + (t ** 3) * p3
+                        self._recordObstacleSeg(prev_pt[0], prev_pt[1], cur_pt[0], cur_pt[1], hw)
+                        prev_pt = cur_pt
         else:
             self.addLinePath(arr, color, thickness, opacity=opacity, dashed=dashed)
+            hw = float(thickness) / 2.0
+            for (px0, py0), (px1, py1) in zip(arr[:-1], arr[1:]):
+                self._recordObstacleSeg(px0, py0, px1, py1, hw)
         self._tagAttrLast(f' data-sf-s="{sid}"', count=len(self.contents) - before_stroke)
 
         if tip_spec is not False and (tip_spec is not None or self.tooltips):
@@ -2356,8 +2396,22 @@ class Plot(Canvas):
         color = self.nextColor() if color is None else color
         sid = self._nextSeriesId()
         upper = [self.mapToCanvas(xs[i], y1s[i]) for i in range(n)]
-        lower = [self.mapToCanvas(xs[i], y2s[i]) for i in range(n - 1, -1, -1)]
+        lower_fwd = [self.mapToCanvas(xs[i], y2s[i]) for i in range(n)]
+        lower = list(reversed(lower_fwd))
         self.addPolygon(upper + lower, color=color, border=border, thickness=thickness, opacity=opacity)
+        for i in range(n - 1):
+            (ux0, uy0), (ux1, uy1) = upper[i], upper[i + 1]
+            (lx0, ly0), (lx1, ly1) = lower_fwd[i], lower_fwd[i + 1]
+            self._recordObstacleSeg(ux0, uy0, ux1, uy1, 1.0)
+            self._recordObstacleSeg(lx0, ly0, lx1, ly1, 1.0)
+            sub_n = max(1, min(16, int(abs(ux1 - ux0) / 24.0) + 1))
+            for k in range(sub_n):
+                f0, f1 = k / sub_n, (k + 1) / sub_n
+                sx0 = ux0 + (ux1 - ux0) * f0
+                sx1 = ux0 + (ux1 - ux0) * f1
+                sy_u0, sy_u1 = uy0 + (uy1 - uy0) * f0, uy0 + (uy1 - uy0) * f1
+                sy_l0, sy_l1 = ly0 + (ly1 - ly0) * f0, ly0 + (ly1 - ly0) * f1
+                self._recordObstacleRect(sx0, min(sy_u0, sy_u1, sy_l0, sy_l1), sx1, max(sy_u0, sy_u1, sy_l0, sy_l1))
         if not (tooltip is False or (tooltip is None and not self.tooltips)):
             if isinstance(tooltip, str):
                 self._tagLast(tooltip, color=color, cls="sf-mark sf-band", series_id=sid)
@@ -2386,6 +2440,7 @@ class Plot(Canvas):
         (cx0, cy) = self.mapToCanvas(x0, y)
         (cx1, _) = self.mapToCanvas(x1, y)
         self.addLine(cx0, cy, cx1, cy, color=color, thickness=thickness, dashed=dashed, opacity=opacity)
+        self._recordObstacleSeg(cx0, cy, cx1, cy, float(thickness) / 2.0)
         if not (tooltip is False or (tooltip is None and not self.tooltips)):
             y_lbl = self._formatAxisValue("y", y)
             if tooltip is None or tooltip is True:
@@ -2411,6 +2466,7 @@ class Plot(Canvas):
         (cx, cy0) = self.mapToCanvas(x, y0)
         (_, cy1) = self.mapToCanvas(x, y1)
         self.addLine(cx, cy0, cx, cy1, color=color, thickness=thickness, dashed=dashed, opacity=opacity)
+        self._recordObstacleSeg(cx, cy0, cx, cy1, float(thickness) / 2.0)
         if not (tooltip is False or (tooltip is None and not self.tooltips)):
             x_lbl = self._formatAxisValue("x", x)
             if tooltip is None or tooltip is True:
@@ -2485,6 +2541,7 @@ class Plot(Canvas):
                 (cx, cy_lo) = self.mapToCanvas(xi, yi - dlo)
                 (_, cy_hi) = self.mapToCanvas(xi, yi + dhi)
                 self.addLine(cx, cy_lo, cx, cy_hi, color=color, thickness=thickness, opacity=opacity)
+                self._recordObstacleSeg(cx, cy_lo, cx, cy_hi, float(thickness) / 2.0)
                 if cap_size > 0:
                     self.addLine(cx - half_cap, cy_lo, cx + half_cap, cy_lo, color=color, thickness=thickness, opacity=opacity)
                     self.addLine(cx - half_cap, cy_hi, cx + half_cap, cy_hi, color=color, thickness=thickness, opacity=opacity)
@@ -2498,6 +2555,7 @@ class Plot(Canvas):
                 (cx_lo, cy) = self.mapToCanvas(xi - dlo, yi)
                 (cx_hi, _) = self.mapToCanvas(xi + dhi, yi)
                 self.addLine(cx_lo, cy, cx_hi, cy, color=color, thickness=thickness, opacity=opacity)
+                self._recordObstacleSeg(cx_lo, cy, cx_hi, cy, float(thickness) / 2.0)
                 if cap_size > 0:
                     self.addLine(cx_lo, cy - half_cap, cx_lo, cy + half_cap, color=color, thickness=thickness, opacity=opacity)
                     self.addLine(cx_hi, cy - half_cap, cx_hi, cy + half_cap, color=color, thickness=thickness, opacity=opacity)
@@ -2623,6 +2681,8 @@ class Plot(Canvas):
             top = min(y_q1, y_q3)
             box_h = max(abs(y_q1 - y_q3), 1.0)
             self.addRectangle(height=box_h, width=box_width, x=cx - box_width / 2, y=top, color=b_color, border=border, thickness=thickness, opacity=opacity, corner_radius=2)
+            self._recordObstacleRect(cx - box_width / 2, top, cx + box_width / 2, top + box_h)
+            self._recordObstacleSeg(cx, y_wlo, cx, y_whi, float(thickness) / 2.0)
             self.addLine(cx - box_width / 2, y_med, cx + box_width / 2, y_med, color=med_col, thickness=round(thickness * 1.4, 2))
             self._tagLast(box_body, header=box_hdr, color=b_color, count=len(self.contents) - before_box)
 
@@ -2777,6 +2837,7 @@ class Plot(Canvas):
                 r = bar_height * 0.45
                 pts = [(cx, cy - r), (cx + r, cy), (cx, cy + r), (cx - r, cy)]
                 self.addPolygon(pts, color=t_color, border=border if border != "none" else "white", thickness=max(1.0, thickness), opacity=opacity)
+                self._recordObstacleCircle(cx, cy, r)
                 self._tagLast(t_body, header=t_hdr, color=t_color)
             elif prog is not None:
                 prog_clamped = max(0.0, min(1.0, prog))
@@ -3000,6 +3061,7 @@ class Plot(Canvas):
                             f'<rect x="{rx:.2f}" y="{ry:.2f}" width="{rw:.2f}" height="{rh:.2f}" '
                             f'fill="{nan_color}"{stroke_attr}{alpha_attr}{crisp}/>'
                         )
+                        self._recordObstacleRect(rx, ry, rx + rw, ry + rh)
                     flat_idx += 1
                     continue
 
@@ -3030,6 +3092,7 @@ class Plot(Canvas):
                     f'<rect x="{rx:.2f}" y="{ry:.2f}" width="{rw:.2f}" height="{rh:.2f}" '
                     f'fill="{fill_hex}"{stroke_attr}{alpha_attr}{crisp}{tip_attrs}/>'
                 )
+                self._recordObstacleRect(rx, ry, rx + rw, ry + rh)
 
                 if annotate:
                     if isinstance(annotate, str):
@@ -3214,6 +3277,7 @@ class Plot(Canvas):
                 extra=extra,
             )
             self.addCircle(cx, cy, r, color=pt_colors[i], border=stroke_col, thickness=thickness, opacity=opacity)
+            self._recordObstacleCircle(cx, cy, r)
             if body:
                 self._tagLast(
                     body,
@@ -3234,18 +3298,149 @@ class Plot(Canvas):
                 (label, {"type": "scatter", "color": base_col, "marker_type": "circle", "marker_scale": 1.15, "sid": sid})
             )
     
-    def _computeLegendPosition(self, legend_width: Number, legend_height: Number, anchor: LegendAnchor = 'NE') -> Point:
-        """Place a legend by compass anchor inside the data rectangle."""
+    @staticmethod
+    def _segmentBoxClip(
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
+        bx0: float,
+        by0: float,
+        bx1: float,
+        by1: float,
+    ) -> float:
+        """Return the positive clipped chord length of segment ``(x1, y1)-(x2, y2)`` inside ``[bx0, bx1] x [by0, by1]`` (or ``0.0`` if disjoint)."""
+        dx = x2 - x1
+        dy = y2 - y1
+        t0, t1 = 0.0, 1.0
+        for p, q in ((-dx, x1 - bx0), (dx, bx1 - x1), (-dy, y1 - by0), (dy, by1 - y1)):
+            if abs(p) < 1e-12:
+                if q < 0.0:
+                    return 0.0
+            else:
+                r = q / p
+                if p < 0.0:
+                    if r > t1:
+                        return 0.0
+                    if r > t0:
+                        t0 = r
+                else:
+                    if r < t0:
+                        return 0.0
+                    if r < t1:
+                        t1 = r
+        if t0 > t1:
+            return 0.0
+        seg_len = float(np.hypot(dx, dy))
+        if seg_len < 1e-9:
+            return 1.0 if (bx0 <= x1 <= bx1 and by0 <= y1 <= by1) else 0.0
+        return max(1e-3, (t1 - t0) * seg_len)
+
+    @staticmethod
+    def _pointToSegmentDist(px: float, py: float, x1: float, y1: float, x2: float, y2: float) -> float:
+        """Return the Euclidean distance from point ``(px, py)`` to segment ``(x1, y1)-(x2, y2)``."""
+        dx, dy = x2 - x1, y2 - y1
+        len_sq = dx * dx + dy * dy
+        if len_sq < 1e-12:
+            return float(np.hypot(px - x1, py - y1))
+        t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / len_sq))
+        return float(np.hypot(px - (x1 + t * dx), py - (y1 + t * dy)))
+
+    @staticmethod
+    def _pointToBoxDist(px: float, py: float, bx0: float, by0: float, bx1: float, by1: float) -> float:
+        """Return the Euclidean distance from point ``(px, py)`` to axis-aligned box ``[bx0, bx1] x [by0, by1]``."""
+        dx = max(bx0 - px, 0.0, px - bx1)
+        dy = max(by0 - py, 0.0, py - by1)
+        return float(np.hypot(dx, dy))
+
+    @classmethod
+    def _segmentBoxDist(
+        cls,
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
+        bx0: float,
+        by0: float,
+        bx1: float,
+        by1: float,
+    ) -> float:
+        """Return the exact minimum Euclidean distance between segment ``(x1, y1)-(x2, y2)`` and box ``[bx0, bx1] x [by0, by1]``."""
+        if cls._segmentBoxClip(x1, y1, x2, y2, bx0, by0, bx1, by1) > 0.0:
+            return 0.0
+        return min(
+            cls._pointToBoxDist(x1, y1, bx0, by0, bx1, by1),
+            cls._pointToBoxDist(x2, y2, bx0, by0, bx1, by1),
+            cls._pointToSegmentDist(bx0, by0, x1, y1, x2, y2),
+            cls._pointToSegmentDist(bx1, by0, x1, y1, x2, y2),
+            cls._pointToSegmentDist(bx0, by1, x1, y1, x2, y2),
+            cls._pointToSegmentDist(bx1, by1, x1, y1, x2, y2),
+        )
+
+    def _scoreLegendCandidate(
+        self,
+        bx0: float,
+        by0: float,
+        bx1: float,
+        by1: float,
+        pref_rank: int,
+    ) -> tuple[int, float, int, float, int]:
+        """Score a candidate legend rectangle against recorded plot obstacles (lower tuple wins)."""
+        pad = 2.5
+        px0, py0, px1, py1 = bx0 - pad, by0 - pad, bx1 + pad, by1 + pad
+        hits = 0
+        overlap = 0.0
+        min_dist = float("inf")
+        for obs in self._legend_obstacles:
+            kind = obs[0]
+            if kind == "rect":
+                _, rx0, ry0, rx1, ry1 = obs
+                ow = min(px1, rx1) - max(px0, rx0)
+                oh = min(py1, ry1) - max(py0, ry0)
+                if ow > 0.0 and oh > 0.0:
+                    hits += 1
+                    overlap += ow * oh
+                    dist = 0.0
+                else:
+                    dx = max(bx0 - rx1, rx0 - bx1, 0.0)
+                    dy = max(by0 - ry1, ry0 - by1, 0.0)
+                    dist = float(np.hypot(dx, dy))
+            elif kind == "circle":
+                _, cx, cy, r = obs
+                dist = max(0.0, self._pointToBoxDist(cx, cy, bx0, by0, bx1, by1) - r)
+                pad_d = self._pointToBoxDist(cx, cy, px0, py0, px1, py1)
+                if pad_d < r:
+                    hits += 1
+                    pen = r - pad_d
+                    overlap += float(np.pi) * pen * min(r + pen, 2.0 * r)
+            else:
+                _, x1, y1, x2, y2, hw = obs
+                dist = max(0.0, self._segmentBoxDist(x1, y1, x2, y2, bx0, by0, bx1, by1) - hw)
+                clipped = self._segmentBoxClip(x1, y1, x2, y2, px0 - hw, py0 - hw, px1 + hw, py1 + hw)
+                if clipped > 0.0:
+                    hits += 1
+                    overlap += clipped * max(2.0 * hw, 4.0)
+            if dist < min_dist:
+                min_dist = dist
+
+        if hits == 0 and min_dist >= 14.0:
+            return (0, 0.0, 0, 0.0, pref_rank)
+        if hits == 0:
+            return (1, 0.0, 0, -round(min_dist, 1), pref_rank)
+        return (2, round(overlap, 2), hits, -round(min_dist, 1), pref_rank)
+
+    def _computeCompassLegendPosition(self, legend_width: Number, legend_height: Number, anchor: str) -> Point:
+        """Return ``(x, y)`` for one of the 8 fixed compass legend anchors inside the data rectangle."""
         if anchor == 'NE':
             ax = self._x + (self.x_ - self._x) * 0.95
             ay = self._y + (self.y_ - self._y) * 0.95
             (ax, ay) = self.mapToCanvas(ax, ay)
-            ax -= legend_width 
+            ax -= legend_width
         elif anchor == 'N':
             ax = self._x + (self.x_ - self._x) * 0.5
             ay = self._y + (self.y_ - self._y) * 0.95
             (ax, ay) = self.mapToCanvas(ax, ay)
-            ax -= legend_width/2
+            ax -= legend_width / 2
         elif anchor == 'NW':
             ax = self._x + (self.x_ - self._x) * 0.05
             ay = self._y + (self.y_ - self._y) * 0.95
@@ -3254,7 +3449,7 @@ class Plot(Canvas):
             ax = self._x + (self.x_ - self._x) * 0.05
             ay = self._y + (self.y_ - self._y) * 0.5
             (ax, ay) = self.mapToCanvas(ax, ay)
-            ay -= legend_height/2
+            ay -= legend_height / 2
         elif anchor == 'SW':
             ax = self._x + (self.x_ - self._x) * 0.05
             ay = self._y + (self.y_ - self._y) * 0.05
@@ -3264,7 +3459,7 @@ class Plot(Canvas):
             ax = self._x + (self.x_ - self._x) * 0.5
             ay = self._y + (self.y_ - self._y) * 0.05
             (ax, ay) = self.mapToCanvas(ax, ay)
-            ax -= legend_width/2
+            ax -= legend_width / 2
             ay -= legend_height
         elif anchor == 'SE':
             ax = self._x + (self.x_ - self._x) * 0.95
@@ -3277,23 +3472,63 @@ class Plot(Canvas):
             ay = self._y + (self.y_ - self._y) * 0.5
             (ax, ay) = self.mapToCanvas(ax, ay)
             ax -= legend_width
-            ay -= legend_height/2
+            ay -= legend_height / 2
         else:
-            raise ValueError(f"invalid legend anchor: {anchor}. supported anchor types are: 'NE', 'N', 'NW', 'W', 'E', 'SW', 'S', 'SE'")
+            raise ValueError(
+                f"invalid legend anchor: {anchor}. supported anchor types are: "
+                "'auto', 'NE', 'N', 'NW', 'W', 'E', 'SW', 'S', 'SE'"
+            )
         return (ax, ay)
-        
-    def addLegend(self, anchor: LegendAnchor | None = 'NE', text_size: Number | None = None, text_color: Color | None = None, marker_scale: Number = 1, box_color: Color | None = None, box_border_color: Color | None = None, box_opacity: Number = 0.92, position: Point | None = None) -> None:
+
+    def _bestLegendAnchor(self, legend_width: Number, legend_height: Number, marker_scale: Number = 1) -> str:
+        """Choose the compass anchor with least data overlap and best clearance (preferring ``'NE'`` when clear)."""
+        candidates = ("NE", "NW", "SE", "SW", "N", "S", "E", "W")
+        lw = float(legend_width)
+        lh = float(legend_height)
+        x_shift = 5.0 * float(marker_scale)
+        best_anchor = "NE"
+        best_score: tuple[int, float, int, float, int] | None = None
+        for rank, cand in enumerate(candidates):
+            cx, cy = self._computeCompassLegendPosition(lw, lh, cand)
+            bx0 = float(cx) - x_shift
+            by0 = float(cy)
+            score = self._scoreLegendCandidate(bx0, by0, bx0 + lw, by0 + lh, rank)
+            if best_score is None or score < best_score:
+                best_score = score
+                best_anchor = cand
+        return best_anchor
+
+    def _computeLegendPosition(
+        self,
+        legend_width: Number,
+        legend_height: Number,
+        anchor: LegendAnchor = 'auto',
+        *,
+        marker_scale: Number = 1,
+    ) -> Point:
+        """Place a legend by compass anchor (or ``'auto'`` collision-avoiding selection) inside the data rectangle."""
+        resolved = self._bestLegendAnchor(legend_width, legend_height, marker_scale) if anchor == 'auto' else anchor
+        pos = self._computeCompassLegendPosition(legend_width, legend_height, resolved)
+        self._last_legend_anchor = resolved
+        return pos
+
+    def addLegend(self, anchor: LegendAnchor | None = 'auto', text_size: Number | None = None, text_color: Color | None = None, marker_scale: Number = 1, box_color: Color | None = None, box_border_color: Color | None = None, box_opacity: Number = 0.92, position: Point | None = None) -> None:
         """Draw a legend from previously labeled line, scatter and bar series.
 
         At least one labeled series is required. Entries are sorted by type
-        (bar, plot, scatter), preserving order within each type. ``anchor`` is
-        NE/N/NW/W/E/SW/S/SE inside the plot. ``position=(x, y)`` overrides it
-        with a canvas-space reference near the box's top-left; the box begins
-        ``5*marker_scale`` units left of x. Supply position if ``anchor=None``.
-        ``text_color``, ``box_color`` and ``box_border_color`` default to
-        ``style.ink_color``, ``style.legend_bg`` and ``style.legend_border``.
-        Marker size and label size are independent. Draw last to keep it above
-        the data; repeated calls add boxes rather than updating an old one.
+        (bar, plot, scatter), preserving order within each type. ``anchor``
+        defaults to ``"auto"``, which evaluates the eight compass candidates
+        (``"NE"``, ``"NW"``, ``"SE"``, ``"SW"``, ``"N"``, ``"S"``, ``"E"``,
+        ``"W"``) against plotted lines, markers, bars, bands, bubbles, boxes
+        and heatmap cells, picking an unobstructed location (preferring
+        ``"NE"`` when clear) or minimizing overlap when every corner is busy.
+        Pass any explicit compass string to pin the location, or
+        ``position=(x, y)`` to override ``anchor`` with a canvas-space reference
+        near the box's top-left (the box begins ``5*marker_scale`` units left of
+        ``x``; supply ``position`` if ``anchor=None``). ``text_color``,
+        ``box_color`` and ``box_border_color`` default to ``style.ink_color``,
+        ``style.legend_bg`` and ``style.legend_border``. Draw last so all series
+        are registered and the legend sits above the data.
         """
         text_size = self.style.tick_size if text_size is None else text_size
         text_color = self.style.ink_color if text_color is None else text_color
@@ -3308,8 +3543,9 @@ class Plot(Canvas):
         
         if (anchor == None) or (position is not None):
             (x, y) = position
+            self._last_legend_anchor = None
         else:
-            x, y = self._computeLegendPosition(legend_width, legend_height, anchor)
+            x, y = self._computeLegendPosition(legend_width, legend_height, anchor, marker_scale=marker_scale)
         x_text = x + 15 * marker_scale
         y_text = y + 0.6 * text_size
         self.addRectangle(legend_height, legend_width, x - 5 * marker_scale, y, color=box_color, border=box_border_color, thickness=2, opacity=box_opacity, corner_radius=10)

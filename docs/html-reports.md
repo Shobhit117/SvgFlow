@@ -94,7 +94,7 @@ scrolling, and a direct **Jump to tab** drop-down appear automatically.
 | `title` | `None` = automatic (the keys the menus do not show), `""`, a format string such as `"{region}: {product}"`, or `callable(key_dict)` |
 | `xlabel`, `ylabel` | Axis labels; default to the column names (pass `""` for none) |
 | `sharex`, `sharey`, `x_range`, `y_range` | Common or explicit axis ranges |
-| `colors`, `thickness`, `marker_scale`, `legend`, `grid`, `background` | Appearance; `legend` is an anchor (`"NE"`, ...) or `None` |
+| `colors`, `thickness`, `marker_scale`, `legend`, `grid`, `background` | Appearance; `legend` defaults to `"auto"` (collision-avoiding placement), or pass a compass anchor (`"NE"`, ...) or `None` |
 | `sort_keys`, `sort_x` | Sort menu values or keep table order; sort points by x |
 | `tooltips` | `True` (default: exact `x` and `y` values on hover), `False`, extra column name(s) `["orders", "note"]`, a format string `"{month}: ${revenue:,.2f}"`, or `callable(row_dict)` |
 | `name`, `description` | Tab label and a short text shown above the menus |

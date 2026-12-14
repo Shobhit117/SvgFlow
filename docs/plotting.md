@@ -548,8 +548,13 @@ Add `label=` to series, then call `addLegend()`. At least one labeled series
 is required. Entries are grouped by type: bar, line (`plot`), then scatter;
 insertion order is preserved within each type. Repeated labels are not deduplicated.
 
-Anchors are `NE`, `N`, `NW`, `W`, `E`, `SW`, `S`, `SE`, located inside the plot
-with approximately 5% inset. For a custom position:
+`anchor` defaults to `"auto"`, which scores all eight compass candidates (`"NE"`,
+`"NW"`, `"SE"`, `"SW"`, `"N"`, `"S"`, `"E"`, `"W"`, located inside the plot with
+approximately 5% inset) against plotted lines, splines, bars, scatter markers,
+bubbles, bands, box plots, and heatmap cells—picking an unobstructed corner
+(preferring `"NE"` when clear) or minimizing overlap when every corner is busy.
+Pass any explicit compass string (`p.addLegend(anchor="NW")`) to pin the
+location, or pass `position=(x, y)` for a custom canvas-space location:
 
 <!-- render: core -->
 ```python

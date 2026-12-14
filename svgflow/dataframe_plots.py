@@ -22,8 +22,8 @@ import numpy as np
 from .canvas import PALETTES, Canvas, Color, PaletteName, Plot, PlotStyle, _format_tooltip_number
 from .text_metrics import text_width, wrap_text
 
-PlotKind = Literal["line", "scatter", "line+markers", "step", "bar"]
-PLOT_KINDS = ("line", "scatter", "line+markers", "step", "bar")
+PlotKind = Literal["line", "scatter", "line+markers", "step", "bar", "bubble"]
+PLOT_KINDS = ("line", "scatter", "line+markers", "step", "bar", "bubble")
 MISSING_LABEL = "(missing)"
 _BUILTIN_TIP_VARS = {"x", "y", "series", "x_label", "y_label"}
 
@@ -268,10 +268,11 @@ class DataFramePlots:
     controlled key columns for slider bars.
 
     Built-in ``kind`` values are ``"line"``, ``"scatter"``,
-    ``"line+markers"``, ``"step"`` and ``"bar"`` (grouped for several y
-    columns). The x column may hold numbers, dates/datetimes or categories
-    (anything else, shown in order of first appearance). Missing y values
-    break lines into separate segments.
+    ``"line+markers"``, ``"step"``, ``"bar"`` (grouped for several y columns)
+    and ``"bubble"`` (variable-size circle scatter using ``size="col"``).
+    The x column may hold numbers, dates/datetimes or categories (anything else,
+    shown in order of first appearance). Missing y values break lines into
+    separate segments.
 
     ``title`` is ``None`` (automatic: the key values that the drop-downs do not
     already show, or all keys when every key has a drop-down), ``""`` (no
@@ -295,6 +296,8 @@ class DataFramePlots:
         keys: str | Sequence[str] = (),
         x: str | None = None,
         y: str | Sequence[str] | None = None,
+        size: str | None = None,
+        size_range: tuple[float, float] = (4.5, 22.0),
         dropdowns: int | None = None,
         sliders: bool | str | Sequence[str] = False,
         kind: PlotKind = "line",
@@ -339,6 +342,10 @@ class DataFramePlots:
             raise ValueError(f"dropdowns must be between 0 and the number of keys ({len(self.keys)})")
         if kind not in PLOT_KINDS:
             raise ValueError(f"unknown kind {kind!r}; choose one of {PLOT_KINDS}")
+        if kind == "bubble" and size is None:
+            raise ValueError("kind='bubble' requires a size column name (pass size='...')")
+        self.size = size
+        self.size_range = (float(size_range[0]), float(size_range[1]))
         if columns is not None and columns < 1:
             raise ValueError("columns must be a positive integer")
         self.kind, self.width, self.height = kind, width, height
@@ -374,8 +381,14 @@ class DataFramePlots:
         if render is not None or callable(self.tooltips):
             needed = None
         else:
-            needed = list(dict.fromkeys(self.keys + [x] + self.y + self._tip_extra_cols))
+            size_cols = [size] if size is not None else []
+            needed = list(dict.fromkeys(self.keys + [x] + self.y + size_cols + self._tip_extra_cols))
         self._columns = _table_columns(data, needed)
+        self._global_size_norm: tuple[float, float] | None = None
+        if self.size is not None and self.size in self._columns:
+            s_vals = [float(v) for v in self._columns[self.size] if _is_number(v)]
+            if s_vals:
+                self._global_size_norm = (min(s_vals), max(s_vals))
         self._nrows = len(next(iter(self._columns.values()), []))
         self.sliders = self._resolveSliders(sliders)
         self._groups = self._group()
@@ -430,7 +443,10 @@ class DataFramePlots:
         hdr = series_name if len(self.y) > 1 else None
 
         if self.tooltips is True:
-            return (hdr, f"{self.x}: {x_lbl}\n{series_name}: {y_lbl}")
+            base_tip = f"{self.x}: {x_lbl}\n{series_name}: {y_lbl}"
+            if self.size is not None and self.size in self._columns:
+                base_tip += f"\n{self.size}: {self._tooltipValueLabel(self._columns[self.size][row_idx])}"
+            return (hdr, base_tip)
         if isinstance(self.tooltips, str):
             ctx: dict[str, Any] = {
                 name: (MISSING_LABEL if col[row_idx] is None else col[row_idx])
@@ -685,6 +701,23 @@ class DataFramePlots:
         kind = self.kind
         tips_on = self.tooltips is not False
         valid = [(x, y, r) for x, y, r in xyr if y is not None]
+        if kind == "bubble":
+            s_col = self._columns[self.size] if self.size else []
+            b_pts = [(x, y, float(s_col[r]), r) for x, y, r in valid if _is_number(s_col[r])]
+            if b_pts:
+                tips = [self._pointTooltip(r, series_idx) for _, _, _, r in b_pts] if tips_on else False
+                plot.addBubblePlot(
+                    [p[0] for p in b_pts],
+                    [p[1] for p in b_pts],
+                    [p[2] for p in b_pts],
+                    color=color,
+                    size_range=self.size_range,
+                    size_norm=self._global_size_norm,
+                    size_label=self.size or "size",
+                    label=label,
+                    tooltip=tips,
+                )
+            return
         if kind == "scatter" or not valid:
             if valid:
                 tips = [self._pointTooltip(r, series_idx) for _, _, r in valid] if tips_on else False

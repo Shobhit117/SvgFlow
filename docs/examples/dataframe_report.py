@@ -12,7 +12,7 @@ import datetime as dt
 import math
 import random
 
-from svgflow import DataFramePlots, Figure, Flow, FlowStyle, HtmlReport, PlotStyle
+from svgflow import DataFramePlots, Figure, Flow, FlowStyle, HtmlReport, Plot, PlotStyle
 
 random.seed(7)
 
@@ -133,12 +133,13 @@ report.addText(
     "a static architecture diagram ({ref:fig:pipeline}), and a cross-tab reference back to {ref:fig:training}."
 )
 
-pipe = Flow(150, 620, style=FlowStyle.theme("ocean", text_size=14, node_shape=("rectangle", 54, 150, 10)))
-for nid, cx, lbl in [("raw", 105, "Raw Tables"), ("agg", 310, "Group & Format"), ("out", 515, "Single-File HTML")]:
-    pipe.addNode(nid, cx, 75, label=lbl)
-pipe.addEdge("raw", "agg", directed=True)
-pipe.addEdge("agg", "out", directed=True)
-report.addFigure(pipe, caption="Report generation pipeline.", label="fig:pipeline")
+pipe = Flow(140, 620, style=FlowStyle.theme("ocean", text_size=14))
+pipe.addRow([
+    ("raw", "Raw Tables", "DataFrames, column dicts or row dicts"),
+    ("agg", "Group & Format", "Auto-aligned tables & vectorized SVGs"),
+    ("out", "Single-File HTML", "Gzipped inline payload, zero CDN deps"),
+])
+report.addFigure(pipe, caption="Zero-coordinate report pipeline built with Flow.addRow(...).", label="fig:pipeline")
 
 report.addSubsection("Regional Sales Rollup")
 sales_summary = {"Region": [], "Product": [], "Revenue (k$)": [], "Target (k$)": [], "Attainment": []}
@@ -191,6 +192,44 @@ report.addTable(
     lines="booktabs",
     formats={"Final Loss": "{:.3f}", "Final Accuracy": "{:.2%}"},
 )
+
+report.addSection("Heatmaps & Bubble Plots", label="sec:visuals")
+report.addText(
+    "Notice the sticky left-sidebar Contents panel tracking sections as you scroll. "
+    "Below, {ref:fig:heat_bubble} pairs an annotated heatmap (with colorbar and per-cell tooltips) "
+    "with a Plotly-style variable-size bubble plot."
+)
+hb_fig = Figure(360, 920, rows=1, cols=2, style=PlotStyle.scaled(12), background="white", wspace=24)
+hm = hb_fig.subplot(0, 0)
+hm.addHeatmap(
+    [[0.94, 0.88, 0.79], [0.91, 0.96, 0.85], [0.83, 0.89, 0.97]],
+    x_labels=["Widget", "Gadget", "Gizmo"],
+    y_labels=["Europe", "Asia", "Americas"],
+    cmap="ylgnbu",
+    vmin=0.75,
+    vmax=1.0,
+    colorbar=True,
+    colorbar_label="Attainment",
+    annotate="{:.0%}",
+)
+hm.addTitle("Regional attainment heatmap")
+
+bub = hb_fig.subplot(0, 1, x_range=(40, 165), y_range=(75, 115))
+bub.addBubblePlot(
+    [58, 82, 105, 128, 149, 95, 138],
+    [104, 98, 108, 92, 86, 101, 96],
+    sizes=[140, 320, 540, 410, 760, 260, 620],
+    color=[12, 18, 24, 31, 39, 21, 35],
+    cmap="viridis",
+    colorbar=True,
+    colorbar_label="Margin (%)",
+    size_range=(5.5, 21.0),
+    size_label="Revenue (k$)",
+)
+bub.easyAxes(directed=False, grid=True, ticks_per_unit=0.015)
+bub.addAxisLabels("Unit price ($)", "Attainment (%)")
+bub.addTitle("Product bubble chart (area = revenue)")
+report.addFigure(hb_fig, caption="Heatmap and variable-size bubble plot with per-cell / per-bubble tooltips.", label="fig:heat_bubble")
 
 report.save("dataframe_report.html")
 print("wrote dataframe_report.html")

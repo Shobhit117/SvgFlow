@@ -123,6 +123,7 @@ def render_all():
                   "| `NumberingMode` | `'flat'` (or `True`), `'section'`, `False` |\n"
                   "| `CaptionPosition` | `'top'`, `'bottom'` |\n"
     "| `PaletteName` | " + ", ".join(f"`'{k}'`" for k in svgflow.PALETTES) + " |\n"
+    "| `ColormapName` | " + ", ".join(f"`'{k}'`" for k in svgflow.COLORMAPS) + " |\n"
     "| `FlowThemeName` | " + ", ".join(f"`'{k}'`" for k in svgflow.FLOW_THEMES) + " |\n"
     "| `SlideThemeName` | " + ", ".join(f"`'{k}'`" for k in svgflow.SLIDE_THEMES) + " |\n"
     "| `SlideAspect` | `'16:9'`, `'4:3'`, `'16:10'` |\n"

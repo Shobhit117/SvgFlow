@@ -302,4 +302,45 @@ the header or `tooltip=("Custom Title", "...")` to override it). Tooltip
 attributes have no visual effect on standalone `.svg`, `.png`, or `.pdf`
 exports.
 
+## Automatic row, column, and grid layout
+
+To build horizontal pipelines, vertical stacks, or branching multi-layer DAGs
+**without calculating `(x, y)` coordinates or box widths**, use `addRow`,
+`addColumn`, and `addGrid`:
+
+```python
+from svgflow import Flow, FlowStyle
+
+# 1. Single-row pipeline: auto-sized uniform boxes & equal edge-to-edge arrow gaps
+pipe = Flow(140, 720, style=FlowStyle.theme("ocean"))
+pipe.addRow([
+    ("hist", "Order History", "365-day SKU log"),
+    ("pmf", "Demand PMF", "Discrete empirical distribution"),
+    ("conv", "FFT Convolution", "< 2 ms per SKU"),
+    ("rop", "Reorder Point", "Exact p95 / p99 quantile"),
+])
+
+# 2. Branching 2D diamond DAG using None for empty grid cells
+dag = Flow(280, 720, style=FlowStyle.theme("forest"))
+dag.addGrid(
+    [
+        [None, "Fit Demand", None],
+        ["Ingest ERP", None, "Publish Policy"],
+        [None, "Fit Lead Time", None],
+    ],
+    connect=[
+        ("Ingest ERP", "Fit Demand"),
+        ("Ingest ERP", "Fit Lead Time"),
+        ("Fit Demand", "Publish Policy"),
+        ("Fit Lead Time", "Publish Policy"),
+    ],
+)
+```
+
+Each entry may be a label string (used as both ID and label, automatically
+disambiguated as `Name_2` when repeated), an `(id, label)` or
+`(id, label, tooltip)` tuple, or a `dict` of `addNode` keyword options. All
+registered nodes remain in `flow.nodes`, so you can still add self-loops,
+elbow feedback edges, or annotations afterward.
+
 See [gallery.py](examples/gallery.py) for the complete illustrated workflow.

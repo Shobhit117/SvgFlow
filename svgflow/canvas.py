@@ -51,6 +51,11 @@ PaletteName: TypeAlias = Literal[
     "default", "vibrant", "pastel", "colorblind", "ocean", "warm", "monochrome",
     "forest", "lavender", "rose", "sunset", "nord", "earth", "solarized", "neon",
 ]
+ColormapName: TypeAlias = Literal[
+    "viridis", "plasma", "inferno", "magma", "cividis",
+    "blues", "greens", "oranges", "reds", "purples", "ylgnbu", "ylorrd",
+    "coolwarm", "rdbu", "bwr", "grayscale",
+]
 TooltipSpec: TypeAlias = bool | str | Sequence[Any] | Any | None
 FlowThemeName: TypeAlias = Literal[
     "default", "ocean", "forest", "sunset", "slate", "lavender", "minimal",
@@ -74,6 +79,81 @@ PALETTES: dict[str, tuple[Color, ...]] = {
     "solarized": ("#268bd2", "#dc322f", "#859900", "#b58900", "#6c71c4", "#2aa198", "#cb4b16", "#d33682"),
     "neon": ("#38bdf8", "#f472b6", "#34d399", "#fbbf24", "#a78bfa", "#fb7185", "#22d3ee", "#a3e635"),
 }
+
+COLORMAPS: dict[str, tuple[Color, ...]] = {
+    "viridis": ("#440154", "#482878", "#3e4989", "#31688e", "#26828e", "#1f9e89", "#35b779", "#6ece58", "#b5de2b", "#fde725"),
+    "plasma": ("#0d0887", "#46039f", "#7201a8", "#9c179e", "#bd3786", "#d8576b", "#ed7953", "#fb9f3a", "#fdca26", "#f0f921"),
+    "inferno": ("#000004", "#1b0c41", "#4a0c6b", "#781c6d", "#a52c60", "#cf4446", "#ed6925", "#fb9b06", "#f7d13d", "#fcffa4"),
+    "magma": ("#000004", "#180f3d", "#440f76", "#721f81", "#9e2f7f", "#cd4071", "#f1605d", "#fd9668", "#feca8d", "#fcfdbf"),
+    "cividis": ("#00224e", "#123570", "#3b496c", "#575d6d", "#707173", "#8a8678", "#a59c74", "#c3b369", "#e1cc55", "#fee838"),
+    "blues": ("#f7fbff", "#deebf7", "#c6dbef", "#9ecae1", "#6baed6", "#4292c6", "#2171b5", "#08519c", "#08306b"),
+    "greens": ("#f7fcf5", "#e5f5e0", "#c7e9c0", "#a1d99b", "#74c476", "#41ab5d", "#238b45", "#006d2c", "#00441b"),
+    "oranges": ("#fff5eb", "#fee6ce", "#fdd0a2", "#fdae6b", "#fd8d3c", "#f16913", "#d94801", "#a63603", "#7f2704"),
+    "reds": ("#fff5f0", "#fee0d2", "#fcbba1", "#fc9272", "#fb6a4a", "#ef3b2c", "#cb181d", "#a50f15", "#67000d"),
+    "purples": ("#fcfbfd", "#efedf5", "#dadaeb", "#bcbddc", "#9e9ac8", "#807dba", "#6a51a3", "#54278f", "#3f007d"),
+    "ylgnbu": ("#ffffd9", "#edf8b1", "#c7e9b4", "#7fcdbb", "#41b6c4", "#1d91c0", "#225ea8", "#253494", "#081d58"),
+    "ylorrd": ("#ffffcc", "#ffeda0", "#fed976", "#feb24c", "#fd8d3c", "#fc4e2a", "#e31a1c", "#bd0026", "#800026"),
+    "coolwarm": ("#3b4cc0", "#6788ee", "#9abbff", "#c9d7f0", "#edd1c2", "#f7a889", "#e26952", "#b40426"),
+    "rdbu": ("#67001f", "#b2182b", "#d6604d", "#f4a582", "#fddbc7", "#f7f7f7", "#d1e5f0", "#92c5de", "#4393c3", "#2166ac", "#053061"),
+    "bwr": ("#0000ff", "#8080ff", "#ffffff", "#ff8080", "#ff0000"),
+    "grayscale": ("#111827", "#4b5563", "#9ca3af", "#e5e7eb", "#ffffff"),
+}
+
+_NAMED_RGB: dict[str, tuple[int, int, int]] = {
+    "black": (0, 0, 0), "white": (255, 255, 255), "red": (220, 38, 38),
+    "blue": (37, 99, 235), "green": (22, 163, 74), "navy": (15, 23, 82),
+    "gold": (255, 215, 0), "orange": (249, 115, 22), "purple": (124, 58, 237),
+    "teal": (13, 148, 136), "gray": (107, 114, 128), "grey": (107, 114, 128),
+    "crimson": (220, 20, 60), "royalblue": (65, 105, 225), "steelblue": (70, 130, 180),
+    "tomato": (255, 99, 71), "aliceblue": (240, 248, 255), "yellow": (250, 204, 21),
+}
+
+
+def _parse_rgb_stop(color: str) -> tuple[int, int, int]:
+    """Parse a ``#rrggbb``, ``#rgb`` or common named SVG color into an ``(r, g, b)`` triple."""
+    c = str(color).strip().lower()
+    if c in _NAMED_RGB:
+        return _NAMED_RGB[c]
+    if c.startswith("#"):
+        hx = c[1:]
+        if len(hx) == 3:
+            hx = "".join(ch * 2 for ch in hx)
+        if len(hx) == 6:
+            try:
+                return int(hx[0:2], 16), int(hx[2:4], 16), int(hx[4:6], 16)
+            except ValueError:
+                pass
+    raise ValueError(f"unsupported colormap stop {color!r}; pass '#rrggbb' hex colors or a named colormap from COLORMAPS")
+
+
+def _resolve_colormap(cmap: ColormapName | Sequence[Color]) -> list[tuple[int, int, int]]:
+    """Resolve a colormap preset name or sequence of >= 2 colors to RGB control stops."""
+    if isinstance(cmap, str):
+        key = cmap.strip().lower()
+        if key == "greys":
+            key = "grayscale"
+        if key not in COLORMAPS:
+            raise ValueError(f"unknown colormap {cmap!r}; available colormaps: {', '.join(COLORMAPS)}")
+        return [_parse_rgb_stop(c) for c in COLORMAPS[key]]
+    stops = [_parse_rgb_stop(c) for c in cmap]
+    if len(stops) < 2:
+        raise ValueError("a custom colormap sequence must contain at least 2 colors")
+    return stops
+
+
+def _sample_colormap(stops: Sequence[tuple[int, int, int]], t: float) -> tuple[str, float]:
+    """Interpolate ``stops`` at ``t`` in ``[0, 1]`` and return ``('#rrggbb', luminance)``."""
+    tc = 0.0 if t <= 0.0 else (1.0 if t >= 1.0 else float(t))
+    pos = tc * (len(stops) - 1)
+    lo = min(int(pos), len(stops) - 2)
+    frac = pos - lo
+    r0, g0, b0 = stops[lo]
+    r1, g1, b1 = stops[lo + 1]
+    r = round(r0 + (r1 - r0) * frac)
+    g = round(g0 + (g1 - g0) * frac)
+    b = round(b0 + (b1 - b0) * frac)
+    lum = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+    return f"#{r:02x}{g:02x}{b:02x}", lum
 
 FLOW_THEMES: dict[str, dict[str, Any]] = {
     "default": {},
@@ -2725,6 +2805,434 @@ class Plot(Canvas):
 
         if label is not None and first_color is not None:
             self.legend_items.append((label, {'type': 'bar', 'marker_type': 'square', 'marker_scale': 1, 'color': first_color, 'sid': sid}))
+
+    def _drawColorbar(
+        self,
+        stops: Sequence[tuple[int, int, int]],
+        vmin: float,
+        vmax: float,
+        *,
+        label: str | None = None,
+        bar_width: Number = 14,
+        pad: Number = 14,
+        reserve_margin: bool = False,
+    ) -> None:
+        """Draw a vertical continuous colorbar to the right of the plot area."""
+        s = self.style
+        bw = float(bar_width)
+        bpad = float(pad)
+        ticks = self._niceTicks(vmin, vmax, 5)
+        if not ticks:
+            ticks = [(vmin, _format_tooltip_number(vmin)), (vmax, _format_tooltip_number(vmax))]
+        max_lbl_w = max((text_width(lbl, s.tick_size, self.default_font) for _, lbl in ticks), default=0.0)
+        lbl_extra = (s.label_size * (1.0 + s.label_pad)) if label else 0.0
+        needed_right = bpad + bw + 5.0 + s.tick_pad * s.tick_size + max_lbl_w + lbl_extra + s.outer_pad
+        if reserve_margin and needed_right > self.m_x and self.O_x + 40.0 < self.width - needed_right:
+            self.m_x = needed_right
+
+        x0 = float(self.width - self.m_x) + bpad
+        y_top = min(float(self.m_y), float(self.O_y))
+        y_bot = max(float(self.m_y), float(self.O_y))
+        bh = max(y_bot - y_top, 10.0)
+
+        cbar_seq = getattr(self, "_cbar_seq", 0)
+        self._cbar_seq = cbar_seq + 1
+        grad_id = f"sf_cbar_{cbar_seq}"
+        n_stops = 11
+        stop_pts = [round(i / (n_stops - 1), 4) for i in range(n_stops)]
+        stop_cols = [_sample_colormap(stops, p)[0] for p in stop_pts]
+        self.defineLinearGradient(grad_id, x1=0, y1=1, x2=0, y2=0, stop_points=stop_pts, stop_colors=stop_cols)
+
+        self.addRectangle(bh, bw, x0, y_top, color=self.getGradient(grad_id), border=s.ink_color, thickness=1.0)
+
+        span = vmax - vmin
+        tick_x0 = x0 + bw
+        tick_x1 = tick_x0 + 4.5
+        txt_x = tick_x1 + s.tick_pad * s.tick_size
+        for tval, tlbl in ticks:
+            frac = 0.5 if abs(span) < 1e-12 else (tval - vmin) / span
+            if frac < -1e-6 or frac > 1.0 + 1e-6:
+                continue
+            ty = y_bot - max(0.0, min(1.0, frac)) * bh
+            self.addLine(tick_x0, ty, tick_x1, ty, color=s.ink_color, thickness=1.2)
+            self.addText(tlbl, txt_x, ty, color=s.ink_color, size=s.tick_size, anchor="start", baseline="middle")
+
+        if label:
+            lx = txt_x + max_lbl_w + s.label_pad * s.label_size + 0.5 * s.label_size
+            self.addText(
+                label,
+                lx,
+                y_top + bh / 2.0,
+                color=s.ink_color,
+                size=s.label_size,
+                rotation=-90,
+                anchor="middle",
+                baseline="middle",
+            )
+
+    def addHeatmap(
+        self,
+        data: Any,
+        *,
+        x_labels: Sequence[Any] | None = None,
+        y_labels: Sequence[Any] | None = None,
+        x_edges: Sequence[Number] | None = None,
+        y_edges: Sequence[Number] | None = None,
+        cmap: ColormapName | Sequence[Color] = "viridis",
+        vmin: Number | None = None,
+        vmax: Number | None = None,
+        colorbar: bool = True,
+        colorbar_label: str | None = None,
+        colorbar_width: Number = 14,
+        colorbar_pad: Number = 14,
+        annotate: bool | str = False,
+        text_color: Color | Literal["auto"] = "auto",
+        text_size: Number | None = None,
+        cell_border: Color = "none",
+        cell_thickness: Number = 0.6,
+        nan_color: Color = "none",
+        frame: bool = True,
+        opacity: Number = 1,
+        origin: Literal["upper", "lower"] = "upper",
+        tooltip: TooltipSpec = None,
+    ) -> None:
+        """Draw a 2D heatmap with an optional continuous colorbar and per-cell hover tooltips.
+
+        ``data`` is a 2D array-like of shape ``(nrows, ncols)``. Cells span
+        ``x_edges`` / ``y_edges`` when supplied, or divide the plot's ``x_range``
+        and ``y_range`` into ``ncols`` and ``nrows`` equal bands. ``origin="upper"``
+        (default) places row ``0`` at the top of the plot; ``"lower"`` places row
+        ``0`` at the bottom. Pass ``x_labels`` / ``y_labels`` to draw centered
+        category ticks automatically.
+
+        ``cmap`` selects any preset in :data:`COLORMAPS` (``"viridis"``,
+        ``"plasma"``, ``"coolwarm"``, ``"rdbu"``, ``"blues"``, ...) or a custom
+        sequence of ``>= 2`` colors. When ``colorbar=True`` and ``addHeatmap`` is
+        called before drawing axes, right-margin space is reserved automatically.
+        ``annotate=True`` (or a format string like ``"{:.1f}"``) prints cell
+        values inside each rectangle with automatic contrast text color.
+        ``tooltip`` customizes or disables per-cell hover cards (format string
+        with ``row``, ``col``, ``x``, ``y``, ``x_label``, ``y_label``, ``value``;
+        flat/2D sequence; or ``callable(cell_dict)``).
+        """
+        if origin not in ("upper", "lower"):
+            raise ValueError(f"invalid origin {origin!r}; choose 'upper' or 'lower'")
+        arr = np.asarray(data, dtype=float)
+        if arr.ndim != 2 or arr.shape[0] == 0 or arr.shape[1] == 0:
+            raise ValueError("heatmap data must be a non-empty 2D array")
+        nrows, ncols = arr.shape
+        if x_labels is not None and len(x_labels) != ncols:
+            raise ValueError(f"x_labels length ({len(x_labels)}) must match column count ({ncols})")
+        if y_labels is not None and len(y_labels) != nrows:
+            raise ValueError(f"y_labels length ({len(y_labels)}) must match row count ({nrows})")
+
+        xe = np.linspace(float(self._x), float(self.x_), ncols + 1) if x_edges is None else np.asarray(x_edges, dtype=float)
+        ye = np.linspace(float(self._y), float(self.y_), nrows + 1) if y_edges is None else np.asarray(y_edges, dtype=float)
+        if len(xe) != ncols + 1 or len(ye) != nrows + 1:
+            raise ValueError("x_edges must have ncols + 1 entries and y_edges must have nrows + 1 entries")
+
+        stops = _resolve_colormap(cmap)
+        finite = arr[np.isfinite(arr)]
+        lo = float(np.min(finite)) if (vmin is None and finite.size) else float(0.0 if vmin is None else vmin)
+        hi = float(np.max(finite)) if (vmax is None and finite.size) else float(1.0 if vmax is None else vmax)
+        span = hi - lo
+
+        was_empty = len(self.contents) == 0
+        if colorbar:
+            # Reserve right margin before mapping cells/ticks so everything aligns cleanly.
+            s = self.style
+            probe_ticks = self._niceTicks(lo, hi, 5) or [(lo, _format_tooltip_number(lo)), (hi, _format_tooltip_number(hi))]
+            max_lbl_w = max((text_width(lbl, s.tick_size, self.default_font) for _, lbl in probe_ticks), default=0.0)
+            lbl_extra = (s.label_size * (1.0 + s.label_pad)) if colorbar_label else 0.0
+            needed_right = float(colorbar_pad) + float(colorbar_width) + 5.0 + s.tick_pad * s.tick_size + max_lbl_w + lbl_extra + s.outer_pad
+            if was_empty and needed_right > self.m_x and self.O_x + 40.0 < self.width - needed_right:
+                self.m_x = needed_right
+
+        if x_labels is not None:
+            x_centers = [(0.5 * (xe[j] + xe[j + 1]), str(x_labels[j])) for j in range(ncols)]
+            self.addTicksX(x_centers, grid=False)
+        if y_labels is not None:
+            y_centers = []
+            for i in range(nrows):
+                band_idx = (nrows - 1 - i) if origin == "upper" else i
+                y_centers.append((0.5 * (ye[band_idx] + ye[band_idx + 1]), str(y_labels[i])))
+            self.addTicksY(y_centers, grid=False)
+
+        tip_spec = tooltip
+        flat_tips: list[Any] | None = None
+        if tip_spec is not None and not isinstance(tip_spec, (bool, str, bytes)) and not callable(tip_spec):
+            seq = list(tip_spec)
+            if seq and isinstance(seq[0], Sequence) and not isinstance(seq[0], (str, bytes)):
+                flat_tips = [item for sub in seq for item in sub]
+            else:
+                flat_tips = seq
+
+        ann_size = float(0.82 * self.style.tick_size if text_size is None else text_size)
+        font_esc = xml_escape(get_font(self.default_font).css_family(), {'"': "&quot;"})
+        if annotate:
+            self.used_fonts.add(self.default_font)
+        crisp = ' shape-rendering="crispEdges"' if cell_border == "none" else ""
+        stroke_attr = f' stroke="{cell_border}" stroke-width="{cell_thickness}"' if cell_border != "none" else ' stroke="none"'
+        alpha_attr = "" if opacity == 1 else f' opacity="{opacity}"'
+
+        flat_idx = 0
+        for i in range(nrows):
+            band_i = (nrows - 1 - i) if origin == "upper" else i
+            yd0, yd1 = float(ye[band_i]), float(ye[band_i + 1])
+            y_mid = 0.5 * (yd0 + yd1)
+            row_name = str(y_labels[i]) if y_labels is not None else self._formatAxisValue("y", y_mid)
+            for j in range(ncols):
+                val = float(arr[i, j])
+                xd0, xd1 = float(xe[j]), float(xe[j + 1])
+                x_mid = 0.5 * (xd0 + xd1)
+                col_name = str(x_labels[j]) if x_labels is not None else self._formatAxisValue("x", x_mid)
+                (cx0, cy0) = self.mapToCanvas(xd0, yd0)
+                (cx1, cy1) = self.mapToCanvas(xd1, yd1)
+                rx = min(cx0, cx1)
+                ry = min(cy0, cy1)
+                rw = abs(cx1 - cx0)
+                rh = abs(cy1 - cy0)
+
+                is_valid = bool(np.isfinite(val))
+                if not is_valid:
+                    if nan_color and nan_color != "none":
+                        self.contents.append(
+                            f'<rect x="{rx:.2f}" y="{ry:.2f}" width="{rw:.2f}" height="{rh:.2f}" '
+                            f'fill="{nan_color}"{stroke_attr}{alpha_attr}{crisp}/>'
+                        )
+                    flat_idx += 1
+                    continue
+
+                t = 0.5 if abs(span) < 1e-12 else (val - lo) / span
+                fill_hex, lum = _sample_colormap(stops, t)
+                val_str = _format_tooltip_number(val)
+                info = {
+                    "row": i,
+                    "col": j,
+                    "x": x_mid,
+                    "y": y_mid,
+                    "x_label": col_name,
+                    "y_label": row_name,
+                    "value": val,
+                    "v": val,
+                }
+                def_hdr = f"{row_name} \u00b7 {col_name}" if (x_labels is not None or y_labels is not None) else None
+                def_body = f"value: {val_str}" if def_hdr else f"x: {col_name}\ny: {row_name}\nvalue: {val_str}"
+                hdr, body = self._resolveItemTooltip(
+                    flat_tips if flat_tips is not None else tip_spec,
+                    flat_idx,
+                    info,
+                    def_hdr,
+                    def_body,
+                )
+                tip_attrs = _tooltip_attrs(body, header=hdr, color=fill_hex, cls="sf-mark") if body else ""
+                self.contents.append(
+                    f'<rect x="{rx:.2f}" y="{ry:.2f}" width="{rw:.2f}" height="{rh:.2f}" '
+                    f'fill="{fill_hex}"{stroke_attr}{alpha_attr}{crisp}{tip_attrs}/>'
+                )
+
+                if annotate:
+                    if isinstance(annotate, str):
+                        ann_txt = annotate.format(val) if "{" in annotate else format(val, annotate)
+                    else:
+                        ann_txt = val_str
+                    fg = ("#ffffff" if lum < 0.53 else "#0f172a") if text_color == "auto" else text_color
+                    self.contents.append(
+                        f'<text x="{rx + rw / 2:.2f}" y="{ry + rh / 2:.2f}" fill="{fg}" '
+                        f'font-family="{font_esc}" font-size="{ann_size}" text-anchor="middle" '
+                        f'dominant-baseline="middle" pointer-events="none">{xml_escape(ann_txt)}</text>'
+                    )
+                flat_idx += 1
+
+        if frame:
+            (fx0, fy0) = self.mapToCanvas(float(xe[0]), float(ye[0]))
+            (fx1, fy1) = self.mapToCanvas(float(xe[-1]), float(ye[-1]))
+            self.addRectangle(
+                abs(fy1 - fy0),
+                abs(fx1 - fx0),
+                min(fx0, fx1),
+                min(fy0, fy1),
+                color="none",
+                border=self.style.ink_color,
+                thickness=1.2,
+            )
+
+        if colorbar:
+            self._drawColorbar(
+                stops,
+                lo,
+                hi,
+                label=colorbar_label,
+                bar_width=colorbar_width,
+                pad=colorbar_pad,
+                reserve_margin=False,
+            )
+
+    def addBubblePlot(
+        self,
+        x: Iterable[Number],
+        y: Iterable[Number],
+        sizes: Iterable[Number],
+        *,
+        color: Color | Sequence[Color] | Iterable[Number] | None = None,
+        cmap: ColormapName | Sequence[Color] = "viridis",
+        vmin: Number | None = None,
+        vmax: Number | None = None,
+        colorbar: bool = False,
+        colorbar_label: str | None = None,
+        size_range: tuple[Number, Number] = (4.5, 22.0),
+        size_norm: tuple[Number, Number] | None = None,
+        scale_by: Literal["area", "radius"] = "area",
+        opacity: Number = 0.74,
+        border: Color | None = "#ffffff",
+        thickness: Number = 1.2,
+        size_label: str = "size",
+        label: str | None = None,
+        tooltip: TooltipSpec = None,
+    ) -> None:
+        """Draw a Plotly-style variable-size circle scatter (bubble) plot.
+
+        Each point ``(x_i, y_i)`` is drawn as a circle whose size encodes
+        ``sizes_i``. When ``scale_by="area"`` (default), circle *area* scales
+        linearly between ``size_range=(r_min, r_max)`` user-unit radii so visual
+        area is proportional to magnitude; ``scale_by="radius"`` maps radius
+        linearly. Pass ``size_norm=(s_min, s_max)`` to share a common size scale
+        across multiple series. Larger bubbles are drawn behind smaller ones so
+        overlapping inner bubbles remain visible and hoverable.
+
+        ``color`` may be omitted (next palette color), a single color string, a
+        sequence of per-point color strings, or a numeric sequence mapped
+        through ``cmap`` (with optional ``colorbar=True``). ``label`` registers
+        an interactive legend entry; ``tooltip`` customizes or disables hover
+        cards (exposing ``x``, ``y``, ``x_label``, ``y_label``, ``size``, ``c``,
+        ``label``, ``i``).
+        """
+        if scale_by not in ("area", "radius"):
+            raise ValueError(f"invalid scale_by {scale_by!r}; choose 'area' or 'radius'")
+        r_min, r_max = float(size_range[0]), float(size_range[1])
+        if r_min <= 0 or r_max < r_min:
+            raise ValueError("size_range=(r_min, r_max) must satisfy 0 < r_min <= r_max")
+
+        xs = list(x)
+        ys = list(y)
+        ss = list(sizes)
+        n = min(len(xs), len(ys), len(ss))
+        if n == 0:
+            return
+        xs, ys, ss = xs[:n], ys[:n], ss[:n]
+
+        tip_spec = self._materializeTooltipSeq(tooltip)
+        stops: list[tuple[int, int, int]] | None = None
+        c_lo, c_hi = 0.0, 1.0
+        c_nums: list[float] | None = None
+        pt_colors: list[Color] = []
+
+        if color is None:
+            base_col = self.nextColor()
+            pt_colors = [base_col] * n
+        elif isinstance(color, str):
+            base_col = color
+            pt_colors = [color] * n
+        else:
+            c_seq = list(color)
+            if len(c_seq) < n:
+                raise ValueError(f"color sequence length ({len(c_seq)}) is shorter than point count ({n})")
+            c_seq = c_seq[:n]
+            if all(isinstance(v, (int, float, np.number)) and not isinstance(v, bool) for v in c_seq):
+                c_nums = [float(v) for v in c_seq]
+                stops = _resolve_colormap(cmap)
+                finite_c = [v for v in c_nums if np.isfinite(v)]
+                c_lo = float(min(finite_c)) if (vmin is None and finite_c) else float(0.0 if vmin is None else vmin)
+                c_hi = float(max(finite_c)) if (vmax is None and finite_c) else float(1.0 if vmax is None else vmax)
+                c_span = c_hi - c_lo
+                for cv in c_nums:
+                    t = 0.5 if (not np.isfinite(cv) or abs(c_span) < 1e-12) else (cv - c_lo) / c_span
+                    pt_colors.append(_sample_colormap(stops, t)[0])
+                base_col = pt_colors[0]
+            else:
+                pt_colors = [str(v) for v in c_seq]
+                base_col = pt_colors[0]
+
+        if colorbar and stops is not None and len(self.contents) == 0:
+            s_st = self.style
+            probe_ticks = self._niceTicks(c_lo, c_hi, 5) or [(c_lo, _format_tooltip_number(c_lo)), (c_hi, _format_tooltip_number(c_hi))]
+            max_lbl_w = max((text_width(lbl, s_st.tick_size, self.default_font) for _, lbl in probe_ticks), default=0.0)
+            lbl_extra = (s_st.label_size * (1.0 + s_st.label_pad)) if colorbar_label else 0.0
+            needed_right = 14.0 + 14.0 + 5.0 + s_st.tick_pad * s_st.tick_size + max_lbl_w + lbl_extra + s_st.outer_pad
+            if needed_right > self.m_x and self.O_x + 40.0 < self.width - needed_right:
+                self.m_x = needed_right
+
+        s_floats = [float(v) for v in ss]
+        finite_s = [v for v in s_floats if np.isfinite(v)]
+        if size_norm is not None:
+            s_min, s_max = float(size_norm[0]), float(size_norm[1])
+        elif finite_s:
+            s_min, s_max = min(finite_s), max(finite_s)
+        else:
+            s_min, s_max = 0.0, 1.0
+        s_span = s_max - s_min
+
+        radii: list[float] = []
+        a_min, a_max = r_min * r_min, r_max * r_max
+        for sv in s_floats:
+            if not np.isfinite(sv):
+                radii.append(0.0)
+                continue
+            u = 0.5 if abs(s_span) < 1e-12 else max(0.0, min(1.0, (sv - s_min) / s_span))
+            if scale_by == "area":
+                radii.append(float(np.sqrt(a_min + u * (a_max - a_min))))
+            else:
+                radii.append(r_min + u * (r_max - r_min))
+
+        sid = self._nextSeriesId()
+        stroke_col = "none" if border is None else border
+        order = sorted(range(n), key=lambda idx: radii[idx], reverse=True)
+        c_key = colorbar_label or "color"
+        for i in order:
+            r = radii[i]
+            if r <= 0 or not np.isfinite(float(xs[i])) or not np.isfinite(float(ys[i])):
+                continue
+            (cx, cy) = self.mapToCanvas(float(xs[i]), float(ys[i]))
+            raw_s = self._unwrapNum(ss[i])
+            s_fmt = _format_tooltip_number(float(raw_s))
+            x_lbl = self._formatAxisValue("x", xs[i])
+            y_lbl = self._formatAxisValue("y", ys[i])
+            def_lines = [f"x: {x_lbl}", f"y: {y_lbl}", f"{size_label}: {s_fmt}"]
+            extra: dict[str, Any] = {"size": raw_s, "s": raw_s}
+            if c_nums is not None:
+                c_raw = c_nums[i]
+                def_lines.append(f"{c_key}: {_format_tooltip_number(c_raw)}")
+                extra["c"] = c_raw
+                extra["color_val"] = c_raw
+            hdr, body = self._resolvePointTooltip(
+                tip_spec,
+                i,
+                xs[i],
+                ys[i],
+                label=label,
+                default_body="\n".join(def_lines),
+                extra=extra,
+            )
+            self.addCircle(cx, cy, r, color=pt_colors[i], border=stroke_col, thickness=thickness, opacity=opacity)
+            if body:
+                self._tagLast(
+                    body,
+                    header=hdr,
+                    color=pt_colors[i],
+                    cls="sf-mark",
+                    series_id=sid,
+                    xy=(float(cx), float(cy)),
+                )
+            else:
+                self._tagAttrLast(f' data-sf-s="{sid}"', count=1)
+
+        if colorbar and stops is not None:
+            self._drawColorbar(stops, c_lo, c_hi, label=colorbar_label, reserve_margin=False)
+
+        if label is not None:
+            self.legend_items.append(
+                (label, {"type": "scatter", "color": base_col, "marker_type": "circle", "marker_scale": 1.15, "sid": sid})
+            )
     
     def _computeLegendPosition(self, legend_width: Number, legend_height: Number, anchor: LegendAnchor = 'NE') -> Point:
         """Place a legend by compass anchor inside the data rectangle."""
@@ -3970,6 +4478,505 @@ class Flow(Canvas):
         hit_el = f'<path d="{self._roundedPathData(points, corner_radius)}" stroke="#000000" stroke-opacity="0" stroke-width="{hit_w:.1f}" fill="none"/>'
         self._wrapFlowTooltip(start_idx, tooltip, default_header=label, latex_header=latex, accent_color=color, hit_element=hit_el)
         return points
+
+    # ------------------------------------------------------------------ #
+    # Automatic layout helpers (row, column, grid)
+    # ------------------------------------------------------------------ #
+
+    def _normalizeLayoutNode(
+        self,
+        spec: Any,
+        used_ids: set[str],
+        default_shape: NodeShape | None,
+        shared_kwargs: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        """Normalize a string, tuple or dict node entry into :meth:`addNode` keyword arguments."""
+        cfg: dict[str, Any] = dict(shared_kwargs)
+        if isinstance(spec, Mapping):
+            cfg.update(spec)
+            raw_label = cfg.get("label")
+            raw_id = cfg.get("id", raw_label)
+        elif isinstance(spec, tuple):
+            if len(spec) == 2:
+                raw_id, raw_label = spec
+            elif len(spec) == 3:
+                raw_id, raw_label, tip = spec
+                cfg.setdefault("tooltip", tip)
+            else:
+                raise ValueError("tuple node specs must be (id, label) or (id, label, tooltip)")
+        else:
+            raw_label = spec
+            raw_id = spec
+
+        if raw_id is None:
+            base_id = "node"
+        elif isinstance(raw_id, (list, tuple)):
+            base_id = "_".join(str(part) for part in raw_id)
+        else:
+            base_id = str(raw_id)
+
+        node_id = base_id
+        if not isinstance(spec, (Mapping, tuple)) or (isinstance(spec, Mapping) and "id" not in spec):
+            seq = 2
+            while node_id in self.nodes or node_id in used_ids:
+                node_id = f"{base_id}_{seq}"
+                seq += 1
+        used_ids.add(node_id)
+
+        cfg["id"] = node_id
+        cfg["label"] = raw_label
+        if "shape" not in cfg or cfg["shape"] is None:
+            cfg["shape"] = default_shape
+        return cfg
+
+    def _resolveLayoutShapeAndBox(self, cfg: dict[str, Any]) -> tuple[NodeShape, float, float, bool]:
+        """Compute ``(resolved_shape, width, height, is_auto)`` for one normalized node spec."""
+        s = self.style
+        sh = cfg.get("shape")
+        tsize = float(s.text_size if cfg.get("text_size") is None else cfg["text_size"])
+        tstyle = s.text_style if cfg.get("text_style") is None else cfg["text_style"]
+        is_tex = bool(cfg.get("latex", False))
+        lbl = cfg.get("label")
+
+        if sh is None:
+            sh = s.node_shape
+
+        is_auto = False
+        if isinstance(sh, str):
+            if sh.strip().lower() == "auto":
+                is_auto = True
+                base = s.node_shape
+                btype = base if isinstance(base, str) else base[0]
+                if base == ("circle", 20):
+                    sh = ("rectangle", "auto", "auto", 10)
+                elif btype == "rectangle" and not isinstance(base, str) and len(base) >= 4:
+                    sh = ("rectangle", "auto", "auto", base[3])
+                else:
+                    sh = (btype, "auto")
+            else:
+                sh = (sh,)
+
+        ntype = sh[0]
+        box_h, box_w, text_h, _ = self._nodeTextBox(lbl, tsize, tstyle, is_tex)
+        # Extra horizontal/vertical breathing room for auto-sized layout boxes.
+        box_w += 0.8 * tsize
+        box_h += 0.45 * tsize
+
+        if ntype == "circle":
+            raw_r = sh[1] if len(sh) >= 2 else "auto"
+            if self._isAutoDim(raw_r):
+                is_auto = True
+                r = float(np.hypot(box_w, box_h) / 2.0)
+            else:
+                r = float(raw_r)
+            return ("circle", r), 2.0 * r, 2.0 * r, is_auto
+
+        if ntype == "rectangle":
+            if len(sh) == 1 or (len(sh) == 2 and self._isAutoDim(sh[1])):
+                raw_h, raw_w, corner = "auto", "auto", 10
+            else:
+                raw_h, raw_w = sh[1], sh[2]
+                corner = sh[3] if len(sh) >= 4 else 0
+            if self._isAutoDim(raw_h) or self._isAutoDim(raw_w):
+                is_auto = True
+                h = box_h if self._isAutoDim(raw_h) else float(raw_h)
+                w = box_w if self._isAutoDim(raw_w) else float(raw_w)
+            else:
+                h, w = float(raw_h), float(raw_w)
+            return ("rectangle", h, w, corner), w, h, is_auto
+
+        if ntype == "stadium":
+            if len(sh) == 1 or (len(sh) == 2 and self._isAutoDim(sh[1])):
+                raw_h, raw_w = "auto", "auto"
+            else:
+                raw_h, raw_w = sh[1], sh[2]
+            if self._isAutoDim(raw_h) or self._isAutoDim(raw_w):
+                is_auto = True
+                h = box_h if self._isAutoDim(raw_h) else float(raw_h)
+                r_cap = h / 2.0
+                cap_inset = 2.0 * (r_cap - float(np.sqrt(max(r_cap ** 2 - (text_h / 2.0) ** 2, 0.0))))
+                w = max(box_w + cap_inset, h) if self._isAutoDim(raw_w) else float(raw_w)
+            else:
+                h, w = float(raw_h), float(raw_w)
+            return ("stadium", h, w), w, h, is_auto
+
+        if ntype == "diamond":
+            if len(sh) == 1 or (len(sh) == 2 and self._isAutoDim(sh[1])):
+                raw_h, raw_w = "auto", "auto"
+            else:
+                raw_h, raw_w = sh[1], sh[2]
+            if self._isAutoDim(raw_h) or self._isAutoDim(raw_w):
+                is_auto = True
+                h = 1.85 * box_h if self._isAutoDim(raw_h) else float(raw_h)
+                w = 1.85 * box_w if self._isAutoDim(raw_w) else float(raw_w)
+            else:
+                h, w = float(raw_h), float(raw_w)
+            return ("diamond", h, w), w, h, is_auto
+
+        if ntype == "ellipse":
+            if len(sh) == 1 or (len(sh) == 2 and self._isAutoDim(sh[1])):
+                raw_a, raw_b = "auto", "auto"
+            else:
+                raw_a, raw_b = sh[1], sh[2]
+            if self._isAutoDim(raw_a) or self._isAutoDim(raw_b):
+                is_auto = True
+                a = float(box_w / np.sqrt(2.0)) if self._isAutoDim(raw_a) else float(raw_a)
+                b = float(box_h / np.sqrt(2.0)) if self._isAutoDim(raw_b) else float(raw_b)
+            else:
+                a, b = float(raw_a), float(raw_b)
+            return ("ellipse", a, b), 2.0 * a, 2.0 * b, is_auto
+
+        # Parallelogram or custom tuple delegated to addNode:
+        return sh, box_w * 1.35, box_h * 1.2, self._isAutoDim(sh[1] if len(sh) >= 2 else "auto")
+
+    @staticmethod
+    def _unifyAutoShapes(
+        entries: list[tuple[dict[str, Any], NodeShape, float, float, bool]],
+    ) -> list[tuple[dict[str, Any], float, float]]:
+        """Unify dimensions across auto-sized nodes so pipeline boxes share consistent height/width."""
+        auto_ws = [w for _, _, w, _, auto in entries if auto]
+        auto_hs = [h for _, _, _, h, auto in entries if auto]
+        if not auto_ws or not auto_hs:
+            for cfg, sh, _, _, _ in entries:
+                cfg["shape"] = sh
+            return [(cfg, w, h) for cfg, _, w, h, _ in entries]
+        uw, uh = max(auto_ws), max(auto_hs)
+        out: list[tuple[dict[str, Any], float, float]] = []
+        for cfg, sh, w, h, auto in entries:
+            if not auto or isinstance(sh, str):
+                cfg["shape"] = sh
+                out.append((cfg, w, h))
+                continue
+            ntype = sh[0]
+            if ntype == "rectangle":
+                corner = sh[3] if len(sh) >= 4 else 0
+                cfg["shape"] = ("rectangle", uh, uw, corner)
+                out.append((cfg, uw, uh))
+            elif ntype in ("stadium", "diamond"):
+                cfg["shape"] = (ntype, uh, uw)
+                out.append((cfg, uw, uh))
+            elif ntype == "circle":
+                ur = max(uw, uh) / 2.0
+                cfg["shape"] = ("circle", ur)
+                out.append((cfg, 2.0 * ur, 2.0 * ur))
+            elif ntype == "ellipse":
+                cfg["shape"] = ("ellipse", uw / 2.0, uh / 2.0)
+                out.append((cfg, uw, uh))
+            else:
+                cfg["shape"] = sh
+                out.append((cfg, w, h))
+        return out
+
+    @staticmethod
+    def _distributeExtents(sizes: Sequence[float], lo: float, hi: float) -> list[float]:
+        """Place ``len(sizes)`` intervals across ``[lo, hi]`` with equal edge-to-edge gaps."""
+        n = len(sizes)
+        if n == 0:
+            return []
+        if n == 1:
+            return [0.5 * (lo + hi)]
+        span = hi - lo
+        tot = sum(sizes)
+        if tot <= span:
+            gap = (span - tot) / (n - 1)
+            centers: list[float] = []
+            cursor = lo
+            for sz in sizes:
+                centers.append(cursor + sz / 2.0)
+                cursor += sz + gap
+            return centers
+        start = lo + sizes[0] / 2.0
+        end = hi - sizes[-1] / 2.0
+        if end <= start:
+            return [lo + span * (i + 0.5) / n for i in range(n)]
+        return [start + (end - start) * i / (n - 1) for i in range(n)]
+
+    def _emitNodeFromDict(self, cfg: dict[str, Any], x: float, y: float) -> str:
+        """Invoke :meth:`addNode` from a normalized spec dictionary and return its node ID."""
+        nid = str(cfg["id"])
+        self.addNode(
+            nid,
+            x,
+            y,
+            shape=cfg.get("shape"),
+            label=cfg.get("label"),
+            color=cfg.get("color"),
+            border=cfg.get("border"),
+            thickness=cfg.get("thickness"),
+            opacity=cfg.get("opacity", 1),
+            text_color=cfg.get("text_color"),
+            text_size=cfg.get("text_size"),
+            text_style=cfg.get("text_style"),
+            latex=bool(cfg.get("latex", False)),
+            tooltip=cfg.get("tooltip"),
+        )
+        return nid
+
+    def addRow(
+        self,
+        nodes: Sequence[Any],
+        *,
+        y: Number | None = None,
+        x_range: Point | None = None,
+        pad: Number = 24,
+        connect: bool = True,
+        directed: Directed = True,
+        elbow: bool = False,
+        edge_labels: Sequence[Any] | None = None,
+        shape: NodeShape | None = "auto",
+        uniform_size: bool = True,
+        color: Color | None = None,
+        border: Color | None = None,
+        thickness: Number | None = None,
+        text_color: Color | None = None,
+        text_size: Number | None = None,
+        latex: bool = False,
+    ) -> list[str]:
+        """Auto-size and place ``nodes`` horizontally with equal gaps, returning their node IDs.
+
+        Each element of ``nodes`` may be a label string (used as both ID and
+        label, disambiguated automatically when repeated), an ``(id, label)`` or
+        ``(id, label, tooltip)`` tuple, or a ``dict`` of :meth:`addNode` options.
+        ``shape="auto"`` sizes nodes from their label text metrics (unified across
+        the row when ``uniform_size=True``); pass ``shape=None`` to use
+        ``style.node_shape`` verbatim. When ``connect=True`` (default),
+        consecutive nodes are linked left-to-right.
+        """
+        items = list(nodes)
+        if not items:
+            return []
+        if edge_labels is not None and len(edge_labels) != max(len(items) - 1, 0):
+            raise ValueError("edge_labels must have len(nodes) - 1 entries")
+        shared = {
+            k: v
+            for k, v in {
+                "color": color,
+                "border": border,
+                "thickness": thickness,
+                "text_color": text_color,
+                "text_size": text_size,
+                "latex": latex if latex else None,
+            }.items()
+            if v is not None
+        }
+        used: set[str] = set()
+        measured = []
+        for item in items:
+            cfg = self._normalizeLayoutNode(item, used, shape, shared)
+            sh, w, h, auto = self._resolveLayoutShapeAndBox(cfg)
+            measured.append((cfg, sh, w, h, auto))
+        if uniform_size:
+            final = self._unifyAutoShapes(measured)
+        else:
+            for cfg, sh, _, _, _ in measured:
+                cfg["shape"] = sh
+            final = [(cfg, w, h) for cfg, _, w, h, _ in measured]
+
+        cy = float(self.height / 2.0 if y is None else y)
+        p = float(pad)
+        x_lo, x_hi = (p, float(self.width) - p) if x_range is None else (float(x_range[0]), float(x_range[1]))
+        xs = self._distributeExtents([w for _, w, _ in final], x_lo, x_hi)
+        ids = [self._emitNodeFromDict(cfg, cx, cy) for (cfg, _, _), cx in zip(final, xs)]
+
+        if connect and len(ids) >= 2:
+            for idx, (u, v) in enumerate(zip(ids, ids[1:])):
+                elbl = edge_labels[idx] if edge_labels is not None else None
+                if elbow:
+                    self.addElbowEdge(u, v, label=elbl, directed=directed)
+                else:
+                    self.addEdge(u, v, label=elbl, directed=directed)
+        return ids
+
+    def addColumn(
+        self,
+        nodes: Sequence[Any],
+        *,
+        x: Number | None = None,
+        y_range: Point | None = None,
+        pad: Number = 24,
+        connect: bool = True,
+        directed: Directed = True,
+        elbow: bool = False,
+        edge_labels: Sequence[Any] | None = None,
+        shape: NodeShape | None = "auto",
+        uniform_size: bool = True,
+        color: Color | None = None,
+        border: Color | None = None,
+        thickness: Number | None = None,
+        text_color: Color | None = None,
+        text_size: Number | None = None,
+        latex: bool = False,
+    ) -> list[str]:
+        """Auto-size and place ``nodes`` vertically top-to-bottom with equal gaps, returning their IDs.
+
+        Accepts the same node item forms and styling options as :meth:`addRow`.
+        ``x`` defaults to ``self.width / 2`` and ``y_range`` to
+        ``(pad, self.height - pad)``.
+        """
+        items = list(nodes)
+        if not items:
+            return []
+        if edge_labels is not None and len(edge_labels) != max(len(items) - 1, 0):
+            raise ValueError("edge_labels must have len(nodes) - 1 entries")
+        shared = {
+            k: v
+            for k, v in {
+                "color": color,
+                "border": border,
+                "thickness": thickness,
+                "text_color": text_color,
+                "text_size": text_size,
+                "latex": latex if latex else None,
+            }.items()
+            if v is not None
+        }
+        used: set[str] = set()
+        measured = []
+        for item in items:
+            cfg = self._normalizeLayoutNode(item, used, shape, shared)
+            sh, w, h, auto = self._resolveLayoutShapeAndBox(cfg)
+            measured.append((cfg, sh, w, h, auto))
+        if uniform_size:
+            final = self._unifyAutoShapes(measured)
+        else:
+            for cfg, sh, _, _, _ in measured:
+                cfg["shape"] = sh
+            final = [(cfg, w, h) for cfg, _, w, h, _ in measured]
+
+        cx = float(self.width / 2.0 if x is None else x)
+        p = float(pad)
+        y_lo, y_hi = (p, float(self.height) - p) if y_range is None else (float(y_range[0]), float(y_range[1]))
+        ys = self._distributeExtents([h for _, _, h in final], y_lo, y_hi)
+        ids = [self._emitNodeFromDict(cfg, cx, cy) for (cfg, _, _), cy in zip(final, ys)]
+
+        if connect and len(ids) >= 2:
+            for idx, (u, v) in enumerate(zip(ids, ids[1:])):
+                elbl = edge_labels[idx] if edge_labels is not None else None
+                if elbow:
+                    self.addElbowEdge(u, v, label=elbl, directed=directed)
+                else:
+                    self.addEdge(u, v, label=elbl, directed=directed)
+        return ids
+
+    def addGrid(
+        self,
+        grid: Sequence[Sequence[Any]],
+        *,
+        pad: Number = 24,
+        x_range: Point | None = None,
+        y_range: Point | None = None,
+        connect: Literal["rows", "cols"] | Sequence[tuple[Any, ...]] | bool | None = None,
+        directed: Directed = True,
+        elbow: bool = False,
+        shape: NodeShape | None = "auto",
+        uniform_size: bool = True,
+        color: Color | None = None,
+        border: Color | None = None,
+        thickness: Number | None = None,
+        text_color: Color | None = None,
+        text_size: Number | None = None,
+        latex: bool = False,
+    ) -> list[list[str | None]]:
+        """Auto-size and place a 2D ``rows x cols`` matrix of nodes (``None`` leaves empty cells).
+
+        Useful for branching DAGs, diamond pipelines and multi-layer
+        architectures without calculating pixel coordinates. ``connect`` may be
+        ``"rows"`` (link non-empty neighbors left-to-right), ``"cols"`` (link
+        top-to-bottom), or an explicit edge list of ``(u, v[, label])`` tuples.
+        Returns a 2D ``list[list[str | None]]`` of node IDs matching ``grid``.
+        """
+        rows_list = [list(r) for r in grid]
+        if not rows_list or not any(rows_list):
+            return []
+        nrows = len(rows_list)
+        ncols = max(len(r) for r in rows_list)
+        for r in rows_list:
+            if len(r) < ncols:
+                r.extend([None] * (ncols - len(r)))
+
+        shared = {
+            k: v
+            for k, v in {
+                "color": color,
+                "border": border,
+                "thickness": thickness,
+                "text_color": text_color,
+                "text_size": text_size,
+                "latex": latex if latex else None,
+            }.items()
+            if v is not None
+        }
+        used: set[str] = set()
+        coords: list[tuple[int, int]] = []
+        measured = []
+        for r_idx in range(nrows):
+            for c_idx in range(ncols):
+                cell = rows_list[r_idx][c_idx]
+                if cell is None:
+                    continue
+                cfg = self._normalizeLayoutNode(cell, used, shape, shared)
+                sh, w, h, auto = self._resolveLayoutShapeAndBox(cfg)
+                coords.append((r_idx, c_idx))
+                measured.append((cfg, sh, w, h, auto))
+
+        if not measured:
+            return [[None] * ncols for _ in range(nrows)]
+
+        if uniform_size:
+            final = self._unifyAutoShapes(measured)
+        else:
+            for cfg, sh, _, _, _ in measured:
+                cfg["shape"] = sh
+            final = [(cfg, w, h) for cfg, _, w, h, _ in measured]
+
+        col_ws = [0.0] * ncols
+        row_hs = [0.0] * nrows
+        for (r_idx, c_idx), (_, w, h) in zip(coords, final):
+            col_ws[c_idx] = max(col_ws[c_idx], w)
+            row_hs[r_idx] = max(row_hs[r_idx], h)
+        default_w = max(col_ws) if any(col_ws) else 80.0
+        default_h = max(row_hs) if any(row_hs) else 44.0
+        col_ws = [w if w > 0 else default_w for w in col_ws]
+        row_hs = [h if h > 0 else default_h for h in row_hs]
+
+        p = float(pad)
+        x_lo, x_hi = (p, float(self.width) - p) if x_range is None else (float(x_range[0]), float(x_range[1]))
+        y_lo, y_hi = (p, float(self.height) - p) if y_range is None else (float(y_range[0]), float(y_range[1]))
+        col_xs = self._distributeExtents(col_ws, x_lo, x_hi)
+        row_ys = self._distributeExtents(row_hs, y_lo, y_hi)
+
+        id_grid: list[list[str | None]] = [[None] * ncols for _ in range(nrows)]
+        for (r_idx, c_idx), (cfg, _, _) in zip(coords, final):
+            id_grid[r_idx][c_idx] = self._emitNodeFromDict(cfg, col_xs[c_idx], row_ys[r_idx])
+
+        def link_pair(u: str, v: str, lbl: Any = None) -> None:
+            """Connect two grid nodes with either an elbow or straight edge."""
+            if elbow:
+                self.addElbowEdge(u, v, label=lbl, directed=directed)
+            else:
+                self.addEdge(u, v, label=lbl, directed=directed)
+
+        if connect == "rows" or connect is True:
+            for r_idx in range(nrows):
+                present = [nid for nid in id_grid[r_idx] if nid is not None]
+                for u, v in zip(present, present[1:]):
+                    link_pair(u, v)
+        elif connect == "cols":
+            for c_idx in range(ncols):
+                present = [id_grid[r_idx][c_idx] for r_idx in range(nrows) if id_grid[r_idx][c_idx] is not None]
+                for u, v in zip(present, present[1:]):
+                    link_pair(u, v)
+        elif isinstance(connect, Sequence) and not isinstance(connect, (str, bytes)):
+            for edge in connect:
+                if len(edge) == 2:
+                    link_pair(str(edge[0]), str(edge[1]))
+                elif len(edge) == 3:
+                    link_pair(str(edge[0]), str(edge[1]), edge[2])
+                else:
+                    raise ValueError("each connect edge tuple must be (u, v) or (u, v, label)")
+        elif connect not in (None, False):
+            raise ValueError("connect must be None, False, True/'rows', 'cols', or a sequence of (u, v[, label]) tuples")
+        return id_grid
 
     # img.addRectangle(50, 50, 50, 50, color="yellow", border="red", thickness=2, rotation=45, opacity=0.5)
     # img.addCircle(150, 150, 40, color="cyan", border="darkblue", thickness=2)

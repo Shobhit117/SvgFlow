@@ -1,6 +1,6 @@
 """Create SVG drawings, plots, and flow diagrams with Python."""
 
-from .canvas import FLOW_THEMES, PALETTES, Canvas, Figure, Flow, FlowStyle, Plot, PlotStyle
+from .canvas import COLORMAPS, FLOW_THEMES, PALETTES, Canvas, Figure, Flow, FlowStyle, Plot, PlotStyle
 from .dataframe_plots import DataFramePlots
 from .external_figures import ExecutablePaths, import_svg_from_file, tex2svg
 from .html_report import HtmlReport
@@ -30,4 +30,4 @@ __all__ = [
     "wrap_text",
 ]
 
-__version__ = "1.3.2"
+__version__ = "1.3.3"

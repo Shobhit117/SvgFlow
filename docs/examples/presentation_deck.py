@@ -92,19 +92,12 @@ s3 = deck.addSlide(
 )
 
 flow = s3.subflow(0, 0, colspan=2, caption="Four-stage convolution pipeline", label="fig:pipeline")
-cx_positions = [150, 440, 740, 1030]
-labels = ["Order History", "Daily Demand\nPMF", "Lead-Time\nConvolution", "Reorder Point\n(p95 / p99)"]
-ids = ["hist", "pmf", "conv", "rop"]
-node_tips = [
-    "365-day SKU order log\nOutliers & stockout days filtered",
-    "Non-parametric discrete PMF\nCaptures zero-inflation & spikes",
-    "FFT compound lead-time sum\nRuntime: < 2 ms per SKU",
-    "Exact target fill-rate quantile\nExported nightly to ERP",
-]
-for nid, cx, lbl, ntip in zip(ids, cx_positions, labels, node_tips):
-    flow.addNode(nid, cx, flow.height / 2, shape=("rectangle", 74, 200, 12), label=lbl, tooltip=ntip)
-for a, b in zip(ids, ids[1:]):
-    flow.addEdge(a, b, directed=True)
+flow.addRow([
+    ("hist", "Order History", "365-day SKU order log\nOutliers & stockout days filtered"),
+    ("pmf", "Daily Demand\nPMF", "Non-parametric discrete PMF\nCaptures zero-inflation & spikes"),
+    ("conv", "Lead-Time\nConvolution", "FFT compound lead-time sum\nRuntime: < 2 ms per SKU"),
+    ("rop", "Reorder Point\n(p95 / p99)", "Exact target fill-rate quantile\nExported nightly to ERP"),
+])
 
 s3.addBullets(
     [
@@ -183,18 +176,71 @@ s_tbl.addBullets(
     card=True,
 )
 
+deck.addSubsection("Heatmaps & Bubble Plots")
+s_hb = deck.addSlide(
+    "SKU Correlation Heatmap & Portfolio Bubble Chart",
+    subtitle="Colorbar heatmaps and Plotly-style variable-size bubble charts with hover tooltips",
+    rows=1,
+    cols=2,
+)
+hm_ax = s_hb.subplot(0, 0, caption="Driver correlation matrix", label="fig:corr")
+corr_mat = np.array([
+    [1.00, 0.74, -0.42, 0.28],
+    [0.74, 1.00, -0.51, 0.36],
+    [-0.42, -0.51, 1.00, -0.64],
+    [0.28, 0.36, -0.64, 1.00],
+])
+drivers = ["Demand", "Promo", "Lead Time", "Buffer"]
+hm_ax.addHeatmap(
+    corr_mat,
+    x_labels=drivers,
+    y_labels=drivers,
+    cmap="coolwarm",
+    vmin=-1,
+    vmax=1,
+    colorbar=True,
+    colorbar_label="Correlation (r)",
+    annotate="{:+.2f}",
+)
+hm_ax.addTitle("Feature correlations")
+
+bub_ax = s_hb.subplot(0, 1, x_range=(2, 24), y_range=(90, 99.8), caption="Bubble area = annual SKU volume", label="fig:bubbles")
+lt_days = [4, 7, 9, 12, 15, 18, 21]
+fill_pct = [99.1, 98.4, 97.6, 96.8, 95.1, 93.4, 91.8]
+volumes = [180, 520, 340, 890, 610, 430, 960]
+unit_cost = [1.2, 1.8, 1.5, 2.4, 2.9, 3.3, 4.1]
+bub_ax.addBubblePlot(
+    lt_days,
+    fill_pct,
+    sizes=volumes,
+    color=unit_cost,
+    cmap="plasma",
+    colorbar=True,
+    colorbar_label="Unit cost ($)",
+    size_range=(6, 24),
+    size_label="Annual units (k)",
+)
+bub_ax.easyAxes(directed=False, grid=True, ticks_per_unit=0.015)
+bub_ax.addAxisLabels("Mean lead time (days)", "Achieved fill rate (%)")
+bub_ax.addTitle("Portfolio lead-time trade-off")
+
 # 5. Section 4: Deployment, Themes & Raster Images
 deck.addSection("Deployment & Media", label="sec:deploy")
-standalone = Flow(340, 880, style=FlowStyle.theme("forest", text_size=17, node_shape=("rectangle", 66, 175, 12)))
-standalone.addNode("ingest", 130, 170, label="Ingest ERP")
-standalone.addNode("fit", 440, 90, label="Fit Demand")
-standalone.addNode("lt", 440, 250, label="Fit Lead Time")
-standalone.addNode("opt", 750, 170, label="Publish Policy")
-standalone.addEdge("ingest", "fit", directed=True)
-standalone.addEdge("ingest", "lt", directed=True)
-standalone.addEdge("fit", "opt", directed=True)
-standalone.addEdge("lt", "opt", directed=True)
-deck.addSlide("Deploying Existing SvgFlow Figures", subtitle="Pass any Plot, Flow, Figure or Canvas via canvas=...", canvas=standalone)
+standalone = Flow(340, 880, style=FlowStyle.theme("forest", text_size=17))
+standalone.addGrid(
+    [
+        [None, "Fit Demand", None],
+        ["Ingest ERP", None, "Publish Policy"],
+        [None, "Fit Lead Time", None],
+    ],
+    connect=[
+        ("Ingest ERP", "Fit Demand"),
+        ("Ingest ERP", "Fit Lead Time"),
+        ("Fit Demand", "Publish Policy"),
+        ("Fit Lead Time", "Publish Policy"),
+    ],
+)
+deck.addSlide("Zero-Coordinate Branching Flow Diagrams", subtitle="Built with Flow.addGrid(...) and embedded via canvas=...", canvas=standalone)
 
 # 6. Per-slide theme override (e.g. dark mode "midnight", "carbon" or "dracula")
 s6 = deck.addSlide(

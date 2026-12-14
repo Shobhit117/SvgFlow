@@ -45,6 +45,38 @@ h1 { margin: 0 0 4px; font-size: 1.6rem; font-weight: 650; }
 .sf-tab-arrow:disabled { color: #cbd5e1; cursor: default; }
 .sf-tab-jump { flex-shrink: 0; font: inherit; font-size: .86rem; height: 30px; margin-bottom: 4px; padding: 0 8px; max-width: 14rem; border: 1px solid #cbd5e1; border-radius: 6px; background: var(--card); color: var(--fg); cursor: pointer; }
 main { padding: 16px 28px 28px; }
+.sf-layout { display: flex; align-items: flex-start; min-width: 0; }
+.sf-content { flex: 1; min-width: 0; }
+.sf-toc {
+  position: sticky; top: 14px; flex: 0 0 236px; width: 236px;
+  max-height: calc(100vh - 28px); overflow-y: auto;
+  margin: 16px 0 24px 24px; padding: 12px 10px 14px;
+  background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+  font-size: .85rem; line-height: 1.38; scrollbar-width: thin;
+}
+.sf-toc-hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 6px 8px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
+.sf-toc-ttl { font-size: .75rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.sf-toc-close { font: inherit; font-size: .78rem; border: none; background: none; color: var(--muted); cursor: pointer; padding: 2px 5px; border-radius: 4px; line-height: 1; }
+.sf-toc-close:hover { color: var(--fg); background: #f1f5f9; }
+.sf-toc-open { font: inherit; font-size: .8rem; font-weight: 550; margin: 14px 28px 0; padding: 4px 11px; border: 1px solid #cbd5e1; border-radius: 6px; background: var(--card); color: var(--fg); cursor: pointer; }
+.sf-toc-open:hover { border-color: #94a3b8; }
+.sf-toc-tab { font-size: .73rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 10px 6px 4px; }
+.sf-toc-tab:first-child { margin-top: 2px; }
+.sf-toc-list { display: flex; flex-direction: column; gap: 1px; }
+.sf-toc-a {
+  display: flex; align-items: baseline; gap: 6px; padding: 5px 8px; border-radius: 6px;
+  border-left: 2px solid transparent; color: var(--muted); text-decoration: none;
+  transition: background .12s, color .12s, border-color .12s;
+}
+.sf-toc-a:hover { color: var(--fg); background: #f1f5f9; }
+.sf-toc-a.sf-toc-l2 { padding-left: 20px; font-size: .82rem; }
+.sf-toc-a.sf-toc-l3 { padding-left: 32px; font-size: .79rem; }
+.sf-toc-a.sf-toc-active { color: var(--accent); background: #eff6ff; border-left-color: var(--accent); font-weight: 600; }
+.sf-toc-num { color: var(--accent); font-variant-numeric: tabular-nums; flex-shrink: 0; font-size: .8em; font-weight: 600; }
+@media (max-width: 900px) {
+  .sf-layout { flex-direction: column; align-items: stretch; }
+  .sf-toc { position: static; flex: none; width: auto; max-height: 240px; margin: 14px 28px 0; }
+}
 .sf-controls { display: flex; flex-wrap: wrap; gap: 15px 20px; align-items: flex-end; margin-bottom: 16px; }
 .sf-control { display: flex; flex-direction: column; gap: 5px; max-width: 100%; }
 .sf-control label { font-size: .8rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
@@ -127,7 +159,15 @@ _JS = r"""
   var tabLeft = document.getElementById("sf-tab-left");
   var tabRight = document.getElementById("sf-tab-right");
   var tabJump = document.getElementById("sf-tab-jump");
+  var tocAside = document.getElementById("sf-toc");
+  var tocTitleEl = document.getElementById("sf-toc-ttl");
+  var tocList = document.getElementById("sf-toc-list");
+  var tocClose = document.getElementById("sf-toc-close");
+  var tocOpen = document.getElementById("sf-toc-open");
   var views = [], tabButtons = [], active = 0, hashTimer = null;
+  var tocCollapsed = false, tocLinks = [], spyRaf = 0;
+  if (tocTitleEl && DATA.tocTitle) tocTitleEl.textContent = DATA.tocTitle;
+  if (tocOpen && DATA.tocTitle) tocOpen.textContent = "\u2630 " + DATA.tocTitle;
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -425,6 +465,109 @@ _JS = r"""
     }
   }
 
+  function tabSections(tab, tIdx) {
+    var out = [];
+    (tab.blocks || []).forEach(function (blk) {
+      if (blk.type === "section") {
+        out.push({ id: blk.id, level: blk.level || 1, num: blk.num || "", title: blk.title || "", tab: tIdx });
+      }
+    });
+    return out;
+  }
+
+  function syncToc() {
+    if (!tocAside || !tocList) return;
+    var mode = DATA.toc;
+    if (mode === false) {
+      tocAside.hidden = true;
+      if (tocOpen) tocOpen.hidden = true;
+      tocLinks = [];
+      return;
+    }
+    var groups = [];
+    if (mode === true && DATA.tabs.length > 1) {
+      DATA.tabs.forEach(function (t, ti) {
+        var secs = tabSections(t, ti);
+        if (secs.length) groups.push({ tabName: t.name, tabIdx: ti, secs: secs });
+      });
+    } else if (DATA.tabs[active]) {
+      var curSecs = tabSections(DATA.tabs[active], active);
+      if (curSecs.length) groups.push({ tabName: null, tabIdx: active, secs: curSecs });
+    }
+    if (!groups.length) {
+      tocAside.hidden = true;
+      if (tocOpen) tocOpen.hidden = true;
+      tocLinks = [];
+      return;
+    }
+    tocList.replaceChildren();
+    tocLinks = [];
+    var showTabHdr = groups.length > 1;
+    groups.forEach(function (g) {
+      if (showTabHdr && g.tabName) tocList.appendChild(el("div", "sf-toc-tab", g.tabName));
+      g.secs.forEach(function (s) {
+        var a = el("a", "sf-toc-a sf-toc-l" + s.level);
+        a.href = "#" + s.id;
+        a.setAttribute("data-sf-tab", String(g.tabIdx));
+        if (s.num) a.appendChild(el("span", "sf-toc-num", s.num));
+        a.appendChild(el("span", null, s.title));
+        a.addEventListener("click", function (e) {
+          e.preventDefault();
+          if (g.tabIdx !== active) activate(g.tabIdx);
+          var dest = document.getElementById(s.id);
+          if (dest && dest.scrollIntoView) dest.scrollIntoView({ behavior: "smooth", block: "start" });
+          setActiveTocId(s.id);
+        });
+        tocList.appendChild(a);
+        tocLinks.push({ id: s.id, tab: g.tabIdx, el: a });
+      });
+    });
+    tocAside.hidden = tocCollapsed;
+    if (tocOpen) tocOpen.hidden = !tocCollapsed;
+    updateScrollSpy();
+  }
+
+  function setActiveTocId(secId) {
+    tocLinks.forEach(function (item) {
+      var on = item.id === secId;
+      item.el.classList.toggle("sf-toc-active", on);
+    });
+  }
+
+  function updateScrollSpy() {
+    if (!tocLinks.length || tocCollapsed) return;
+    var activeLinks = tocLinks.filter(function (it) { return it.tab === active; });
+    if (!activeLinks.length) { setActiveTocId(null); return; }
+    var chosen = activeLinks[0].id;
+    for (var i = 0; i < activeLinks.length; i++) {
+      var hEl = document.getElementById(activeLinks[i].id);
+      if (hEl && hEl.getBoundingClientRect().top <= 120) {
+        chosen = activeLinks[i].id;
+      }
+    }
+    setActiveTocId(chosen);
+  }
+
+  if (tocClose) {
+    tocClose.addEventListener("click", function () {
+      tocCollapsed = true;
+      if (tocAside) tocAside.hidden = true;
+      if (tocOpen) tocOpen.hidden = false;
+    });
+  }
+  if (tocOpen) {
+    tocOpen.addEventListener("click", function () {
+      tocCollapsed = false;
+      if (tocAside) tocAside.hidden = false;
+      tocOpen.hidden = true;
+      updateScrollSpy();
+    });
+  }
+  window.addEventListener("scroll", function () {
+    if (spyRaf) return;
+    spyRaf = requestAnimationFrame(function () { spyRaf = 0; updateScrollSpy(); });
+  }, { passive: true });
+
   function activate(index) {
     active = index;
     views.forEach(function (v, i) { v.section.hidden = i !== index; });
@@ -438,6 +581,7 @@ _JS = r"""
     } else {
       writeHash();
     }
+    syncToc();
     syncTabOverflow();
     if (tabButtons[index] && tabButtons[index].scrollIntoView) {
       tabButtons[index].scrollIntoView({ block: "nearest", inline: "center" });
@@ -1686,11 +1830,17 @@ class HtmlReport:
         footer: str | None = "Generated with SvgFlow",
         tooltips: bool = True,
         numbering: NumberingMode = "flat",
+        toc: bool | Literal["auto"] = "auto",
+        toc_title: str = "Contents",
     ) -> None:
-        """Create an empty report with a page ``title``, optional ``description`` and ``numbering`` mode."""
+        """Create an empty report with a page ``title``, optional ``description``, ``numbering`` and ``toc``."""
+        if toc != "auto" and not isinstance(toc, bool):
+            raise ValueError("toc must be True, False or 'auto'")
         self.title, self.description, self.footer = title, description, footer
         self.tooltips = bool(tooltips)
         self.numbering = normalize_numbering_mode(numbering)
+        self.toc: bool | Literal["auto"] = toc
+        self.toc_title = str(toc_title)
         self._refs = RefBook(self.numbering)
         self._tabs: list[_ReportTab] = []
         self._anchor_seq = 0
@@ -2090,6 +2240,7 @@ class HtmlReport:
                             "type": "section",
                             "level": blk["level"],
                             "num": blk["num"],
+                            "title": self._refs.resolve_string(str(blk["title"]), strict=True),
                             "title_html": self._formatHtmlWithRefs(blk["title"]),
                             "id": blk["id"],
                         })
@@ -2137,7 +2288,13 @@ class HtmlReport:
                 tab_obj["blocks"] = out_blocks
 
             tabs.append(tab_obj)
-        return {"title": self.title, "tooltips": self.tooltips, "tabs": tabs}, fonts
+        return {
+            "title": self.title,
+            "tooltips": self.tooltips,
+            "toc": self.toc,
+            "tocTitle": self.toc_title,
+            "tabs": tabs,
+        }, fonts
 
     def toHtml(self, *, compress: bool = True) -> str:
         """Return the complete HTML document as a string.
@@ -2155,6 +2312,7 @@ class HtmlReport:
         title = html.escape(self.title)
         desc = f'\n<p class="sf-desc">{self._formatHtmlWithRefs(self.description)}</p>' if self.description else ""
         footer = f"\n<footer>{html.escape(self.footer)}</footer>" if self.footer else ""
+        safe_toc_title = html.escape(self.toc_title)
         body = (
             f"<header>\n<h1>{title}</h1>{desc}\n</header>\n"
             '<nav class="sf-tabbar" id="sf-tabbar" hidden>'
@@ -2163,7 +2321,16 @@ class HtmlReport:
             '<button type="button" class="sf-tab-arrow" id="sf-tab-right" title="Scroll tabs right" hidden>\u203a</button>'
             '<select class="sf-tab-jump" id="sf-tab-jump" aria-label="Jump to tab" title="Jump to tab" hidden></select>'
             "</nav>\n"
+            '<div class="sf-layout" id="sf-layout">'
+            '<aside class="sf-toc" id="sf-toc" aria-label="Table of contents" hidden>'
+            f'<div class="sf-toc-hdr"><span class="sf-toc-ttl" id="sf-toc-ttl">{safe_toc_title}</span>'
+            '<button type="button" class="sf-toc-close" id="sf-toc-close" title="Collapse sidebar">\u2715</button></div>'
+            '<nav class="sf-toc-list" id="sf-toc-list"></nav>'
+            "</aside>"
+            '<div class="sf-content">'
+            f'<button type="button" class="sf-toc-open" id="sf-toc-open" hidden>\u2630 {safe_toc_title}</button>'
             '<main id="sf-main"></main>'
+            "</div></div>"
             f"{footer}"
         )
         return build_html_page(self.title, _CSS, fonts, body, payload, _JS)

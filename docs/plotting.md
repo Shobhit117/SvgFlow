@@ -314,6 +314,89 @@ the list sits on the top row. When `y_range=(0, len(unique_tasks))`, rows are
 centered at half-integer positions (`N - 0.5` down to `0.5`) so every row has
 comfortable vertical padding and a horizontal guide line.
 
+## Heatmaps
+
+`addHeatmap(data, ...)` draws a 2D color-mapped grid with an optional vertical
+colorbar, centered category ticks (`x_labels` / `y_labels`), optional inline
+value annotations (`annotate=True` or a format string like `"{:.2f}"` with
+automatic contrast text color), and per-cell hover tooltips in HTML reports and
+presentations:
+
+```python
+import numpy as np
+from svgflow import Plot, PlotStyle
+
+corr = np.array([
+    [1.00, 0.72, -0.35, 0.18],
+    [0.72, 1.00, -0.48, 0.31],
+    [-0.35, -0.48, 1.00, -0.62],
+    [0.18, 0.31, -0.62, 1.00],
+])
+names = ["Demand", "Price", "Lead Time", "Buffer"]
+
+p = Plot(400, 540, style=PlotStyle.scaled(13), background="white")
+p.addHeatmap(
+    corr,
+    x_labels=names,
+    y_labels=names,
+    cmap="coolwarm",
+    vmin=-1,
+    vmax=1,
+    colorbar=True,
+    colorbar_label="Correlation (r)",
+    annotate="{:+.2f}",
+)
+p.addTitle("Feature correlation matrix")
+p.save("heatmap.svg")
+```
+
+Built-in colormaps in `COLORMAPS` include `"viridis"` (default), `"plasma"`,
+`"inferno"`, `"magma"`, `"cividis"`, `"blues"`, `"greens"`, `"oranges"`,
+`"reds"`, `"purples"`, `"ylgnbu"`, `"ylorrd"`, diverging `"coolwarm"`, `"rdbu"`,
+`"bwr"`, and `"grayscale"` (or pass any sequence of `>= 2` hex/named colors such
+as `cmap=("#f0f9ff", "#0284c7", "#0c4a6e")`). Calling `addHeatmap` before
+`addAxes()` reserves right-margin space for the colorbar automatically.
+
+## Bubble plots
+
+`addBubblePlot(x, y, sizes, ...)` draws a Plotly-style variable-size circle
+scatter plot where marker size encodes a third variable (and optional numeric
+`color=` + `cmap=` encodes a fourth variable):
+
+```python
+import numpy as np
+from svgflow import Plot, PlotStyle
+
+p = Plot(380, 620, x_range=(0, 30), y_range=(85, 100),
+         style=PlotStyle.theme("ocean", base_size=13), background="white")
+p.addBubblePlot(
+    x=[4, 9, 15, 22, 26],
+    y=[98.6, 97.4, 95.8, 92.5, 89.2],
+    sizes=[120, 340, 620, 480, 910],
+    color=[1.1, 1.4, 1.9, 2.5, 3.2],
+    cmap="plasma",
+    colorbar=True,
+    colorbar_label="Cost ($/unit)",
+    size_range=(6, 24),
+    size_label="Annual volume",
+    label="SKUs",
+)
+p.easyAxes(directed=False, grid=True)
+p.addAxisLabels("Mean lead time (days)", "Fill rate (%)")
+p.addTitle("SKU volume & unit cost by lead time")
+p.save("bubbles.svg")
+```
+
+- **Area-proportional sizing**: `scale_by="area"` (default) scales circle *area*
+  linearly between `size_range=(r_min, r_max)` user-unit radii (`scale_by="radius"`
+  scales radius linearly). Pass `size_norm=(s_min, s_max)` so multiple
+  `addBubblePlot` series share one consistent size scale.
+- **Hoverable overlapping bubbles**: larger circles are drawn before smaller
+  ones in SVG z-order so inner bubbles remain visible and hoverable.
+- **`DataFramePlots` shortcut**: pass `kind="bubble", size="column_name"` to
+  `DataFramePlots` to build interactive dropdown/slider bubble reports directly
+  from a table.
+
 ## Automatic and manual ticks
 
 `easyAxes()` draws axes plus `easyTicks()`. Its defaults include directed

@@ -87,7 +87,8 @@ scrolling, and a direct **Jump to tab** drop-down appear automatically.
 
 | Option | Meaning |
 | --- | --- |
-| `kind` | `"line"` (default), `"scatter"`, `"line+markers"`, `"step"`, `"bar"` (grouped when there are several `y`) |
+| `kind` | `"line"` (default), `"scatter"`, `"line+markers"`, `"step"`, `"bar"` (grouped when there are several `y`), or `"bubble"` (requires `size="col"`) |
+| `size`, `size_range` | Column controlling circle area when `kind="bubble"`, and `(r_min, r_max)` marker radius range (default `(4.5, 22.0)`) |
 | `sliders` | `False` (default), `True` (all numeric controlled keys get slider bars), or column name(s) `["a", "b"]` |
 | `width`, `height`, `theme`, `style` | SVG size, preset name (any `PlotStyle.themes()` or `SlideStyle.themes()`, including dark `"midnight"`, `"carbon"`, `"dracula"`), or custom `PlotStyle` |
 | `title` | `None` = automatic (the keys the menus do not show), `""`, a format string such as `"{region}: {product}"`, or `callable(key_dict)` |
@@ -186,6 +187,13 @@ report.save("q4_report.html")
   (or `Figure S.N` when `numbering="section"`), while tables use `Table N`.
   Both backward and forward `{ref:label}` references become clickable links
   that scroll (and switch tabs if needed) to the referenced item.
+- **Sticky left-sidebar Table of Contents**: `HtmlReport(..., toc="auto")`
+  automatically displays a collapsible sticky left-sidebar TOC (with live
+  ScrollSpy highlighting as you scroll, and responsive stacking on narrow
+  screens) whenever the active view contains sections (`addSection` /
+  `addSubsection`), while staying hidden on pure `DataFramePlots` dashboards.
+  Pass `toc=True` to list sections across all tabs at once, `toc=False` to
+  disable the sidebar, or `toc_title="..."` to rename its heading.
 
 ## Size and limits
 

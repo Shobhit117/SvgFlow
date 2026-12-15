@@ -131,6 +131,26 @@ s2.addTable(
   row on a TOC slide or any `{ref:...}` reference pointing to another slide
   jumps directly to that slide. Both render as clean vector text in Inkscape PDF
   exports.
+- **IEEE numbered citations & auto-appended References slides**: register
+  plain-text references (with optional `url=`) via `deck.addReference(key, text, url=...)`
+  or `deck.addReferences({...})` (or `Presentation(..., references={...})`), and
+  cite them anywhere in bullets, text boxes, titles, or captions using
+  `{cite:key}` or `{cite:key1, key2}`. Citations are numbered `[1], [2], ...` in
+  IEEE order of first appearance, show a hover tooltip on the slide, jump to the
+  References slide when clicked, and automatically append one or more paginated
+  `References` slides at the end of the deck (with clickable `↗` links in both
+  HTML and Inkscape PDF exports). Call `deck.addReferencesSlide("References")`
+  to place the slide explicitly (e.g., before backup slides) or pass
+  `auto_references=False` to disable auto-appending:
+
+```python
+deck.addReference(
+    "croston1972",
+    "Croston, J. D. (1972). Forecasting and stock control for intermittent demands. ORQ.",
+    url="https://doi.org/10.2307/3007885",
+)
+s1.addBullets(["Intermittent demand estimator {cite:croston1972}."], row=0, col=0)
+```
 
 ## Built-in themes
 

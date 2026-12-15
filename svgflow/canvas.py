@@ -16,7 +16,7 @@ import numpy as np
 from .external_figures import ExecutablePaths, import_svg_from_file, tex2svg, uniquify_svg_ids
 from .images import image_data_uri
 from .inkscape_fonts import inkscape_font_env
-from .numbering import CaptionPosition, NumberingMode, RefBook, RefEntry
+from .numbering import BibEntry, CaptionPosition, NumberingMode, RefBook, RefEntry
 from subprocess import run, CalledProcessError
 from .tables import (
     TableAlign,
@@ -491,7 +491,9 @@ class Canvas:
 
         def length_options(i: int) -> str:
             """Return SVG textLength constraints when measured-width fitting is enabled."""
-            return f' textLength="{widths[i]:.2f}" lengthAdjust="spacingAndGlyphs"' if fit_width else ''
+            if not fit_width or "{ref:" in lines[i] or "{cite:" in lines[i]:
+                return ''
+            return f' textLength="{widths[i]:.2f}" lengthAdjust="spacingAndGlyphs"'
 
         if n == 1:
             body = f'<text{length_options(0)}'
@@ -4026,32 +4028,62 @@ class Figure(Canvas):
         return defs, contents, fonts
 
     def _resolveSvgRefs(self, contents: list[str]) -> list[str]:
-        """Resolve ``{ref:label}`` placeholders in serialized SVG fragments."""
+        """Resolve ``{ref:label}`` and ``{cite:key}`` placeholders in serialized SVG fragments."""
         book = self._refBook()
         slide_idx = self._slideIndex()
-        tag_or_ref = re.compile(r"(<[^>]*>)|\{ref:([A-Za-z0-9_.:-]+)\}")
+        cite_strict = getattr(self, "_deck", None) is not None or bool(book.bibliography)
+        tips_on = bool(getattr(self, "tooltips", True))
+        tag_or_ref = re.compile(r"(<[^>]*>)|\{ref:([A-Za-z0-9_.:-]+)\}|\{cite:([A-Za-z0-9_.,:\s-]+)\}")
 
         def attr_fmt(entry: RefEntry) -> str:
             """Format a cross-reference safely inside an XML attribute value."""
             return xml_escape(entry.display, {'"': "&quot;"})
 
+        def cite_attr_fmt(entries: list[BibEntry]) -> str:
+            """Format a bracketed citation safely inside an XML attribute value."""
+            txt = "[" + ", ".join(str(e.number) for e in entries) + "]"
+            return xml_escape(txt, {'"': "&quot;"})
+
+        def cite_tspan_fmt(entries: list[BibEntry]) -> str:
+            """Format ``[1, 2]`` inside SVG ``<text>`` with optional slide jump and hover tooltip."""
+            parts: list[str] = []
+            for e in entries:
+                num_txt = xml_escape(str(e.number))
+                can_jump = e.slide_index is not None and e.slide_index != slide_idx
+                goto_attr = f' data-sf-goto="{e.slide_index}"' if can_jump else ""
+                cls = "sf-ref sf-cite" if can_jump else "sf-cite"
+                if tips_on:
+                    t_attrs = _tooltip_attrs(e.tooltip_text, header=f"Reference [{e.number}]", cls=cls)
+                    parts.append(f"<tspan{goto_attr}{t_attrs}>{num_txt}</tspan>")
+                elif can_jump:
+                    parts.append(f'<tspan class="{cls}"{goto_attr}>{num_txt}</tspan>')
+                else:
+                    parts.append(num_txt)
+            return "[" + ", ".join(parts) + "]"
+
         def sub_chunk(match: re.Match[str]) -> str:
-            """Replace either ``{ref:...}`` inside an XML tag or in text content."""
+            """Replace ``{ref:...}`` or ``{cite:...}`` inside an XML tag or in text content."""
             tag = match.group(1)
             if tag is not None:
-                return book.resolve_string(tag, strict=True, formatter=attr_fmt) if "{ref:" in tag else tag
-            key = match.group(2)
-            entry = book.labels.get(key)
-            if entry is None:
-                raise KeyError(f"unknown reference label {key!r}")
-            disp = xml_escape(entry.display)
-            if entry.slide_index is not None and entry.slide_index != slide_idx:
-                return f'<tspan class="sf-ref" data-sf-goto="{entry.slide_index}">{disp}</tspan>'
-            return disp
+                out_tag = book.resolve_string(tag, strict=True, formatter=attr_fmt) if "{ref:" in tag else tag
+                if "{cite:" in out_tag:
+                    out_tag = book.resolve_citations(out_tag, strict=cite_strict, formatter=cite_attr_fmt)
+                return out_tag
+            ref_key = match.group(2)
+            if ref_key is not None:
+                entry = book.labels.get(ref_key)
+                if entry is None:
+                    raise KeyError(f"unknown reference label {ref_key!r}")
+                disp = xml_escape(entry.display)
+                if entry.slide_index is not None and entry.slide_index != slide_idx:
+                    return f'<tspan class="sf-ref" data-sf-goto="{entry.slide_index}">{disp}</tspan>'
+                return disp
+            return book.resolve_citations(match.group(0), strict=cite_strict, formatter=cite_tspan_fmt)
 
         out: list[str] = []
         for frag in contents:
-            out.append(tag_or_ref.sub(sub_chunk, frag) if "{ref:" in frag else frag)
+            has_tok = ("{ref:" in frag) or ("{cite:" in frag)
+            out.append(tag_or_ref.sub(sub_chunk, frag) if has_tok else frag)
         return out
 
 class FlowStyle:

@@ -15,14 +15,22 @@ import html
 import json
 import os
 import re
-from typing import Any, Literal, Mapping, Sequence
+from typing import Any, Iterable, Literal, Mapping, Sequence
 from xml.sax.saxutils import escape as xml_escape
 
-from .canvas import Canvas, Color, Number, font_face_css
+from .canvas import Canvas, Color, Number, _tooltip_attrs, font_face_css
 from .dataframe_plots import DataFramePlots
 from .external_figures import uniquify_svg_ids
 from .images import image_data_uri
-from .numbering import CaptionPosition, NumberingMode, RefBook, RefEntry, normalize_numbering_mode
+from .numbering import (
+    BibEntry,
+    CaptionPosition,
+    NumberingMode,
+    RefBook,
+    RefEntry,
+    format_url_label,
+    normalize_numbering_mode,
+)
 from .tables import TableAlign, TableLines, TableStyle, normalize_table, render_html_table, resolve_table_style
 from .text_metrics import FontInput, FontSpec, get_font, register_font, resolve_font
 
@@ -119,6 +127,14 @@ main { padding: 16px 28px 28px; }
 .sf-prose p:last-child { margin-bottom: 0; }
 .sf-ref { color: var(--accent); text-decoration: none; font-weight: 550; border-bottom: 1px solid rgba(37,99,235,.35); }
 .sf-ref:hover { border-bottom-color: var(--accent); }
+.sf-cite-grp { white-space: nowrap; font-variant-numeric: tabular-nums; }
+svg .sf-cite { cursor: pointer; fill: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
+.sf-bib { list-style: none; margin: 12px 0 22px; padding: 0; max-width: 84ch; display: flex; flex-direction: column; gap: 10px; }
+.sf-bib-item { display: flex; align-items: baseline; gap: 12px; padding: 4px 8px; margin: 0 -8px; border-radius: 6px; line-height: 1.55; color: var(--fg); }
+.sf-bib-num { flex: 0 0 auto; min-width: 2.3rem; text-align: right; font-weight: 650; color: var(--accent); font-variant-numeric: tabular-nums; user-select: none; }
+.sf-bib-body { flex: 1; min-width: 0; word-break: break-word; }
+.sf-bib-url { display: inline-flex; align-items: center; gap: 3px; margin-left: 8px; font-size: .86em; color: var(--accent); text-decoration: none; border-bottom: 1px solid rgba(37,99,235,.32); word-break: break-all; }
+.sf-bib-url:hover { border-bottom-color: var(--accent); }
 .sf-doc-fig { max-width: min(100%, calc(var(--sf-w, 640px) * 1.4)); margin: 14px 0 18px; }
 .sf-svg-stage { position: relative; }
 .sf-fig-cap, .sf-tbl-cap { margin: 8px 4px 2px; font-size: .88rem; line-height: 1.45; color: var(--muted); text-align: center; }
@@ -325,6 +341,10 @@ _JS = r"""
         var div = el("div", "sf-prose");
         div.innerHTML = blk.html;
         section.appendChild(div);
+      } else if (blk.type === "references") {
+        var bibHolder = document.createElement("div");
+        bibHolder.innerHTML = blk.html;
+        if (bibHolder.firstElementChild) section.appendChild(bibHolder.firstElementChild);
       } else if (blk.type === "html_table") {
         var holder = document.createElement("div");
         section.appendChild(holder);
@@ -471,7 +491,7 @@ _JS = r"""
   function tabSections(tab, tIdx) {
     var out = [];
     (tab.blocks || []).forEach(function (blk) {
-      if (blk.type === "section") {
+      if (blk.type === "section" && !blk.no_toc) {
         out.push({ id: blk.id, level: blk.level || 1, num: blk.num || "", title: blk.title || "", tab: tIdx });
       }
     });
@@ -701,9 +721,9 @@ _JS = r"""
       }
       return;
     }
-    var refLink = e.target && e.target.closest && e.target.closest("a.sf-ref");
+    var refLink = e.target && e.target.closest && e.target.closest("a.sf-ref, [data-sf-href]");
     if (refLink) {
-      var href = refLink.getAttribute("href") || "";
+      var href = refLink.getAttribute("href") || refLink.getAttribute("data-sf-href") || "";
       if (href.charAt(0) === "#") {
         e.preventDefault();
         var tIdx = parseInt(refLink.getAttribute("data-sf-tab"), 10);
@@ -1480,7 +1500,11 @@ _SHARED_JS = r"""
       hRow.appendChild(makeEl("span", null, hdr));
       tip.appendChild(hRow);
     }
-    text.split("\n").forEach(function (line) { appendKeyValOrLine(tip, line); });
+    var isCite = target.classList && target.classList.contains("sf-cite");
+    text.split("\n").forEach(function (line) {
+      if (isCite) tip.appendChild(makeEl("div", "sf-tip-line", line));
+      else appendKeyValOrLine(tip, line);
+    });
     return true;
   }
 
@@ -1856,8 +1880,11 @@ class HtmlReport:
         numbering: NumberingMode = "flat",
         toc: bool | Literal["auto"] = "auto",
         toc_title: str = "Contents",
+        references: Mapping[str, Any] | Iterable[Any] | None = None,
+        auto_references: bool = True,
+        references_title: str = "References",
     ) -> None:
-        """Create an empty report with a page ``title``, optional ``description``, ``font``, ``numbering`` and ``toc``."""
+        """Create an empty report with a page ``title``, optional ``description``, ``font``, ``numbering``, ``toc`` and ``references``."""
         if toc != "auto" and not isinstance(toc, bool):
             raise ValueError("toc must be True, False or 'auto'")
         self.title, self.description, self.footer = title, description, footer
@@ -1866,9 +1893,13 @@ class HtmlReport:
         self.numbering = normalize_numbering_mode(numbering)
         self.toc: bool | Literal["auto"] = toc
         self.toc_title = str(toc_title)
+        self.auto_references = bool(auto_references)
+        self.references_title = str(references_title)
         self._refs = RefBook(self.numbering)
         self._tabs: list[_ReportTab] = []
         self._anchor_seq = 0
+        if references is not None:
+            self.addReferences(references)
 
     def registerFont(
         self,
@@ -1902,6 +1933,40 @@ class HtmlReport:
     def ref(self, label: str) -> str:
         """Return resolved reference text (e.g. ``'Table 1'``) or a forward ``'{ref:label}'`` token."""
         return self._refs.ref_token_or_text(label)
+
+    def cite(self, keys: str | Sequence[str]) -> str:
+        """Return a ``'{cite:...}'`` inline IEEE citation token for one or more reference keys."""
+        return self._refs.cite_token(keys)
+
+    def addReference(self, key: str, text: str, *, url: str | None = None) -> "HtmlReport":
+        """Register one reference entry under ``key`` with display ``text`` and an optional ``url``."""
+        self._refs.add_reference(key, text, url=url)
+        return self
+
+    def addReferences(self, entries: Mapping[str, Any] | Iterable[Any]) -> "HtmlReport":
+        """Register multiple references from a mapping (``{key: text}`` or ``{key: (text, url)}``) or sequence."""
+        self._refs.add_references(entries)
+        return self
+
+    def addReferencesSection(
+        self,
+        title: str | None = None,
+        *,
+        level: int = 1,
+        label: str | None = None,
+        numbered: bool | None = False,
+    ) -> "HtmlReport":
+        """Place the numbered IEEE References section explicitly at the current position in the active tab.
+
+        When omitted and ``auto_references=True`` (default), a References
+        section is appended automatically at the end of the report whenever any
+        references have been registered.
+        """
+        sec_title = self.references_title if title is None else str(title)
+        self.addSection(sec_title, level=level, label=label, numbered=numbered)
+        _, tab = self._currentTab()
+        tab.blocks.append({"kind": "references"})
+        return self
 
     def addTab(
         self,
@@ -2177,20 +2242,66 @@ class HtmlReport:
         return self
 
     def _formatHtmlWithRefs(self, text: str) -> str:
-        """HTML-escape ``text`` and turn ``{ref:label}`` tokens into clickable ``<a>`` links."""
+        """HTML-escape ``text`` and turn ``{ref:label}`` and ``{cite:key}`` tokens into clickable ``<a>`` links."""
         escaped = html.escape(text)
-        if "{ref:" not in escaped:
-            return escaped
+        if "{ref:" in escaped:
+            def link_fmt(entry: RefEntry) -> str:
+                """Format a cross-reference entry as an anchor tag."""
+                disp = html.escape(entry.display)
+                if entry.anchor_id:
+                    t_attr = f' data-sf-tab="{entry.tab_index}"' if entry.tab_index is not None else ""
+                    return f'<a class="sf-ref" href="#{html.escape(entry.anchor_id, quote=True)}"{t_attr}>{disp}</a>'
+                return disp
 
-        def link_fmt(entry: RefEntry) -> str:
-            """Format a cross-reference entry as an anchor tag."""
-            disp = html.escape(entry.display)
-            if entry.anchor_id:
-                t_attr = f' data-sf-tab="{entry.tab_index}"' if entry.tab_index is not None else ""
-                return f'<a class="sf-ref" href="#{html.escape(entry.anchor_id, quote=True)}"{t_attr}>{disp}</a>'
-            return disp
+            escaped = self._refs.resolve_string(escaped, strict=True, formatter=link_fmt)
 
-        return self._refs.resolve_string(escaped, strict=True, formatter=link_fmt)
+        if "{cite:" in escaped:
+            def cite_fmt(entries: list[BibEntry]) -> str:
+                """Format one or more IEEE citation entries as clickable, hover-previewable bracketed links."""
+                parts: list[str] = []
+                for e in entries:
+                    num_txt = html.escape(str(e.number))
+                    tip_attrs = ""
+                    if self.tooltips:
+                        safe_tip = html.escape(e.tooltip_text, quote=True).replace("\n", "&#10;")
+                        safe_hdr = html.escape(f"Reference [{e.number}]", quote=True)
+                        tip_attrs = f' data-sf-h="{safe_hdr}" data-sf-tip="{safe_tip}"'
+                    if e.anchor_id:
+                        t_attr = f' data-sf-tab="{e.tab_index}"' if e.tab_index is not None else ""
+                        parts.append(
+                            f'<a class="sf-ref sf-cite" href="#{html.escape(e.anchor_id, quote=True)}"{t_attr}{tip_attrs}>{num_txt}</a>'
+                        )
+                    elif tip_attrs:
+                        parts.append(f'<span class="sf-cite"{tip_attrs}>{num_txt}</span>')
+                    else:
+                        parts.append(num_txt)
+                return f'<span class="sf-cite-grp">[{", ".join(parts)}]</span>'
+
+            escaped = self._refs.resolve_citations(escaped, strict=True, formatter=cite_fmt)
+
+        return escaped
+
+    def _renderBibliographyHtml(self, ordered: list[BibEntry]) -> str:
+        """Render an ordered list of IEEE ``[N]`` reference entries with optional external URL links."""
+        items: list[str] = ['<ol class="sf-bib">']
+        for e in ordered:
+            id_attr = f' id="{html.escape(e.anchor_id, quote=True)}"' if e.anchor_id else ""
+            url_html = ""
+            if e.url:
+                safe_href = html.escape(e.url, quote=True)
+                safe_lbl = html.escape(format_url_label(e.url))
+                url_html = (
+                    f'<a class="sf-bib-url" href="{safe_href}" target="_blank" '
+                    f'rel="noopener noreferrer">\u2197 {safe_lbl}</a>'
+                )
+            items.append(
+                f'<li class="sf-bib-item"{id_attr}>'
+                f'<span class="sf-bib-num">[{e.number}]</span>'
+                f'<div class="sf-bib-body"><span>{html.escape(e.text)}</span>{url_html}</div>'
+                "</li>"
+            )
+        items.append("</ol>")
+        return "".join(items)
 
     def _formatCaptionHtml(self, prefix: str | None, body: str | None) -> str | None:
         """Build HTML markup for an optional ``Figure N:`` / ``Table N:`` caption."""
@@ -2202,43 +2313,82 @@ class HtmlReport:
             return self._formatHtmlWithRefs(body)
         return None
 
+    def _resolvePlainTextRefs(self, text: str) -> str:
+        """Resolve ``{ref:label}`` and ``{cite:key}`` tokens to plain display text (for TOC and attributes)."""
+        out = self._refs.resolve_string(text, strict=True) if "{ref:" in text else text
+        return self._refs.resolve_citations(out, strict=True) if "{cite:" in out else out
+
     def _resolveSvgTextRefs(self, svg: str) -> str:
-        """Resolve any ``{ref:label}`` placeholders inside an embedded SVG string."""
-        if "{ref:" not in svg:
+        """Resolve any ``{ref:label}`` and ``{cite:key}`` placeholders inside an embedded SVG string."""
+        if "{ref:" not in svg and "{cite:" not in svg:
             return svg
-        tag_or_ref = re.compile(r"(<[^>]*>)|\{ref:([A-Za-z0-9_.:-]+)\}")
+        tag_or_ref = re.compile(r"(<[^>]*>)|\{ref:([A-Za-z0-9_.:-]+)\}|\{cite:([A-Za-z0-9_.,:\s-]+)\}")
 
         def attr_fmt(entry: RefEntry) -> str:
             """Escape reference display text inside an XML attribute."""
             return xml_escape(entry.display, {'"': "&quot;"})
 
+        def cite_attr_fmt(entries: list[BibEntry]) -> str:
+            """Escape bracketed citation numbers inside an XML attribute."""
+            return xml_escape("[" + ", ".join(str(e.number) for e in entries) + "]", {'"': "&quot;"})
+
+        def cite_tspan_fmt(entries: list[BibEntry]) -> str:
+            """Format ``[1, 2]`` inside an inline report SVG with click-to-scroll and hover preview."""
+            parts: list[str] = []
+            for e in entries:
+                num_txt = xml_escape(str(e.number))
+                href_attr = f' data-sf-href="#{xml_escape(e.anchor_id, {chr(34): "&quot;"})}"' if e.anchor_id else ""
+                tab_attr = f' data-sf-tab="{e.tab_index}"' if e.tab_index is not None else ""
+                cls = "sf-ref sf-cite" if e.anchor_id else "sf-cite"
+                if self.tooltips:
+                    t_attrs = _tooltip_attrs(e.tooltip_text, header=f"Reference [{e.number}]", cls=cls)
+                    parts.append(f"<tspan{href_attr}{tab_attr}{t_attrs}>{num_txt}</tspan>")
+                elif e.anchor_id:
+                    parts.append(f'<tspan class="{cls}"{href_attr}{tab_attr}>{num_txt}</tspan>')
+                else:
+                    parts.append(num_txt)
+            return "[" + ", ".join(parts) + "]"
+
         def sub_chunk(match: re.Match[str]) -> str:
-            """Substitute ``{ref:...}`` safely inside tags or element text."""
+            """Substitute ``{ref:...}`` or ``{cite:...}`` safely inside tags or element text."""
             tag = match.group(1)
             if tag is not None:
-                return self._refs.resolve_string(tag, strict=True, formatter=attr_fmt) if "{ref:" in tag else tag
-            key = match.group(2)
-            entry = self._refs.labels.get(key)
-            if entry is None:
-                raise KeyError(f"unknown reference label {key!r}")
-            return xml_escape(entry.display)
+                out_tag = self._refs.resolve_string(tag, strict=True, formatter=attr_fmt) if "{ref:" in tag else tag
+                if "{cite:" in out_tag:
+                    out_tag = self._refs.resolve_citations(out_tag, strict=True, formatter=cite_attr_fmt)
+                return out_tag
+            ref_key = match.group(2)
+            if ref_key is not None:
+                entry = self._refs.labels.get(ref_key)
+                if entry is None:
+                    raise KeyError(f"unknown reference label {ref_key!r}")
+                return xml_escape(entry.display)
+            return self._refs.resolve_citations(match.group(0), strict=True, formatter=cite_tspan_fmt)
 
         return tag_or_ref.sub(sub_chunk, svg)
 
-    def _serializePlots(
+    def _prerenderPlots(self, plots: DataFramePlots) -> list[tuple[list[str], str, set[str]]]:
+        """Pre-render every panel of ``plots`` once before resolving document-wide citations."""
+        out: list[tuple[list[str], str, set[str]]] = []
+        for panel in plots.panels(default_font=self.font):
+            svg, used = panel.canvas._svgDocument(embed_fonts=False)
+            out.append((list(panel.labels), svg, used))
+        return out
+
+    def _serializePrerenderedPlots(
         self,
         plots: DataFramePlots,
+        raw_panels: list[tuple[list[str], str, set[str]]],
         id_prefix: str,
         compress: bool,
         fonts: set[str],
     ) -> dict[str, Any]:
-        """Serialize a :class:`DataFramePlots` instance into panels and control metadata."""
+        """Serialize pre-rendered :class:`DataFramePlots` panels with resolved references/citations."""
         panels = []
-        for p, panel in enumerate(plots.panels(default_font=self.font)):
-            svg, used = panel.canvas._svgDocument(embed_fonts=False)
-            svg = self._resolveSvgTextRefs(svg)
+        for p, (labels, raw_svg, used) in enumerate(raw_panels):
+            svg = self._resolveSvgTextRefs(raw_svg)
             fonts |= used
-            panels.append({"k": list(panel.labels), **svg_field(uniquify_svg_ids(svg, f"{id_prefix}p{p}"), compress)})
+            panels.append({"k": labels, **svg_field(uniquify_svg_ids(svg, f"{id_prefix}p{p}"), compress)})
         return {
             "keys": [str(k) for k in plots.keys],
             "dropdowns": plots.dropdowns,
@@ -2254,12 +2404,69 @@ class HtmlReport:
         fonts: set[str] = set()
         if self.font is not None:
             fonts.add(self.font)
+
+        # Pass 1: pre-render panels/figures once and scan texts in exact reading order
+        # so IEEE [1], [2], ... citation numbers follow order of first appearance.
+        cite_chunks: list[str] = []
+        if self.description:
+            cite_chunks.append(self.description)
+        tab_primary_panels: dict[int, list[tuple[list[str], str, set[str]]]] = {}
+        block_svgs: dict[tuple[int, int], tuple[str, set[str]]] = {}
+        block_df_panels: dict[tuple[int, int], list[tuple[list[str], str, set[str]]]] = {}
+        explicit_bib_tab: int | None = None
+        has_user_sections = False
+
         for t, tab in enumerate(self._tabs):
+            if tab.description:
+                cite_chunks.append(tab.description)
+            if tab.plots is not None:
+                p_list = self._prerenderPlots(tab.plots)
+                tab_primary_panels[t] = p_list
+                cite_chunks.extend(raw_svg for _, raw_svg, _ in p_list)
+            if tab.caption_body:
+                cite_chunks.append(tab.caption_body)
+            for b, blk in enumerate(tab.blocks):
+                bkind = blk["kind"]
+                if bkind == "section":
+                    has_user_sections = True
+                    cite_chunks.append(str(blk["title"]))
+                elif bkind == "text":
+                    cite_chunks.extend(blk["paragraphs"])
+                elif bkind == "html_table":
+                    if blk["caption"]:
+                        cite_chunks.append(str(blk["caption"]))
+                elif bkind == "svg":
+                    raw_svg, used = blk["canvas"]._svgDocument(embed_fonts=False)
+                    block_svgs[(t, b)] = (raw_svg, used)
+                    cite_chunks.append(raw_svg)
+                    if blk["title"]:
+                        cite_chunks.append(str(blk["title"]))
+                    if blk["caption"]:
+                        cite_chunks.append(str(blk["caption"]))
+                elif bkind == "df_plots":
+                    p_list = self._prerenderPlots(blk["plots"])
+                    block_df_panels[(t, b)] = p_list
+                    cite_chunks.extend(raw_svg for _, raw_svg, _ in p_list)
+                    if blk["caption"]:
+                        cite_chunks.append(str(blk["caption"]))
+                elif bkind == "references" and explicit_bib_tab is None:
+                    explicit_bib_tab = t
+
+        ordered_bib = self._refs.assign_citation_numbers(cite_chunks, strict=True)
+        auto_append_bib = bool(ordered_bib and explicit_bib_tab is None and self.auto_references and self._tabs)
+        bib_tab_idx = explicit_bib_tab if explicit_bib_tab is not None else (len(self._tabs) - 1 if auto_append_bib else None)
+        for entry in ordered_bib:
+            entry.anchor_id = f"sf-bib-{entry.number}" if bib_tab_idx is not None else None
+            entry.tab_index = bib_tab_idx
+
+        # Pass 2: assemble tabs with resolved {ref:...} and {cite:...} markup.
+        for t, tab in enumerate(self._tabs):
+            tab_desc = self._resolvePlainTextRefs(tab.description) if tab.description else tab.description
             if tab.plots is not None:
                 tab_obj: dict[str, Any] = {
                     "name": tab.name,
-                    "description": tab.description,
-                    **self._serializePlots(tab.plots, f"t{t}", compress, fonts),
+                    "description": tab_desc,
+                    **self._serializePrerenderedPlots(tab.plots, tab_primary_panels[t], f"t{t}", compress, fonts),
                 }
                 cap_html = self._formatCaptionHtml(tab.caption_prefix, tab.caption_body)
                 if cap_html:
@@ -2269,7 +2476,7 @@ class HtmlReport:
             else:
                 tab_obj = {
                     "name": tab.name,
-                    "description": tab.description,
+                    "description": tab_desc,
                     "keys": [],
                     "dropdowns": 0,
                     "sliders": [],
@@ -2278,64 +2485,82 @@ class HtmlReport:
                     "panels": [],
                 }
 
-            if tab.blocks:
-                out_blocks: list[dict[str, Any]] = []
-                for b, blk in enumerate(tab.blocks):
-                    bkind = blk["kind"]
-                    if bkind == "section":
-                        out_blocks.append({
-                            "type": "section",
-                            "level": blk["level"],
-                            "num": blk["num"],
-                            "title": self._refs.resolve_string(str(blk["title"]), strict=True),
-                            "title_html": self._formatHtmlWithRefs(blk["title"]),
-                            "id": blk["id"],
-                        })
-                    elif bkind == "text":
-                        p_html = "".join(f"<p>{self._formatHtmlWithRefs(p)}</p>" for p in blk["paragraphs"])
-                        out_blocks.append({"type": "text", "html": p_html})
-                    elif bkind == "html_table":
-                        if blk["style"].font is not None:
-                            tfont = resolve_font(blk["style"].font)
-                            if tfont is not None:
-                                fonts.add(tfont)
-                        cap_html = self._formatCaptionHtml(blk["prefix"], blk["caption"])
-                        tbl_html = render_html_table(
-                            blk["table"],
-                            style=blk["style"],
-                            bold_rows=blk["bold_rows"],
-                            row_fills=blk["row_fills"],
-                            caption_html=cap_html,
-                            caption_position=blk["caption_position"],
-                            sortable=blk["sortable"],
-                            searchable=blk["searchable"],
-                            export_csv=blk["export_csv"],
-                            base_name=blk["base_name"],
-                            max_height=blk["max_height"],
-                            anchor_id=blk["id"],
-                        )
-                        out_blocks.append({"type": "html_table", **svg_field(tbl_html, compress)})
-                    elif bkind == "svg":
-                        svg, used = blk["canvas"]._svgDocument(embed_fonts=False)
-                        svg = self._resolveSvgTextRefs(svg)
-                        fonts |= used
-                        out_blocks.append({
-                            "type": "svg",
-                            "id": blk["id"],
-                            "width": blk["width"],
-                            "base": blk["base"],
-                            "title": self._refs.resolve_string(str(blk["title"]), strict=True),
-                            "caption_html": self._formatCaptionHtml(blk["prefix"], blk["caption"]),
-                            **svg_field(uniquify_svg_ids(svg, f"t{t}b{b}"), compress),
-                        })
-                    elif bkind == "df_plots":
-                        out_blocks.append({
-                            "type": "df_plots",
-                            "name": blk["plots"].name or tab.name,
-                            "id": blk["id"],
-                            "caption_html": self._formatCaptionHtml(blk["prefix"], blk["caption"]),
-                            **self._serializePlots(blk["plots"], f"t{t}b{b}", compress, fonts),
-                        })
+            out_blocks: list[dict[str, Any]] = []
+            for b, blk in enumerate(tab.blocks):
+                bkind = blk["kind"]
+                if bkind == "section":
+                    out_blocks.append({
+                        "type": "section",
+                        "level": blk["level"],
+                        "num": blk["num"],
+                        "title": self._resolvePlainTextRefs(str(blk["title"])),
+                        "title_html": self._formatHtmlWithRefs(blk["title"]),
+                        "id": blk["id"],
+                    })
+                elif bkind == "text":
+                    p_html = "".join(f"<p>{self._formatHtmlWithRefs(p)}</p>" for p in blk["paragraphs"])
+                    out_blocks.append({"type": "text", "html": p_html})
+                elif bkind == "references":
+                    if ordered_bib:
+                        out_blocks.append({"type": "references", "html": self._renderBibliographyHtml(ordered_bib)})
+                elif bkind == "html_table":
+                    if blk["style"].font is not None:
+                        tfont = resolve_font(blk["style"].font)
+                        if tfont is not None:
+                            fonts.add(tfont)
+                    cap_html = self._formatCaptionHtml(blk["prefix"], blk["caption"])
+                    tbl_html = render_html_table(
+                        blk["table"],
+                        style=blk["style"],
+                        bold_rows=blk["bold_rows"],
+                        row_fills=blk["row_fills"],
+                        caption_html=cap_html,
+                        caption_position=blk["caption_position"],
+                        sortable=blk["sortable"],
+                        searchable=blk["searchable"],
+                        export_csv=blk["export_csv"],
+                        base_name=blk["base_name"],
+                        max_height=blk["max_height"],
+                        anchor_id=blk["id"],
+                    )
+                    out_blocks.append({"type": "html_table", **svg_field(tbl_html, compress)})
+                elif bkind == "svg":
+                    raw_svg, used = block_svgs[(t, b)]
+                    svg = self._resolveSvgTextRefs(raw_svg)
+                    fonts |= used
+                    out_blocks.append({
+                        "type": "svg",
+                        "id": blk["id"],
+                        "width": blk["width"],
+                        "base": blk["base"],
+                        "title": self._resolvePlainTextRefs(str(blk["title"])),
+                        "caption_html": self._formatCaptionHtml(blk["prefix"], blk["caption"]),
+                        **svg_field(uniquify_svg_ids(svg, f"t{t}b{b}"), compress),
+                    })
+                elif bkind == "df_plots":
+                    out_blocks.append({
+                        "type": "df_plots",
+                        "name": blk["plots"].name or tab.name,
+                        "id": blk["id"],
+                        "caption_html": self._formatCaptionHtml(blk["prefix"], blk["caption"]),
+                        **self._serializePrerenderedPlots(blk["plots"], block_df_panels[(t, b)], f"t{t}b{b}", compress, fonts),
+                    })
+
+            if auto_append_bib and t == len(self._tabs) - 1:
+                sec_blk: dict[str, Any] = {
+                    "type": "section",
+                    "level": 1,
+                    "num": None,
+                    "title": self.references_title,
+                    "title_html": html.escape(self.references_title),
+                    "id": "sf-sec-references",
+                }
+                if not has_user_sections:
+                    sec_blk["no_toc"] = True
+                out_blocks.append(sec_blk)
+                out_blocks.append({"type": "references", "html": self._renderBibliographyHtml(ordered_bib)})
+
+            if out_blocks:
                 tab_obj["blocks"] = out_blocks
 
             tabs.append(tab_obj)

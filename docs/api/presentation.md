@@ -479,7 +479,7 @@ presentation `numbering` mode.
 ## Presentation
 
 ```python
-Presentation(title: str='Presentation', *, subtitle: str | None=None, aspect: SlideAspect='16:9', height: Number | None=None, width: Number | None=None, theme: SlideThemeName | None=None, style: SlideStyle | SlideThemeName | None=None, font: FontInput | None=None, footer: str | None=None, slide_numbers: bool=True, tooltips: bool=True, numbering: NumberingMode='flat', executables: ExecutablePaths | None=None)
+Presentation(title: str='Presentation', *, subtitle: str | None=None, aspect: SlideAspect='16:9', height: Number | None=None, width: Number | None=None, theme: SlideThemeName | None=None, style: SlideStyle | SlideThemeName | None=None, font: FontInput | None=None, footer: str | None=None, slide_numbers: bool=True, tooltips: bool=True, numbering: NumberingMode='flat', references: Mapping[str, Any] | Iterable[Any] | None=None, auto_references: bool=True, references_title: str='References', executables: ExecutablePaths | None=None)
 ```
 
 A self-contained HTML slide deck of SVG `Slide` figures.
@@ -492,7 +492,7 @@ write one standalone `.html` file with no external dependencies.
 
 **Construction:**
 
-Create an empty deck with shared slide dimensions, theme and numbering mode.
+Create an empty deck with shared slide dimensions, theme, numbering mode and optional references.
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
@@ -508,11 +508,14 @@ Create an empty deck with shared slide dimensions, theme and numbering mode.
 | `slide_numbers` | `True` | `bool (keyword-only)` |
 | `tooltips` | `True` | `bool (keyword-only)` |
 | `numbering` | `'flat'` | `NumberingMode (keyword-only)` |
+| `references` | `None` | `Mapping[str, Any] \| Iterable[Any] \| None (keyword-only)` |
+| `auto_references` | `True` | `bool (keyword-only)` |
+| `references_title` | `'References'` | `str (keyword-only)` |
 | `executables` | `None` | `ExecutablePaths \| None (keyword-only)` |
 
 [Source](../../svgflow/presentation.py)
 
-**Own methods/properties:** [font](#presentation-font), [registerFont](#presentation-registerfont), [slides](#presentation-slides), [ref](#presentation-ref), [addSection](#presentation-addsection), [addSubsection](#presentation-addsubsection), [addTocSlide](#presentation-addtocslide), [addTitleSlide](#presentation-addtitleslide), [addSlide](#presentation-addslide), [toHtml](#presentation-tohtml), [save](#presentation-save), [toMultipageSvg](#presentation-tomultipagesvg), [export](#presentation-export).
+**Own methods/properties:** [font](#presentation-font), [registerFont](#presentation-registerfont), [slides](#presentation-slides), [ref](#presentation-ref), [cite](#presentation-cite), [addReference](#presentation-addreference), [addReferences](#presentation-addreferences), [addReferencesSlide](#presentation-addreferencesslide), [addSection](#presentation-addsection), [addSubsection](#presentation-addsubsection), [addTocSlide](#presentation-addtocslide), [addTitleSlide](#presentation-addtitleslide), [addSlide](#presentation-addslide), [toHtml](#presentation-tohtml), [save](#presentation-save), [toMultipageSvg](#presentation-tomultipagesvg), [export](#presentation-export).
 
 <a id="presentation-font"></a>
 
@@ -570,6 +573,84 @@ another slide become clickable links that jump to that slide.
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
 | `label` | `required` | `str` |
+
+[Source](../../svgflow/presentation.py)
+
+<a id="presentation-cite"></a>
+
+## Presentation.cite
+
+```python
+Presentation.cite(keys: str | Sequence[str]) -> str
+```
+
+Return a `'{cite:...}'` inline IEEE citation token for one or more reference keys.
+
+| Parameter | Default | Type / calling convention |
+| --- | --- | --- |
+| `keys` | `required` | `str \| Sequence[str]` |
+
+[Source](../../svgflow/presentation.py)
+
+<a id="presentation-addreference"></a>
+
+## Presentation.addReference
+
+```python
+Presentation.addReference(key: str, text: str, *, url: str | None=None) -> 'Presentation'
+```
+
+Register one reference entry under `key` with display `text` and an optional `url`.
+
+| Parameter | Default | Type / calling convention |
+| --- | --- | --- |
+| `key` | `required` | `str` |
+| `text` | `required` | `str` |
+| `url` | `None` | `str \| None (keyword-only)` |
+
+[Source](../../svgflow/presentation.py)
+
+<a id="presentation-addreferences"></a>
+
+## Presentation.addReferences
+
+```python
+Presentation.addReferences(entries: Mapping[str, Any] | Iterable[Any]) -> 'Presentation'
+```
+
+Register multiple references from a mapping (`{key: text}` or `{key: (text, url)}`) or sequence.
+
+| Parameter | Default | Type / calling convention |
+| --- | --- | --- |
+| `entries` | `required` | `Mapping[str, Any] \| Iterable[Any]` |
+
+[Source](../../svgflow/presentation.py)
+
+<a id="presentation-addreferencesslide"></a>
+
+## Presentation.addReferencesSlide
+
+```python
+Presentation.addReferencesSlide(title: str | None=None, *, subtitle: str | None=None, card: bool=False, footer: str | None=None, notes: str | Sequence[str] | None=None, theme: SlideThemeName | None=None, style: SlideStyle | SlideThemeName | None=None, font: FontInput | None=None) -> Slide
+```
+
+Append an IEEE-numbered References slide populated automatically from registered references.
+
+When omitted and `auto_references=True` (default), one or more
+References slides are appended automatically at the end of the deck
+whenever any references have been registered. Long reference lists
+paginate across continuation slides automatically at render time.
+
+| Parameter | Default | Type / calling convention |
+| --- | --- | --- |
+| `title` | `None` | `str \| None` |
+| `subtitle` | `None` | `str \| None (keyword-only)` |
+| `card` | `False` | `bool (keyword-only)` |
+| `footer` | `None` | `str \| None (keyword-only)` |
+| `notes` | `None` | `str \| Sequence[str] \| None (keyword-only)` |
+| `theme` | `None` | `SlideThemeName \| None (keyword-only)` |
+| `style` | `None` | `SlideStyle \| SlideThemeName \| None (keyword-only)` |
+| `font` | `None` | `FontInput \| None (keyword-only)` |
 
 [Source](../../svgflow/presentation.py)
 

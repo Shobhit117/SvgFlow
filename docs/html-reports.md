@@ -203,6 +203,46 @@ report.save("q4_report.html")
   individual tables can also set `addTable(..., font=...)`. See
   [Text and fonts](text-and-fonts.md#register-or-pass-custom-ttfotfwoff-fonts).
 
+## Numbered IEEE references & citations (`{cite:key}`)
+
+You can cite papers, books, datasets, or internal URLs without BibTeX files by
+registering plain strings (with an optional `url=`) via `addReference` /
+`addReferences` (or `HtmlReport(..., references={...})`) and citing them inline
+with `{cite:key}` (or `{cite:key1, key2}`):
+
+```python
+from svgflow import HtmlReport
+
+report = HtmlReport("Intermittent Demand Study")
+report.addReference(
+    "croston1972",
+    "Croston, J. D. (1972). Forecasting and stock control for intermittent demands. ORQ, 23(3), 289–303.",
+    url="https://doi.org/10.2307/3007885",
+)
+report.addReferences({
+    "silver2017": "Silver, Pyke & Thomas (2017). Inventory and Production Management in Supply Chains. CRC Press.",
+    "syntetos2005": ("Syntetos & Boylan (2005). The accuracy of intermittent demand estimates. IJF.", "https://doi.org/10.1016/j.ijforecast.2004.10.001"),
+})
+
+report.addSection("Background")
+report.addText("Classical intermittent estimators {cite:croston1972, syntetos2005} complement base-stock policies {cite:silver2017}.")
+report.save("study.html")
+```
+
+- **IEEE first-appearance numbering**: citations are numbered `[1], [2], ...` in
+  the order they first appear in the report (any uncited registered entries are
+  listed afterward). Multi-citations sort numerically inside one bracket
+  (`[1, 2]`).
+- **Hover preview & click-to-scroll**: hovering `[1]` previews the full
+  reference text (and URL) in a tooltip card; clicking `[1]` scrolls to and
+  highlights entry `[1]` in the References list, where `url=` renders a
+  clickable `↗` external link.
+- **Auto-appended at the end**: whenever references are registered, a
+  `References` section is appended automatically at the end of the report. Call
+  `report.addReferencesSection("References")` explicitly if you want to place it
+  earlier (e.g., before an Appendix or on a specific tab), or pass
+  `auto_references=False` to suppress automatic appending.
+
 ## Size and limits
 
 Every plot is rendered ahead of time and stored in the file. Only the plots

@@ -10,10 +10,11 @@ thumbnail overview grid and browser print-to-PDF support.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import os
 from subprocess import CalledProcessError, run
 import tempfile
-from typing import Any, Literal, Mapping, Sequence, TypeAlias
+from typing import Any, Iterable, Iterator, Literal, Mapping, Sequence, TypeAlias
 from xml.sax.saxutils import escape as xml_escape
 
 from .canvas import Canvas, Color, ExportType, Figure, Flow, FlowStyle, Number, PlotStyle, SvgBackend, font_face_css
@@ -21,7 +22,15 @@ from .external_figures import ExecutablePaths, tex2svg, uniquify_svg_ids
 from .html_report import build_html_page, svg_field
 from .images import image_data_uri
 from .inkscape_fonts import inkscape_font_env
-from .numbering import CaptionPosition, NumberingMode, RefBook, SectionRecord, normalize_numbering_mode
+from .numbering import (
+    BibEntry,
+    CaptionPosition,
+    NumberingMode,
+    RefBook,
+    SectionRecord,
+    format_url_label,
+    normalize_numbering_mode,
+)
 from .tables import (
     TableAlign,
     TableLines,
@@ -32,7 +41,7 @@ from .tables import (
     render_svg_table,
     resolve_table_style,
 )
-from .text_metrics import DEFAULT_FONT, FontInput, FontSpec, get_font, register_font, resolve_font, text_width
+from .text_metrics import DEFAULT_FONT, FontInput, FontSpec, get_font, register_font, resolve_font, text_width, wrap_text
 
 SlideThemeName: TypeAlias = Literal[
     "default",
@@ -567,15 +576,16 @@ class Slide(Figure):
         return self
 
     def _renderParts(self) -> tuple[list[str], list[str], set[str]]:
-        """Populate any deferred TOC slides on the parent deck and serialize markup."""
-        if self._deck is not None:
-            self._deck._prepareTocSlides()
+        """Populate any deferred TOC or References slides on the parent deck and serialize markup."""
+        if self._deck is not None and not self._deck._in_render_session:
+            with self._deck._renderSession():
+                return self._renderParts()
         defs, contents, fonts = Figure._renderParts(self)
         if self._deck is not None:
             show_num = self._deck.slide_numbers if self._show_slide_number is None else bool(self._show_slide_number)
             idx = self._deck._indexOfSlide(self)
             if show_num and idx is not None:
-                total = len(self._deck._slides)
+                total = self._deck._activeSlideCount()
                 s = self.slide_style
                 pad = float(s.padding)
                 fsize = max(12.0, round(0.65 * float(s.body_size), 1))
@@ -1250,6 +1260,8 @@ body { display: flex; flex-direction: column; }
 .sf-frame svg .sf-toc-item:hover rect.sf-toc-hit { fill: var(--accent); fill-opacity: .12; }
 .sf-frame svg .sf-ref { cursor: pointer; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
 .sf-frame svg .sf-ref:hover { fill-opacity: .78; }
+.sf-frame svg .sf-cite { fill: var(--accent); cursor: pointer; }
+.sf-frame svg a .sf-bib-link:hover { text-decoration: underline; fill-opacity: .8; }
 .sf-caption { display: none; }
 
 /* Overview thumbnail grid */
@@ -2077,6 +2089,44 @@ class _TocSlideSpec:
         self.card = card
 
 
+class _BibSlideSpec:
+    """Deferred configuration for an explicit :meth:`Presentation.addReferencesSlide` slide."""
+
+    def __init__(
+        self,
+        slide: Slide,
+        base_contents_len: int,
+        base_defs_len: int,
+        title: str,
+        subtitle: str | None,
+        card: bool,
+        footer: str | None,
+        notes: str | Sequence[str] | None,
+        style: SlideStyle,
+    ) -> None:
+        """Record the first bibliography slide and options for deferred population and pagination."""
+        self.slide = slide
+        self.base_contents_len = base_contents_len
+        self.base_defs_len = base_defs_len
+        self.title = title
+        self.subtitle = subtitle
+        self.card = card
+        self.footer = footer
+        self.notes = notes
+        self.style = style
+
+
+def _collect_canvas_texts(canvas: Canvas) -> list[str]:
+    """Recursively collect raw SVG/text fragments from ``canvas`` and any child panel slots."""
+    chunks: list[str] = []
+    for item in canvas.contents:
+        if isinstance(item, str):
+            chunks.append(item)
+        elif hasattr(item, "plot"):
+            chunks.extend(_collect_canvas_texts(item.plot))
+    return chunks
+
+
 class Presentation:
     """A self-contained HTML slide deck of SVG :class:`Slide` figures.
 
@@ -2102,9 +2152,12 @@ class Presentation:
         slide_numbers: bool = True,
         tooltips: bool = True,
         numbering: NumberingMode = "flat",
+        references: Mapping[str, Any] | Iterable[Any] | None = None,
+        auto_references: bool = True,
+        references_title: str = "References",
         executables: ExecutablePaths | None = None,
     ) -> None:
-        """Create an empty deck with shared slide dimensions, theme and numbering mode."""
+        """Create an empty deck with shared slide dimensions, theme, numbering mode and optional references."""
         if height is None or width is None:
             if aspect not in ASPECT_SIZES:
                 raise ValueError(f"unknown aspect {aspect!r}; choose one of {tuple(ASPECT_SIZES)} or pass height and width")
@@ -2122,10 +2175,17 @@ class Presentation:
         self.slide_numbers = bool(slide_numbers)
         self.tooltips = bool(tooltips)
         self.numbering = normalize_numbering_mode(numbering)
+        self.auto_references = bool(auto_references)
+        self.references_title = str(references_title)
         self._refs = RefBook(self.numbering)
         self.executables = executables
         self._slides: list[tuple[str | None, Canvas]] = []
         self._toc_specs: list[_TocSlideSpec] = []
+        self._bib_spec: _BibSlideSpec | None = None
+        self._active_slides: list[tuple[str | None, Canvas]] | None = None
+        self._in_render_session: bool = False
+        if references is not None:
+            self.addReferences(references)
 
     @property
     def font(self) -> str | None:
@@ -2173,11 +2233,17 @@ class Presentation:
         return len(self._slides)
 
     def _indexOfSlide(self, target: Canvas) -> int | None:
-        """Return the 0-based slide index of ``target`` in this deck, or ``None``."""
-        for idx, (_, canvas) in enumerate(self._slides):
+        """Return the 0-based slide index of ``target`` in the active or stored deck, or ``None``."""
+        pool = self._active_slides if self._active_slides is not None else self._slides
+        for idx, (_, canvas) in enumerate(pool):
             if canvas is target:
                 return idx
         return None
+
+    def _activeSlideCount(self) -> int:
+        """Return the total slide count in the active render session (or ``len(self._slides)``)."""
+        pool = self._active_slides if self._active_slides is not None else self._slides
+        return len(pool)
 
     def ref(self, label: str) -> str:
         """Return resolved reference text (e.g. ``'Figure 1'``) or a forward ``'{ref:label}'`` token.
@@ -2187,6 +2253,72 @@ class Presentation:
         another slide become clickable links that jump to that slide.
         """
         return self._refs.ref_token_or_text(label)
+
+    def cite(self, keys: str | Sequence[str]) -> str:
+        """Return a ``'{cite:...}'`` inline IEEE citation token for one or more reference keys."""
+        return self._refs.cite_token(keys)
+
+    def addReference(self, key: str, text: str, *, url: str | None = None) -> "Presentation":
+        """Register one reference entry under ``key`` with display ``text`` and an optional ``url``."""
+        self._refs.add_reference(key, text, url=url)
+        return self
+
+    def addReferences(self, entries: Mapping[str, Any] | Iterable[Any]) -> "Presentation":
+        """Register multiple references from a mapping (``{key: text}`` or ``{key: (text, url)}``) or sequence."""
+        self._refs.add_references(entries)
+        return self
+
+    def addReferencesSlide(
+        self,
+        title: str | None = None,
+        *,
+        subtitle: str | None = None,
+        card: bool = False,
+        footer: str | None = None,
+        notes: str | Sequence[str] | None = None,
+        theme: SlideThemeName | None = None,
+        style: SlideStyle | SlideThemeName | None = None,
+        font: FontInput | None = None,
+    ) -> Slide:
+        """Append an IEEE-numbered References slide populated automatically from registered references.
+
+        When omitted and ``auto_references=True`` (default), one or more
+        References slides are appended automatically at the end of the deck
+        whenever any references have been registered. Long reference lists
+        paginate across continuation slides automatically at render time.
+        """
+        s = self._slideStyle(style, theme, font)
+        foot = self.footer if footer is None else (footer or None)
+        resolved_title = self.references_title if title is None else str(title)
+        self._refs.bind_pending_sections(len(self._slides))
+        slide = Slide(
+            self.height,
+            self.width,
+            rows=1,
+            cols=1,
+            title=resolved_title,
+            subtitle=subtitle,
+            style=s,
+            footer=foot,
+            notes=notes,
+            tooltips=self.tooltips,
+            numbering=self.numbering,
+            executables=self.executables,
+        )
+        slide._deck = self
+        self._slides.append((resolved_title, slide))
+        self._bib_spec = _BibSlideSpec(
+            slide=slide,
+            base_contents_len=len(slide.contents),
+            base_defs_len=len(slide.defs),
+            title=resolved_title,
+            subtitle=subtitle,
+            card=card,
+            footer=foot,
+            notes=notes,
+            style=s,
+        )
+        return slide
 
     def addSection(
         self,
@@ -2371,7 +2503,7 @@ class Presentation:
         """Populate or refresh every registered TOC slide from collected section records."""
         if not self._toc_specs:
             return
-        total_slides = max(1, len(self._slides))
+        total_slides = max(1, self._activeSlideCount())
         for spec in self._toc_specs:
             slide = spec.slide
             del slide.contents[spec.base_contents_len:]
@@ -2674,24 +2806,364 @@ class Presentation:
             slide.placeCanvas(canvas, 0, 0, fit=True, caption=caption, label=label, numbered=numbered)
         return slide
 
+    def _layoutBibEntries(
+        self,
+        ordered: list[BibEntry],
+        iw: float,
+        ih: float,
+        sz: float,
+        font: str,
+    ) -> tuple[float, list[tuple[BibEntry, list[str], str | None, bool, float]]]:
+        """Measure ``ordered`` bibliography entries at ``sz`` across width ``iw``."""
+        lh = 1.32
+        url_sz = round(0.88 * sz, 2)
+        num_col_w = max(text_width(f"[{max(len(ordered), 1)}]", sz, font=font, bold=True) + 12.0, 2.2 * sz)
+        avail_w = max(iw - num_col_w - 4.0, 60.0)
+        measured: list[tuple[BibEntry, list[str], str | None, bool, float]] = []
+        for entry in ordered:
+            lines = wrap_text(entry.text, sz, avail_w, font=font) or [entry.text]
+            url_lbl: str | None = None
+            url_newline = False
+            h = len(lines) * lh * sz
+            if entry.url:
+                url_lbl = "\u2197 " + format_url_label(entry.url, max_len=60)
+                inline_w = text_width(lines[-1], sz, font=font) + 10.0 + text_width(url_lbl, url_sz, font=font)
+                if inline_w <= avail_w:
+                    url_newline = False
+                else:
+                    url_newline = True
+                    h += 1.24 * url_sz
+            measured.append((entry, lines, url_lbl, url_newline, h))
+        return num_col_w, measured
+
+    def _drawBibPage(
+        self,
+        slide: Slide,
+        card: bool,
+        num_col_w: float,
+        sz: float,
+        page_items: list[tuple[BibEntry, list[str], str | None, bool, float]],
+    ) -> None:
+        """Draw one page of measured IEEE bibliography entries onto ``slide``."""
+        s = slide.slide_style
+        ix, iy, _iw, _ih = slide._prepareTextCell(0, 0, 1, 1, None, card, None, None, 22 if card else 6)
+        font = slide.default_font or DEFAULT_FONT
+        slide.used_fonts.add(font)
+        font_esc = xml_escape(get_font(font).css_family(), {'"': "&quot;"})
+        lh = 1.32
+        step = lh * sz
+        url_sz = round(0.88 * sz, 2)
+        item_gap = 0.52 * sz
+        tx = ix + num_col_w
+        badge_x = ix + num_col_w - 10.0
+        cur_y = iy + 4.0
+
+        for entry, lines, url_lbl, url_newline, item_h in page_items:
+            base_y = cur_y + 0.82 * sz
+            parts: list[str] = [
+                f'<g class="sf-bib-entry">',
+                f'<text x="{badge_x:.2f}" y="{base_y:.2f}" fill="{s.accent_color}" '
+                f'font-family="{font_esc}" font-size="{sz}" font-weight="bold" '
+                f'text-anchor="end">[{entry.number}]</text>',
+            ]
+            for line_i, line in enumerate(lines):
+                ly = base_y + line_i * step
+                parts.append(
+                    f'<text x="{tx:.2f}" y="{ly:.2f}" fill="{s.text_color}" '
+                    f'font-family="{font_esc}" font-size="{sz}" text-anchor="start">{xml_escape(line)}</text>'
+                )
+            if entry.url and url_lbl:
+                safe_url = xml_escape(entry.url, {'"': "&quot;"})
+                if url_newline:
+                    ux = tx
+                    uy = base_y + (len(lines) - 1) * step + 1.24 * url_sz
+                else:
+                    ux = tx + text_width(lines[-1], sz, font=font) + 10.0
+                    uy = base_y + (len(lines) - 1) * step
+                parts.append(
+                    f'<a href="{safe_url}" xlink:href="{safe_url}" target="_blank" rel="noopener noreferrer">'
+                    f'<text class="sf-bib-link" x="{ux:.2f}" y="{uy:.2f}" fill="{s.accent_color}" '
+                    f'font-family="{font_esc}" font-size="{url_sz}" text-anchor="start">{xml_escape(url_lbl)}</text>'
+                    "</a>"
+                )
+            parts.append("</g>")
+            slide.contents.append("\n".join(parts))
+            cur_y += item_h + item_gap
+
+    def _buildBibliographySlides(
+        self,
+        ordered: list[BibEntry],
+        first_slide: Slide,
+        base_contents_len: int,
+        base_defs_len: int,
+        base_title: str,
+        subtitle: str | None,
+        card: bool,
+        footer: str | None,
+        style: SlideStyle,
+    ) -> list[tuple[str, Slide]]:
+        """Populate ``first_slide`` and return ``[(title, slide), ...]`` (paginating when needed)."""
+        del first_slide.contents[base_contents_len:]
+        del first_slide.defs[base_defs_len:]
+        first_slide._occupied.clear()
+        first_slide._slots.clear()
+
+        if not ordered:
+            ix, iy, _iw, _ih = first_slide._prepareTextCell(0, 0, 1, 1, None, card, None, None, 22 if card else 6)
+            first_slide.addText(
+                "No references defined.",
+                ix,
+                iy + 12,
+                color=style.muted_color,
+                size=style.body_size,
+                anchor="start",
+                baseline="hanging",
+            )
+            return [(base_title, first_slide)]
+
+        # Probe available cell geometry without permanently claiming the cell:
+        _cx, _cy, cell_w, cell_h = first_slide.cellBox(0, 0, 1, 1)
+        inner_pad = 22.0 if card else 6.0
+        iw = max(cell_w - 2 * inner_pad, 40.0)
+        ih = max(cell_h - 2 * inner_pad - 4.0, 40.0)
+        font = first_slide.default_font or DEFAULT_FONT
+
+        max_sz = min(round(0.86 * float(style.body_size), 2), 17.5)
+        floor_single_sz = 13.0
+
+        def total_height(items: list[tuple[BibEntry, list[str], str | None, bool, float]], sz: float) -> float:
+            """Return total vertical height for ``items`` with ``0.52 * sz`` inter-item spacing."""
+            if not items:
+                return 0.0
+            return sum(it[4] for it in items) + 0.52 * sz * (len(items) - 1)
+
+        num_w_max, items_max = self._layoutBibEntries(ordered, iw, ih, max_sz, font)
+        if total_height(items_max, max_sz) <= ih:
+            self._drawBibPage(first_slide, card, num_w_max, max_sz, items_max)
+            return [(base_title, first_slide)]
+
+        num_w_min, items_min = self._layoutBibEntries(ordered, iw, ih, floor_single_sz, font)
+        if total_height(items_min, floor_single_sz) <= ih:
+            lo, hi = floor_single_sz, max_sz
+            best_sz, best_nw, best_items = floor_single_sz, num_w_min, items_min
+            for _ in range(12):
+                mid = (lo + hi) / 2.0
+                nw_m, it_m = self._layoutBibEntries(ordered, iw, ih, mid, font)
+                if total_height(it_m, mid) <= ih:
+                    lo = mid
+                    best_sz, best_nw, best_items = round(mid, 2), nw_m, it_m
+                else:
+                    hi = mid
+            self._drawBibPage(first_slide, card, best_nw, best_sz, best_items)
+            return [(base_title, first_slide)]
+
+        # Paginate across multiple slides at a comfortable reading size:
+        page_sz = max(14.0, min(max_sz, round(0.76 * float(style.body_size), 2)))
+        page_nw, all_items = self._layoutBibEntries(ordered, iw, ih, page_sz, font)
+        gap = 0.52 * page_sz
+        pages: list[list[tuple[BibEntry, list[str], str | None, bool, float]]] = []
+        cur_page: list[tuple[BibEntry, list[str], str | None, bool, float]] = []
+        cur_h = 0.0
+        for item in all_items:
+            add_h = item[4] if not cur_page else (gap + item[4])
+            if cur_page and cur_h + add_h > ih:
+                pages.append(cur_page)
+                cur_page = [item]
+                cur_h = item[4]
+            else:
+                cur_page.append(item)
+                cur_h += add_h
+        if cur_page:
+            pages.append(cur_page)
+
+        n_pages = len(pages)
+        out_slides: list[tuple[str, Slide]] = []
+        for p_idx, page_entries in enumerate(pages):
+            page_title = f"{base_title} ({p_idx + 1}/{n_pages})" if n_pages > 1 else base_title
+            if p_idx == 0:
+                sl = first_slide
+                if n_pages > 1:
+                    # Rebuild first_slide header only if paginated, keeping user's slide object for page 1:
+                    sl.title = page_title
+            else:
+                sl = Slide(
+                    self.height,
+                    self.width,
+                    rows=1,
+                    cols=1,
+                    title=page_title,
+                    subtitle=subtitle,
+                    style=style,
+                    footer=footer,
+                    tooltips=self.tooltips,
+                    numbering=self.numbering,
+                    executables=self.executables,
+                )
+                sl._deck = self
+            self._drawBibPage(sl, card, page_nw, page_sz, page_entries)
+            out_slides.append((page_title, sl))
+        return out_slides
+
+    def _prepareDeferredSlides(self) -> list[tuple[str | None, Canvas]]:
+        """Assign IEEE citation numbers and populate deferred TOC and References slides."""
+        raw_chunks: list[str] = []
+        for idx, (lbl, canvas) in enumerate(self._slides):
+            if self._bib_spec is not None and canvas is self._bib_spec.slide:
+                continue
+            if lbl:
+                raw_chunks.append(str(lbl))
+            raw_chunks.extend(_collect_canvas_texts(canvas))
+
+        ordered_bib = self._refs.assign_citation_numbers(raw_chunks, strict=True)
+        for e in ordered_bib:
+            e.slide_index = None
+
+        render_slides: list[tuple[str | None, Canvas]] = list(self._slides)
+
+        if self._bib_spec is not None:
+            spec = self._bib_spec
+            pos = next((i for i, (_, c) in enumerate(render_slides) if c is spec.slide), len(render_slides) - 1)
+            built = self._buildBibliographySlides(
+                ordered_bib,
+                spec.slide,
+                spec.base_contents_len,
+                spec.base_defs_len,
+                spec.title,
+                spec.subtitle,
+                spec.card,
+                spec.footer,
+                spec.style,
+            )
+            render_slides[pos : pos + 1] = built
+            # Assign each BibEntry's target slide_index to the exact page containing it:
+            self._bindBibSlideIndices(ordered_bib, built, pos)
+        elif ordered_bib and self.auto_references and render_slides:
+            foot = self.footer
+            first_auto = Slide(
+                self.height,
+                self.width,
+                rows=1,
+                cols=1,
+                title=self.references_title,
+                style=self.style,
+                footer=foot,
+                tooltips=self.tooltips,
+                numbering=self.numbering,
+                executables=self.executables,
+            )
+            first_auto._deck = self
+            start_pos = len(render_slides)
+            built = self._buildBibliographySlides(
+                ordered_bib,
+                first_auto,
+                len(first_auto.contents),
+                len(first_auto.defs),
+                self.references_title,
+                None,
+                False,
+                foot,
+                self.style,
+            )
+            if len(built) > 1:
+                # Re-create page 1 with "(1/N)" header so multi-page auto-references match page 2..N:
+                first_paged = Slide(
+                    self.height,
+                    self.width,
+                    rows=1,
+                    cols=1,
+                    title=f"{self.references_title} (1/{len(built)})",
+                    style=self.style,
+                    footer=foot,
+                    tooltips=self.tooltips,
+                    numbering=self.numbering,
+                    executables=self.executables,
+                )
+                first_paged._deck = self
+                built = self._buildBibliographySlides(
+                    ordered_bib,
+                    first_paged,
+                    len(first_paged.contents),
+                    len(first_paged.defs),
+                    self.references_title,
+                    None,
+                    False,
+                    foot,
+                    self.style,
+                )
+            render_slides.extend(built)
+            self._bindBibSlideIndices(ordered_bib, built, start_pos)
+
+        self._active_slides = render_slides
+        self._prepareTocSlides()
+        return render_slides
+
+    @staticmethod
+    def _bindBibSlideIndices(
+        ordered: list[BibEntry],
+        built_pages: list[tuple[str, Slide]],
+        start_pos: int,
+    ) -> None:
+        """Map each :class:`BibEntry` to the 0-based deck slide index where ``[N]`` was drawn."""
+        for offset, (_, sl) in enumerate(built_pages):
+            joined = "\n".join(str(c) for c in sl.contents if isinstance(c, str))
+            for entry in ordered:
+                if entry.slide_index is None and f">[{entry.number}]</text>" in joined:
+                    entry.slide_index = start_pos + offset
+
+    @contextmanager
+    def _renderSession(self) -> Iterator[list[tuple[str | None, Canvas]]]:
+        """Prepare deferred TOC and References slides for one complete deck serialization pass."""
+        saved_sec_idx = [rec.slide_index for rec in self._refs.sections]
+        saved_lbl_idx = {k: v.slide_index for k, v in self._refs.labels.items()}
+        saved_bib_title = self._bib_spec.slide.title if self._bib_spec is not None else None
+        try:
+            self._in_render_session = True
+            # Temporarily shift section/label slide targets after an expanded multi-page explicit bibliography:
+            render_slides = self._prepareDeferredSlides()
+            if self._bib_spec is not None and len(render_slides) > len(self._slides):
+                extra = len(render_slides) - len(self._slides)
+                bib_orig_pos = next(
+                    (i for i, (_, c) in enumerate(self._slides) if c is self._bib_spec.slide),
+                    len(self._slides),
+                )
+                for rec in self._refs.sections:
+                    if rec.slide_index is not None and rec.slide_index > bib_orig_pos:
+                        rec.slide_index += extra
+                for entry in self._refs.labels.values():
+                    if entry.slide_index is not None and entry.slide_index > bib_orig_pos:
+                        entry.slide_index += extra
+                self._prepareTocSlides()
+            yield render_slides
+        finally:
+            self._in_render_session = False
+            self._active_slides = None
+            for rec, orig in zip(self._refs.sections, saved_sec_idx):
+                rec.slide_index = orig
+            for k, orig_idx in saved_lbl_idx.items():
+                if k in self._refs.labels:
+                    self._refs.labels[k].slide_index = orig_idx
+            if self._bib_spec is not None:
+                self._bib_spec.slide.title = saved_bib_title
+
     def _payload(self, compress: bool = False) -> tuple[dict[str, Any], set[str]]:
         """Serialize every slide to ID-uniquified inline SVG and collect used fonts."""
         slides, fonts = [], set()
         if self.style.font is not None:
             fonts.add(self.style.font)
-        for i, (label, canvas) in enumerate(self._slides):
-            svg, used = canvas._svgDocument(embed_fonts=False)
-            fonts |= used
-            entry: dict[str, Any] = {
-                "t": label or getattr(canvas, "title", None) or "",
-                "w": canvas.width,
-                "h": canvas.height,
-                **svg_field(uniquify_svg_ids(svg, f"s{i}"), compress),
-            }
-            note_txt = getattr(canvas, "notes", "") or ""
-            if note_txt:
-                entry["n"] = note_txt
-            slides.append(entry)
+        with self._renderSession() as render_slides:
+            for i, (label, canvas) in enumerate(render_slides):
+                svg, used = canvas._svgDocument(embed_fonts=False)
+                fonts |= used
+                entry: dict[str, Any] = {
+                    "t": label or getattr(canvas, "title", None) or "",
+                    "w": canvas.width,
+                    "h": canvas.height,
+                    **svg_field(uniquify_svg_ids(svg, f"s{i}"), compress),
+                }
+                note_txt = getattr(canvas, "notes", "") or ""
+                if note_txt:
+                    entry["n"] = note_txt
+                slides.append(entry)
         return {"title": self.title, "tooltips": self.tooltips, "slides": slides}, fonts
 
     def toHtml(self, *, compress: bool = True) -> str:
@@ -2729,28 +3201,29 @@ class Presentation:
         separator = "\n<!--svgflow:defs-end-->\n"
         y_offset = 0.0
 
-        for i, (label, canvas) in enumerate(self._slides):
-            w, h = float(canvas.width), float(canvas.height)
-            page_title = label or getattr(canvas, "title", None) or f"Slide {i + 1}"
-            safe_label = xml_escape(str(page_title), {'"': "&quot;"})
-            pages.append(
-                f'    <inkscape:page x="0" y="{y_offset:.2f}" width="{w}" height="{h}" '
-                f'id="sf_page_{i + 1}" inkscape:label="{safe_label}"/>'
-            )
-            sub_defs, sub_contents, sub_fonts = canvas._renderParts()
-            fonts |= sub_fonts
-            block = "\n".join(sub_defs) + separator + "\n".join(sub_contents)
-            block = uniquify_svg_ids(block, f"s{i}")
-            sub_defs_txt, sub_contents_txt = block.split(separator)
-            clip_id = f"sf_page_clip_{i}"
-            defs.append(f'<clipPath id="{clip_id}"><rect x="0" y="0" width="{w}" height="{h}"/></clipPath>')
-            if sub_defs_txt:
-                defs.append(sub_defs_txt)
-            groups.append(
-                f'<g transform="translate(0 {y_offset:.2f})" clip-path="url(#{clip_id})">\n'
-                f"{sub_contents_txt}\n</g>"
-            )
-            y_offset += h + 100.0
+        with self._renderSession() as render_slides:
+            for i, (label, canvas) in enumerate(render_slides):
+                w, h = float(canvas.width), float(canvas.height)
+                page_title = label or getattr(canvas, "title", None) or f"Slide {i + 1}"
+                safe_label = xml_escape(str(page_title), {'"': "&quot;"})
+                pages.append(
+                    f'    <inkscape:page x="0" y="{y_offset:.2f}" width="{w}" height="{h}" '
+                    f'id="sf_page_{i + 1}" inkscape:label="{safe_label}"/>'
+                )
+                sub_defs, sub_contents, sub_fonts = canvas._renderParts()
+                fonts |= sub_fonts
+                block = "\n".join(sub_defs) + separator + "\n".join(sub_contents)
+                block = uniquify_svg_ids(block, f"s{i}")
+                sub_defs_txt, sub_contents_txt = block.split(separator)
+                clip_id = f"sf_page_clip_{i}"
+                defs.append(f'<clipPath id="{clip_id}"><rect x="0" y="0" width="{w}" height="{h}"/></clipPath>')
+                if sub_defs_txt:
+                    defs.append(sub_defs_txt)
+                groups.append(
+                    f'<g transform="translate(0 {y_offset:.2f})" clip-path="url(#{clip_id})">\n'
+                    f"{sub_contents_txt}\n</g>"
+                )
+                y_offset += h + 100.0
 
         parts = [
             f'<svg width="{w0}" height="{h0}" viewBox="0 0 {w0} {h0}" '

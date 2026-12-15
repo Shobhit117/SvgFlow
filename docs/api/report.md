@@ -172,7 +172,7 @@ Plots are gzip-compressed unless `compress=False` (see
 ## HtmlReport
 
 ```python
-HtmlReport(title: str, *, description: str | None=None, footer: str | None='Generated with SvgFlow', font: FontInput | None=None, tooltips: bool=True, numbering: NumberingMode='flat', toc: bool | Literal['auto']='auto', toc_title: str='Contents')
+HtmlReport(title: str, *, description: str | None=None, footer: str | None='Generated with SvgFlow', font: FontInput | None=None, tooltips: bool=True, numbering: NumberingMode='flat', toc: bool | Literal['auto']='auto', toc_title: str='Contents', references: Mapping[str, Any] | Iterable[Any] | None=None, auto_references: bool=True, references_title: str='References')
 ```
 
 A single, self-contained interactive HTML report of figures, plots and tables.
@@ -187,7 +187,7 @@ clickable `{ref:label}` cross-references. `save` writes one UTF-8
 
 **Construction:**
 
-Create an empty report with a page `title`, optional `description`, `font`, `numbering` and `toc`.
+Create an empty report with a page `title`, optional `description`, `font`, `numbering`, `toc` and `references`.
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
@@ -199,10 +199,13 @@ Create an empty report with a page `title`, optional `description`, `font`, `num
 | `numbering` | `'flat'` | `NumberingMode (keyword-only)` |
 | `toc` | `'auto'` | `bool \| Literal['auto'] (keyword-only)` |
 | `toc_title` | `'Contents'` | `str (keyword-only)` |
+| `references` | `None` | `Mapping[str, Any] \| Iterable[Any] \| None (keyword-only)` |
+| `auto_references` | `True` | `bool (keyword-only)` |
+| `references_title` | `'References'` | `str (keyword-only)` |
 
 [Source](../../svgflow/html_report.py)
 
-**Own methods/properties:** [registerFont](#htmlreport-registerfont), [ref](#htmlreport-ref), [addTab](#htmlreport-addtab), [addSection](#htmlreport-addsection), [addSubsection](#htmlreport-addsubsection), [addText](#htmlreport-addtext), [addFigure](#htmlreport-addfigure), [addTable](#htmlreport-addtable), [toHtml](#htmlreport-tohtml), [save](#htmlreport-save).
+**Own methods/properties:** [registerFont](#htmlreport-registerfont), [ref](#htmlreport-ref), [cite](#htmlreport-cite), [addReference](#htmlreport-addreference), [addReferences](#htmlreport-addreferences), [addReferencesSection](#htmlreport-addreferencessection), [addTab](#htmlreport-addtab), [addSection](#htmlreport-addsection), [addSubsection](#htmlreport-addsubsection), [addText](#htmlreport-addtext), [addFigure](#htmlreport-addfigure), [addTable](#htmlreport-addtable), [toHtml](#htmlreport-tohtml), [save](#htmlreport-save).
 
 <a id="htmlreport-registerfont"></a>
 
@@ -240,6 +243,79 @@ Return resolved reference text (e.g. `'Table 1'`) or a forward `'{ref:label}'` t
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
 | `label` | `required` | `str` |
+
+[Source](../../svgflow/html_report.py)
+
+<a id="htmlreport-cite"></a>
+
+## HtmlReport.cite
+
+```python
+HtmlReport.cite(keys: str | Sequence[str]) -> str
+```
+
+Return a `'{cite:...}'` inline IEEE citation token for one or more reference keys.
+
+| Parameter | Default | Type / calling convention |
+| --- | --- | --- |
+| `keys` | `required` | `str \| Sequence[str]` |
+
+[Source](../../svgflow/html_report.py)
+
+<a id="htmlreport-addreference"></a>
+
+## HtmlReport.addReference
+
+```python
+HtmlReport.addReference(key: str, text: str, *, url: str | None=None) -> 'HtmlReport'
+```
+
+Register one reference entry under `key` with display `text` and an optional `url`.
+
+| Parameter | Default | Type / calling convention |
+| --- | --- | --- |
+| `key` | `required` | `str` |
+| `text` | `required` | `str` |
+| `url` | `None` | `str \| None (keyword-only)` |
+
+[Source](../../svgflow/html_report.py)
+
+<a id="htmlreport-addreferences"></a>
+
+## HtmlReport.addReferences
+
+```python
+HtmlReport.addReferences(entries: Mapping[str, Any] | Iterable[Any]) -> 'HtmlReport'
+```
+
+Register multiple references from a mapping (`{key: text}` or `{key: (text, url)}`) or sequence.
+
+| Parameter | Default | Type / calling convention |
+| --- | --- | --- |
+| `entries` | `required` | `Mapping[str, Any] \| Iterable[Any]` |
+
+[Source](../../svgflow/html_report.py)
+
+<a id="htmlreport-addreferencessection"></a>
+
+## HtmlReport.addReferencesSection
+
+```python
+HtmlReport.addReferencesSection(title: str | None=None, *, level: int=1, label: str | None=None, numbered: bool | None=False) -> 'HtmlReport'
+```
+
+Place the numbered IEEE References section explicitly at the current position in the active tab.
+
+When omitted and `auto_references=True` (default), a References
+section is appended automatically at the end of the report whenever any
+references have been registered.
+
+| Parameter | Default | Type / calling convention |
+| --- | --- | --- |
+| `title` | `None` | `str \| None` |
+| `level` | `1` | `int (keyword-only)` |
+| `label` | `None` | `str \| None (keyword-only)` |
+| `numbered` | `False` | `bool \| None (keyword-only)` |
 
 [Source](../../svgflow/html_report.py)
 

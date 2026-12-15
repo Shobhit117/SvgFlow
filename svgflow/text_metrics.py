@@ -34,6 +34,30 @@ DEFAULT_FONT = "default"
 # Variant keys used throughout the module.
 REGULAR, BOLD, ITALIC, BOLD_ITALIC = "regular", "bold", "italic", "bold_italic"
 _FONT_EXTS = (".ttf", ".otf", ".ttc", ".woff", ".woff2")
+_CITE_MEASURE_RE = re.compile(r"\{cite:([A-Za-z0-9_.,:\s-]+)\}")
+
+
+def _compact_cite_tokens(text: str) -> str:
+    """Remove spaces inside ``{cite:a, b}`` tokens so word-wrapping keeps each bracket atomic."""
+    if "{cite:" not in text:
+        return text
+    return _CITE_MEASURE_RE.sub(
+        lambda m: "{cite:" + ",".join(p.strip() for p in m.group(1).split(",") if p.strip()) + "}",
+        text,
+    )
+
+
+def _measure_ready_text(text: str) -> str:
+    """Replace ``{cite:k1,k2}`` tokens with representative ``[8, 8]`` width strings for measurement."""
+    if "{cite:" not in text:
+        return text
+
+    def _repl(match: re.Match[str]) -> str:
+        """Approximate the rendered IEEE bracket width of a citation token."""
+        count = max(1, sum(1 for p in match.group(1).split(",") if p.strip()))
+        return "[" + ", ".join(["8"] * count) + "]"
+
+    return _CITE_MEASURE_RE.sub(_repl, text)
 
 
 @dataclass(frozen=True)
@@ -628,7 +652,7 @@ def text_width(text: object, size: float, font: FontInput = DEFAULT_FONT, bold: 
         face = os.fspath(font)
     else:
         face = _REGISTRY[font].face(bold, italic) if font in _REGISTRY else font
-    return _load_measurer(face)(str(text), float(size))
+    return _load_measurer(face)(_measure_ready_text(str(text)), float(size))
 
 
 def wrap_text(text: object, size: float, max_width: float, font: FontInput = DEFAULT_FONT, bold: bool = False, italic: bool = False) -> list[str]:
@@ -643,7 +667,7 @@ def wrap_text(text: object, size: float, max_width: float, font: FontInput = DEF
     """
     lines: list[str] = []
     space = text_width(" ", size, font, bold, italic)
-    for paragraph in str(text).split("\n"):
+    for paragraph in _compact_cite_tokens(str(text)).split("\n"):
         words = paragraph.split()
         if not words:
             lines.append("")

@@ -1,20 +1,66 @@
-"""Section, figure and table numbering plus ``{ref:label}`` cross-references.
+"""Section, figure and table numbering, ``{ref:label}`` cross-references and ``{cite:key}`` IEEE citations.
 
 Shared by :class:`~svgflow.Presentation`, :class:`~svgflow.Slide`,
 :class:`~svgflow.Figure` and :class:`~svgflow.HtmlReport` so numbering modes
-(``"flat"``, ``"section"``, or ``False``) and ``{ref:...}`` references behave
-consistently across SVG slides, multi-page PDF exports and HTML reports.
+(``"flat"``, ``"section"``, or ``False``), ``{ref:...}`` cross-references, and
+``{cite:...}`` numbered references behave consistently across SVG slides,
+multi-page PDF exports and HTML reports.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping, Sequence
 import re
-from typing import Callable, Literal, TypeAlias
+from typing import Any, Callable, Literal, TypeAlias
 
 NumberingMode: TypeAlias = Literal["flat", "section"] | bool
 CaptionPosition: TypeAlias = Literal["top", "bottom"]
 
 REF_PATTERN = re.compile(r"\{ref:([A-Za-z0-9_.:-]+)\}")
+CITE_PATTERN = re.compile(r"\{cite:([A-Za-z0-9_.,:\s-]+)\}")
+_KEY_RE = re.compile(r"[A-Za-z0-9_.:-]+")
+_UNSAFE_URL_SCHEME = re.compile(r"^\s*(javascript|vbscript|data):", re.IGNORECASE)
+
+
+def validate_reference_url(url: str | None) -> str | None:
+    """Validate and clean an optional reference URL, rejecting unsafe script/data schemes."""
+    if url is None:
+        return None
+    clean = str(url).strip()
+    if not clean:
+        return None
+    if any(ch in clean for ch in ("\r", "\n", "\x00")) or _UNSAFE_URL_SCHEME.match(clean):
+        raise ValueError(f"invalid or unsafe reference URL {url!r}")
+    return clean
+
+
+def format_url_label(url: str, max_len: int = 52) -> str:
+    """Return a compact, human-readable label for a reference URL."""
+    disp = re.sub(r"^https?://", "", url.strip(), flags=re.IGNORECASE).rstrip("/")
+    if not disp:
+        disp = url.strip()
+    if len(disp) > max_len:
+        return disp[: max_len - 1].rstrip("/") + "\u2026"
+    return disp
+
+
+class BibEntry:
+    """One bibliographic or external reference entry cited via ``{cite:key}``."""
+
+    def __init__(self, key: str, text: str, url: str | None = None) -> None:
+        """Store a reference key, display citation text, optional URL and resolved targets."""
+        self.key = key
+        self.text = text
+        self.url = validate_reference_url(url)
+        self.number: int | None = None
+        self.anchor_id: str | None = None
+        self.slide_index: int | None = None
+        self.tab_index: int | None = None
+
+    @property
+    def tooltip_text(self) -> str:
+        """Return hover preview text combining the reference description and optional URL."""
+        return f"{self.text}\n{self.url}" if self.url else self.text
 
 
 def normalize_numbering_mode(mode: NumberingMode) -> Literal["flat", "section"] | bool:
@@ -89,6 +135,7 @@ class RefBook:
         self._sec_counts = {"figure": 0, "table": 0, "equation": 0}
         self.sections: list[SectionRecord] = []
         self.labels: dict[str, RefEntry] = {}
+        self.bibliography: dict[str, BibEntry] = {}
 
     @property
     def current_section_number(self) -> int:
@@ -267,3 +314,169 @@ class RefBook:
             return formatter(entry) if formatter is not None else entry.display
 
         return REF_PATTERN.sub(_sub, text)
+
+    @staticmethod
+    def parse_cite_keys(raw: str) -> list[str]:
+        """Parse and validate a comma-separated list of citation keys from ``{cite:...}``."""
+        keys = [part.strip() for part in raw.split(",") if part.strip()]
+        if not keys:
+            raise ValueError(f"empty citation key list in {{cite:{raw}}}")
+        for k in keys:
+            if not _KEY_RE.fullmatch(k):
+                raise ValueError(
+                    f"invalid citation key {k!r}; use letters, digits, '_', '.', ':' or '-'"
+                )
+        return keys
+
+    def add_reference(self, key: str, text: str, *, url: str | None = None) -> BibEntry:
+        """Register one reference entry under ``key`` with plain ``text`` and optional ``url``."""
+        clean_key = str(key).strip()
+        if not clean_key or not _KEY_RE.fullmatch(clean_key):
+            raise ValueError(
+                f"invalid reference key {key!r}; use letters, digits, '_', '.', ':' or '-'"
+            )
+        if clean_key in self.bibliography:
+            raise ValueError(f"duplicate reference key {clean_key!r}")
+        clean_text = " ".join(str(text).split())
+        if not clean_text:
+            raise ValueError(f"reference {clean_key!r} text must be non-empty")
+        entry = BibEntry(clean_key, clean_text, url=url)
+        self.bibliography[clean_key] = entry
+        return entry
+
+    def add_references(self, entries: Mapping[str, Any] | Iterable[Any]) -> list[BibEntry]:
+        """Register multiple references from a mapping or iterable of tuples/dicts/strings.
+
+        Accepted forms:
+
+        * ``{"key": "Citation text", "key2": ("Citation text", "https://..."), "key3": {"text": "...", "url": "..."}}``
+        * ``[("key", "Citation text"), ("key2", "Citation text", "https://...")]``
+        * ``[{"key": "k", "text": "...", "url": "..."}]``
+        * ``["Citation text 1", "Citation text 2"]`` (auto-keyed as ``"1"``, ``"2"``, ...)
+        """
+        added: list[BibEntry] = []
+        if isinstance(entries, Mapping):
+            for k, val in entries.items():
+                if isinstance(val, tuple):
+                    if len(val) == 1:
+                        txt, u = val[0], None
+                    elif len(val) == 2:
+                        txt, u = val
+                    else:
+                        raise ValueError(f"reference tuple for {k!r} must be (text,) or (text, url)")
+                    added.append(self.add_reference(str(k), str(txt), url=None if u is None else str(u)))
+                elif isinstance(val, Mapping):
+                    if "text" not in val:
+                        raise ValueError(f"reference dict for {k!r} must contain 'text'")
+                    u = val.get("url")
+                    added.append(self.add_reference(str(k), str(val["text"]), url=None if u is None else str(u)))
+                else:
+                    added.append(self.add_reference(str(k), str(val)))
+            return added
+
+        if isinstance(entries, (str, bytes)) or not isinstance(entries, Iterable):
+            raise TypeError("references must be a mapping or an iterable of reference entries")
+
+        for idx, item in enumerate(entries, start=len(self.bibliography) + 1):
+            if isinstance(item, str):
+                auto_k = str(idx)
+                while auto_k in self.bibliography:
+                    idx += 1
+                    auto_k = str(idx)
+                added.append(self.add_reference(auto_k, item))
+            elif isinstance(item, tuple):
+                if len(item) == 2:
+                    k, txt, u = item[0], item[1], None
+                elif len(item) == 3:
+                    k, txt, u = item
+                else:
+                    raise ValueError("reference tuple items must be (key, text) or (key, text, url)")
+                added.append(self.add_reference(str(k), str(txt), url=None if u is None else str(u)))
+            elif isinstance(item, Mapping):
+                if "key" not in item or "text" not in item:
+                    raise ValueError("reference dict items must contain 'key' and 'text'")
+                u = item.get("url")
+                added.append(self.add_reference(str(item["key"]), str(item["text"]), url=None if u is None else str(u)))
+            else:
+                raise TypeError(f"unsupported reference entry type {type(item).__name__}")
+        return added
+
+    def cite_token(self, keys: str | Sequence[str]) -> str:
+        """Validate ``keys`` and return a ``'{cite:...}'`` placeholder token."""
+        if isinstance(keys, str):
+            parsed = self.parse_cite_keys(keys)
+        else:
+            parsed = []
+            for item in keys:
+                parsed.extend(self.parse_cite_keys(str(item)))
+            if not parsed:
+                raise ValueError("cite() requires at least one citation key")
+        return "{cite:" + ", ".join(parsed) + "}"
+
+    def assign_citation_numbers(self, texts: Iterable[str], *, strict: bool = True) -> list[BibEntry]:
+        """Assign 1-based IEEE citation numbers in order of first appearance across ``texts``.
+
+        Any registered references not cited inline receive subsequent numbers in
+        registration order so an explicit or auto-appended bibliography always
+        lists every registered reference deterministically.
+        """
+        for entry in self.bibliography.values():
+            entry.number = None
+        ordered: list[BibEntry] = []
+        for chunk in texts:
+            if not chunk or "{cite:" not in chunk:
+                continue
+            for match in CITE_PATTERN.finditer(chunk):
+                for key in self.parse_cite_keys(match.group(1)):
+                    entry = self.bibliography.get(key)
+                    if entry is None:
+                        if strict:
+                            raise KeyError(
+                                f"unknown citation key {key!r}; register it with addReference() or addReferences()"
+                            )
+                        continue
+                    if entry.number is None:
+                        entry.number = len(ordered) + 1
+                        ordered.append(entry)
+        for entry in self.bibliography.values():
+            if entry.number is None:
+                entry.number = len(ordered) + 1
+                ordered.append(entry)
+        return ordered
+
+    def resolve_citations(
+        self,
+        text: str,
+        *,
+        strict: bool = True,
+        formatter: Callable[[list[BibEntry]], str] | None = None,
+    ) -> str:
+        """Replace ``{cite:k1, k2, ...}`` tokens in ``text`` with sorted IEEE ``[1, 2]`` markers."""
+        if "{cite:" not in text:
+            return text
+
+        def _sub(match: re.Match[str]) -> str:
+            """Substitute one ``{cite:...}`` occurrence."""
+            keys = self.parse_cite_keys(match.group(1))
+            entries: list[BibEntry] = []
+            seen: set[str] = set()
+            for k in keys:
+                if k in seen:
+                    continue
+                seen.add(k)
+                entry = self.bibliography.get(k)
+                if entry is None:
+                    if strict:
+                        raise KeyError(
+                            f"unknown citation key {k!r}; register it with addReference() or addReferences()"
+                        )
+                    return match.group(0)
+                if entry.number is None:
+                    entry.number = max((e.number or 0 for e in self.bibliography.values()), default=0) + 1
+                entries.append(entry)
+            entries.sort(key=lambda e: e.number or 0)
+            if formatter is not None:
+                return formatter(entries)
+            return "[" + ", ".join(str(e.number) for e in entries) + "]"
+
+        return CITE_PATTERN.sub(_sub, text)

@@ -29,7 +29,22 @@ from .tables import (
     resolve_table_style,
 )
 from typing import Any, Iterable, Literal, Mapping, Sequence, TypeAlias
-from .text_metrics import DEFAULT_FONT, BOLD, BOLD_ITALIC, ITALIC, get_font, is_bold, is_italic, register_font, text_width, wrap_text
+from .text_metrics import (
+    BOLD,
+    BOLD_ITALIC,
+    DEFAULT_FONT,
+    ITALIC,
+    FontInput,
+    FontSpec,
+    encode_font_face_css,
+    get_font,
+    is_bold,
+    is_italic,
+    register_font,
+    resolve_font,
+    text_width,
+    wrap_text,
+)
 
 Number: TypeAlias = int | float | np.number
 Point: TypeAlias = tuple[Number, Number]
@@ -276,20 +291,7 @@ NAMED_COLORS = {'none', 'aliceblue', 'antiquewhite', 'aqua', 'aquamarine', 'azur
 
 def font_face_css(fonts: Iterable[str]) -> str:
     """Return ``@font-face`` rules embedding every embeddable, file-backed font in ``fonts``."""
-    formats = {'.ttf': 'truetype', '.otf': 'opentype', '.woff': 'woff', '.woff2': 'woff2'}
-    variants = {BOLD: ('bold', 'normal'), ITALIC: ('normal', 'italic'), BOLD_ITALIC: ('bold', 'italic')}
-    rules = []
-    for name in sorted(fonts):
-        spec = get_font(name)
-        if not spec.embed:
-            continue
-        for variant, path in spec.file_faces().items():
-            weight, style = variants.get(variant, ('normal', 'normal'))
-            fmt = formats.get(os.path.splitext(path)[1].lower(), 'truetype')
-            with open(path, 'rb') as f:
-                data = base64.b64encode(f.read()).decode('ascii')
-            rules.append(f"@font-face {{ font-family: '{name}'; font-weight: {weight}; font-style: {style}; src: url(data:font/{fmt};base64,{data}) format('{fmt}'); }}")
-    return '\n'.join(rules)
+    return encode_font_face_css(fonts)
 
 
 def _format_tooltip_number(v: Any, decimals: int = 2) -> str:
@@ -352,12 +354,14 @@ class Canvas:
     to write the SVG file or :meth:`export` to rasterize/convert with Inkscape.
     """
 
-    def __init__(self, height: Number, width: Number, *, background: Color | None = None, executables: ExecutablePaths | None = None) -> None:
+    def __init__(self, height: Number, width: Number, *, background: Color | None = None, font: FontInput | None = None, executables: ExecutablePaths | None = None) -> None:
         """Create a blank canvas, passing ``height`` before ``width``.
 
         Dimensions, positions, stroke widths and font sizes use SVG user units
         (normally CSS pixels). The background is transparent by default; pass
-        ``background`` (e.g. ``"white"``) for an opaque canvas fill.
+        ``background`` (e.g. ``"white"``) for an opaque canvas fill. ``font``
+        sets the default font (a registered name, a ``.ttf``/``.otf``/``.woff``
+        file path, a :class:`FontSpec`, or a face mapping).
         ``executables`` configures optional LaTeX/export commands; ordinary SVG
         needs no tools.
         """
@@ -374,7 +378,8 @@ class Canvas:
         # Default arrowhead shape for every directed stroke on this canvas:
         # "curved" (classic), "open" (straight chevron), "triangle" or "stealth".
         self.arrow_style: ArrowStyle = "curved"
-        self.default_font = DEFAULT_FONT
+        self._default_font: str = DEFAULT_FONT
+        self.default_font = font
         self.used_fonts = set()
         self.curr_latex_eq_num = 0
         self.gradients = set()
@@ -412,17 +417,29 @@ class Canvas:
                 return False # invalid gradient reference
         return False
 
-    def registerFont(self, name: str, regular: str | os.PathLike[str], bold: str | os.PathLike[str] | None = None, italic: str | os.PathLike[str] | None = None, bold_italic: str | os.PathLike[str] | None = None, *, family: str | None = None, embed: bool = True, make_default: bool = False) -> None:
-        """Register a TTF/OTF font for use with ``addText(..., font=name)``.
+    @property
+    def default_font(self) -> str:
+        """Default registered font name used for text measurement and drawing on this canvas."""
+        return self._default_font
+
+    @default_font.setter
+    def default_font(self, value: FontInput | None) -> None:
+        """Resolve and set the default font name (auto-registering file paths or face dicts)."""
+        resolved = resolve_font(value, default=DEFAULT_FONT)
+        self._default_font = DEFAULT_FONT if resolved is None else resolved
+
+    def registerFont(self, name: str, regular: str | os.PathLike[str], bold: str | os.PathLike[str] | None = None, italic: str | os.PathLike[str] | None = None, bold_italic: str | os.PathLike[str] | None = None, *, family: str | None = None, embed: bool = True, make_default: bool = False) -> FontSpec:
+        """Register a TTF/OTF/WOFF font for use with ``addText(..., font=name)``.
 
         Fonts are measured with the actual font file, and (if ``embed``) the
-        font data is embedded into saved SVGs for viewers supporting @font-face.
-        Registration is process-wide; ``make_default`` changes this canvas's
-        default only. Missing variants fall back towards the regular face.
+        font data is embedded into saved SVGs and HTML reports/presentations via
+        ``@font-face``. Registration is process-wide; ``make_default`` changes
+        this canvas's default only. Missing variants fall back towards regular.
         """
-        register_font(name, regular, bold, italic, bold_italic, family=family, embed=embed)
+        spec = register_font(name, regular, bold, italic, bold_italic, family=family, embed=embed)
         if make_default:
-            self.default_font = name
+            self.default_font = spec.name
+        return spec
 
     def _textLines(self, text: Any, size: Number, font: str, bold: bool, italic: bool, max_width: Number | None) -> list[str]:
         """Normalize a value or line sequence and optionally wrap using font metrics."""
@@ -433,7 +450,7 @@ class Canvas:
             return wrap_text(text, size, max_width, font, bold, italic)
         return text.split('\n')
 
-    def addText(self, text: Any, x: Number, y: Number, color: Color = "black", rotation: Number = 0, baseline: TextBaseline = "middle", anchor: TextAnchor = "middle", size: Number = 16, style: str | None = None, weight: str | Number | None = None, *, font: str | None = None, line_height: Number = 1.2, max_width: Number | None = None, fit_width: bool = False, valign: Literal["top", "center", "bottom"] | None = None) -> tuple[float, float]:
+    def addText(self, text: Any, x: Number, y: Number, color: Color = "black", rotation: Number = 0, baseline: TextBaseline = "middle", anchor: TextAnchor = "middle", size: Number = 16, style: str | None = None, weight: str | Number | None = None, *, font: FontInput | None = None, line_height: Number = 1.2, max_width: Number | None = None, fit_width: bool = False, valign: Literal["top", "center", "bottom"] | None = None) -> tuple[float, float]:
         """Add (possibly multi-line) text at ``(x, y)``.
 
         ``text`` may contain ``\n`` or be a list of lines. ``max_width`` enables
@@ -456,13 +473,13 @@ class Canvas:
         """
         # dominant-baseline: hanging, middle, text-top, auto
         # text-anchor: start, middle, end
-        font = self.default_font if font is None else font
-        spec = get_font(font)
+        font_name = self.default_font if font is None else (resolve_font(font) or self.default_font)
+        spec = get_font(font_name)
         bold, italic = is_bold(weight), is_italic(style)
-        self.used_fonts.add(font)
+        self.used_fonts.add(font_name)
 
-        lines = self._textLines(text, size, font, bold, italic, max_width)
-        widths = [text_width(line, size, font, bold, italic) for line in lines]
+        lines = self._textLines(text, size, font_name, bold, italic, max_width)
+        widths = [text_width(line, size, font_name, bold, italic) for line in lines]
         n = len(lines)
 
         text_options = [f'font-family="{xml_escape(spec.css_family(), {chr(34): "&quot;"})}"', f'font-size="{size}"']
@@ -1083,6 +1100,7 @@ class Canvas:
         header_line: bool | None = None,
         font_size: Number | None = None,
         header_size: Number | None = None,
+        font: FontInput | None = None,
         pad_x: Number | None = None,
         pad_y: Number | None = None,
         bold_rows: Sequence[int] | None = None,
@@ -1139,6 +1157,7 @@ class Canvas:
                 "header_line": header_line,
                 "font_size": font_size,
                 "header_size": header_size,
+                "font": font,
                 "pad_x": pad_x,
                 "pad_y": pad_y,
             },
@@ -1532,7 +1551,7 @@ class PlotStyle:
       the last tick and its grid line never touch the arrowhead.
     """
 
-    def __init__(self, tick_size: Number = 16, label_size: Number = 16, title_size: Number = 18, *, tick_length: Number = 10, tick_pad: Number = 0.35, label_pad: Number = 0.5, title_pad: Number = 0.6, outer_pad: Number = 8, line_height: Number = 1.2, axis_gap: Number = 6, palette: PaletteName | Sequence[Color] = "default", ink_color: Color = "black", grid_color: Color = "gray", legend_bg: Color = "white", legend_border: Color = "silver") -> None:
+    def __init__(self, tick_size: Number = 16, label_size: Number = 16, title_size: Number = 18, *, tick_length: Number = 10, tick_pad: Number = 0.35, label_pad: Number = 0.5, title_pad: Number = 0.6, outer_pad: Number = 8, line_height: Number = 1.2, axis_gap: Number = 6, palette: PaletteName | Sequence[Color] = "default", ink_color: Color = "black", grid_color: Color = "gray", legend_bg: Color = "white", legend_border: Color = "silver", font: FontInput | None = None) -> None:
         """Set text sizes, notch length, colors and outer padding in user units.
 
         ``tick_pad``, ``label_pad`` and ``title_pad`` are font-size multipliers;
@@ -1556,6 +1575,7 @@ class PlotStyle:
         self.grid_color = grid_color
         self.legend_bg = legend_bg
         self.legend_border = legend_border
+        self.font: str | None = resolve_font(font)
 
     @staticmethod
     def _resolvePalette(palette: PaletteName | Sequence[Color]) -> tuple[Color, ...]:
@@ -1618,7 +1638,7 @@ class Plot(Canvas):
     for data annotations.
     """
 
-    def __init__(self, height: Number, width: Number, origin: Point | Literal["auto"] | None = "auto", margins: Point | Literal["auto"] | None = "auto", x_range: Point = (0, 1), y_range: Point = (0, 1), *, style: PlotStyle | None = None, extra_margins: Sequence[Number] = (0, 0, 0, 0), background: Color | None = None, tooltips: bool = True, executables: ExecutablePaths | None = None) -> None:
+    def __init__(self, height: Number, width: Number, origin: Point | Literal["auto"] | None = "auto", margins: Point | Literal["auto"] | None = "auto", x_range: Point = (0, 1), y_range: Point = (0, 1), *, style: PlotStyle | None = None, font: FontInput | None = None, extra_margins: Sequence[Number] = (0, 0, 0, 0), background: Color | None = None, tooltips: bool = True, executables: ExecutablePaths | None = None) -> None:
         """Create a plotting canvas with data-to-canvas coordinate mapping.
 
         ``origin`` is the canvas position of the bottom-left corner of the plot
@@ -1635,8 +1655,10 @@ class Plot(Canvas):
         construction time, not recomputed after every drawing call. Too-small
         automatic layouts warn and fall back to percentage margins.
         """
-        Canvas.__init__(self, height, width, background=background, executables=executables)
-        self.style = style if style is not None else PlotStyle()
+        resolved_style = style if style is not None else PlotStyle()
+        eff_font = resolve_font(font) if font is not None else resolved_style.font
+        Canvas.__init__(self, height, width, background=background, font=eff_font, executables=executables)
+        self.style = resolved_style
         self.tooltips = bool(tooltips)
         (self._x, self.x_) = x_range # the values on the x axis will range between [_x, x_]
         (self._y, self.y_) = y_range # the values on the y axis will range between [_y, y_]
@@ -3715,7 +3737,7 @@ class Figure(Canvas):
     sharing a style and compatible label-width estimates get aligned plot areas.
     """
 
-    def __init__(self, height: Number, width: Number, rows: int = 1, cols: int = 1, *, title: str | None = None, title_size: Number | None = None, style: PlotStyle | None = None, wspace: Number = 10, hspace: Number = 10, padding: Number = 10, width_ratios: Sequence[Number] | None = None, height_ratios: Sequence[Number] | None = None, background: Color | None = None, tooltips: bool = True, numbering: NumberingMode = False, executables: ExecutablePaths | None = None) -> None:
+    def __init__(self, height: Number, width: Number, rows: int = 1, cols: int = 1, *, title: str | None = None, title_size: Number | None = None, style: PlotStyle | None = None, font: FontInput | None = None, wspace: Number = 10, hspace: Number = 10, padding: Number = 10, width_ratios: Sequence[Number] | None = None, height_ratios: Sequence[Number] | None = None, background: Color | None = None, tooltips: bool = True, numbering: NumberingMode = False, executables: ExecutablePaths | None = None) -> None:
         """Create a grid with user-unit padding, inter-cell gaps and a title band.
 
         ``rows``/``cols`` must be positive. ``width_ratios`` and ``height_ratios``
@@ -3726,8 +3748,10 @@ class Figure(Canvas):
         supplies subplot defaults. Pass ``numbering="flat"`` to auto-number
         captioned or labeled panels (``Figure 1: ...``).
         """
-        Canvas.__init__(self, height, width, background=background, executables=executables)
-        self.style = style if style is not None else PlotStyle()
+        resolved_style = style if style is not None else PlotStyle()
+        eff_font = resolve_font(font) if font is not None else resolved_style.font
+        Canvas.__init__(self, height, width, background=background, font=eff_font, executables=executables)
+        self.style = resolved_style
         self.tooltips = bool(tooltips)
         self._refs = RefBook(numbering)
         self._validateGridArgs(rows, cols, width_ratios, height_ratios)
@@ -3869,7 +3893,7 @@ class Figure(Canvas):
         """Return resolved reference text (e.g. ``'Figure 1'``) or a forward ``'{ref:label}'`` token."""
         return self._refBook().ref_token_or_text(label)
 
-    def subplot(self, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, x_range: Point = (0, 1), y_range: Point = (0, 1), origin: Point | Literal["auto"] | None = "auto", margins: Point | Literal["auto"] | None = "auto", style: PlotStyle | None = None, extra_margins: Sequence[Number] = (0, 0, 0, 0), tooltips: bool | None = None, caption: str | None = None, label: str | None = None, numbered: bool | None = None) -> Plot:
+    def subplot(self, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, x_range: Point = (0, 1), y_range: Point = (0, 1), origin: Point | Literal["auto"] | None = "auto", margins: Point | Literal["auto"] | None = "auto", style: PlotStyle | None = None, font: FontInput | None = None, extra_margins: Sequence[Number] = (0, 0, 0, 0), tooltips: bool | None = None, caption: str | None = None, label: str | None = None, numbered: bool | None = None) -> Plot:
         """Create a :class:`Plot` occupying the given grid cell(s) and return it.
 
         ``row``/``col`` are zero-based. ``origin``/``margins`` are in the
@@ -3885,14 +3909,15 @@ class Figure(Canvas):
         """
         x, y, w, h, cells = self._claimCellsWithCaption(row, col, rowspan, colspan, caption, label, numbered, "figure")
         use_tips = getattr(self, "tooltips", True) if tooltips is None else tooltips
-        plot = Plot(h, w, None, None, x_range, y_range, style=style if style is not None else self.style, extra_margins=extra_margins, tooltips=use_tips, executables=self.executables)
-        plot.default_font = self.default_font
+        sub_style = style if style is not None else self.style
+        sub_font = resolve_font(font) if font is not None else (sub_style.font if sub_style.font is not None else self.default_font)
+        plot = Plot(h, w, None, None, x_range, y_range, style=sub_style, font=sub_font, extra_margins=extra_margins, tooltips=use_tips, executables=self.executables)
         plot.arrow_style = self.arrow_style
         plot._setLayout(origin, margins)  # re-run now that the figure's font is set
         self._attachPanel(plot, x, y, cells)
         return plot
 
-    def subflow(self, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, style: FlowStyle | None = None, background: Color | None = None, caption: str | None = None, label: str | None = None, numbered: bool | None = None) -> Flow:
+    def subflow(self, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, style: FlowStyle | None = None, font: FontInput | None = None, background: Color | None = None, caption: str | None = None, label: str | None = None, numbered: bool | None = None) -> Flow:
         """Create a :class:`Flow` occupying the given grid cell(s) and return it.
 
         ``row``/``col`` are zero-based. The returned :class:`Flow` is sized to
@@ -3901,14 +3926,14 @@ class Figure(Canvas):
         local cell coordinates.
         """
         x, y, w, h, cells = self._claimCellsWithCaption(row, col, rowspan, colspan, caption, label, numbered, "figure")
-        flow = Flow(h, w, style=style, background=background, executables=self.executables)
-        flow.default_font = self.default_font
+        sub_font = resolve_font(font) if font is not None else ((style.font if style is not None else None) or self.default_font)
+        flow = Flow(h, w, style=style, font=sub_font, background=background, executables=self.executables)
         if style is None or style.arrow_style is None:
             flow.arrow_style = self.arrow_style
         self._attachPanel(flow, x, y, cells)
         return flow
 
-    def subcanvas(self, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, background: Color | None = None, caption: str | None = None, label: str | None = None, numbered: bool | None = None) -> Canvas:
+    def subcanvas(self, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, font: FontInput | None = None, background: Color | None = None, caption: str | None = None, label: str | None = None, numbered: bool | None = None) -> Canvas:
         """Create a plain :class:`Canvas` occupying the given grid cell(s) and return it.
 
         ``row``/``col`` are zero-based. The returned :class:`Canvas` is sized to
@@ -3916,8 +3941,8 @@ class Figure(Canvas):
         font, arrow-style and executable defaults from this figure.
         """
         x, y, w, h, cells = self._claimCellsWithCaption(row, col, rowspan, colspan, caption, label, numbered, "figure")
-        canvas = Canvas(h, w, background=background, executables=self.executables)
-        canvas.default_font = self.default_font
+        sub_font = resolve_font(font) if font is not None else self.default_font
+        canvas = Canvas(h, w, background=background, font=sub_font, executables=self.executables)
         canvas.arrow_style = self.arrow_style
         self._attachPanel(canvas, x, y, cells)
         return canvas
@@ -4047,7 +4072,7 @@ class FlowStyle:
     * ``self_loop_size``: default size of self-loops.
     """
 
-    def __init__(self, *, node_shape: NodeShape = ('circle', 20), node_color: Color = 'none', node_border: Color = 'black', node_thickness: Number = 2, text_size: Number = 16, text_color: Color = 'black', text_style: str | None = None, edge_color: Color = 'black', edge_thickness: Number = 2, edge_text_size: Number | None = None, edge_text_color: Color | None = None, label_gap: Number = 0.4, arrow_style: ArrowStyle | None = None, arrow_size: Number = 1, stub: Number = 20, corner_radius: Number = 6, self_loop_size: Number = 100) -> None:
+    def __init__(self, *, node_shape: NodeShape = ('circle', 20), node_color: Color = 'none', node_border: Color = 'black', node_thickness: Number = 2, text_size: Number = 16, text_color: Color = 'black', text_style: str | None = None, edge_color: Color = 'black', edge_thickness: Number = 2, edge_text_size: Number | None = None, edge_text_color: Color | None = None, label_gap: Number = 0.4, arrow_style: ArrowStyle | None = None, arrow_size: Number = 1, stub: Number = 20, corner_radius: Number = 6, self_loop_size: Number = 100, font: FontInput | None = None) -> None:
         """Store defaults for future node/edge calls; existing SVG is unchanged.
 
         Dimensions and stroke/font sizes use canvas units, ``label_gap`` uses
@@ -4072,6 +4097,7 @@ class FlowStyle:
         self.stub = stub
         self.corner_radius = corner_radius
         self.self_loop_size = self_loop_size
+        self.font: str | None = resolve_font(font)
 
     @classmethod
     def themes(cls) -> list[str]:
@@ -4114,10 +4140,12 @@ class Flow(Canvas):
     avoidance are the caller's responsibility; calls append SVG immediately.
     """
 
-    def __init__(self, height: Number, width: Number, *, style: FlowStyle | None = None, background: Color | None = None, executables: ExecutablePaths | None = None) -> None:
+    def __init__(self, height: Number, width: Number, *, style: FlowStyle | None = None, font: FontInput | None = None, background: Color | None = None, executables: ExecutablePaths | None = None) -> None:
         """Create an empty flow-diagram canvas whose defaults come from ``style``."""
-        Canvas.__init__(self, height, width, background=background, executables=executables)
-        self.style = style if style is not None else FlowStyle()
+        resolved_style = style if style is not None else FlowStyle()
+        eff_font = resolve_font(font) if font is not None else resolved_style.font
+        Canvas.__init__(self, height, width, background=background, font=eff_font, executables=executables)
+        self.style = resolved_style
         self.nodes = dict()
 
     def _edgeDefaults(self, color: Color | None, thickness: Number | None, text_color: Color | None, text_size: Number | None, arrow_size: Number | None, arrow_style: ArrowStyle | None) -> tuple[Color, Number, Color, Number, Number, ArrowStyle | None]:

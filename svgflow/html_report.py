@@ -24,12 +24,15 @@ from .external_figures import uniquify_svg_ids
 from .images import image_data_uri
 from .numbering import CaptionPosition, NumberingMode, RefBook, RefEntry, normalize_numbering_mode
 from .tables import TableAlign, TableLines, TableStyle, normalize_table, render_html_table, resolve_table_style
+from .text_metrics import FontInput, FontSpec, get_font, register_font, resolve_font
+
+_SYSTEM_FONT_STACK = 'system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif'
 
 _CSS = """
-:root { --fg:#1f2937; --muted:#6b7280; --line:#e5e7eb; --accent:#2563eb; --bg:#f8fafc; --card:#ffffff; }
+:root { --sf-font: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; --fg:#1f2937; --muted:#6b7280; --line:#e5e7eb; --accent:#2563eb; --bg:#f8fafc; --card:#ffffff; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color: var(--fg); background: var(--bg); }
+body { margin: 0; font-family: var(--sf-font); color: var(--fg); background: var(--bg); }
 header { padding: 20px 28px 8px; }
 h1 { margin: 0 0 4px; font-size: 1.6rem; font-weight: 650; }
 .sf-desc { margin: 4px 0 0; color: var(--muted); white-space: pre-line; }
@@ -134,7 +137,7 @@ main { padding: 16px 28px 28px; }
 .sf-tbl-search:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px rgba(37,99,235,.15); }
 .sf-tbl-count { font-size: .76rem; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sf-table-wrap { display: inline-block; max-width: 100%; overflow-x: auto; background: var(--sf-tr-bg, #ffffff); }
-.sf-table { border-collapse: collapse; font-size: var(--sf-tf-size, 14px); line-height: var(--sf-tlh, 1.25); color: var(--sf-tr-fg, var(--fg)); font-variant-numeric: tabular-nums; min-width: 240px; }
+.sf-table { border-collapse: collapse; font-family: var(--sf-tfont, inherit); font-size: var(--sf-tf-size, 14px); line-height: var(--sf-tlh, 1.25); color: var(--sf-tr-fg, var(--fg)); font-variant-numeric: tabular-nums; min-width: 240px; }
 .sf-table thead th { position: sticky; top: 0; z-index: 1; background: var(--sf-th-bg, #f1f5f9); color: var(--sf-th-fg, #0f172a); font-size: var(--sf-th-size, 14px); font-weight: var(--sf-th-wt, 700); padding: var(--sf-tpad-y, 7px) var(--sf-tpad-x, 12px); white-space: nowrap; user-select: none; }
 .sf-table[data-sf-sortable="1"] thead th { cursor: pointer; }
 .sf-table[data-sf-sortable="1"] thead th:hover { filter: brightness(0.97); }
@@ -763,7 +766,7 @@ svg [data-sf-leg-sw].sf-leg-off { opacity: .25; }
   max-width: min(340px, calc(100vw - 24px)); padding: 7px 11px; border-radius: 7px;
   background: rgba(15, 23, 42, .95); color: #f8fafc; border: 1px solid rgba(148, 163, 184, .3);
   box-shadow: 0 10px 24px rgba(0, 0, 0, .34);
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-family: var(--sf-font, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);
   font-size: .8rem; line-height: 1.42; font-variant-numeric: tabular-nums;
   white-space: pre-wrap; word-break: break-word;
 }
@@ -784,7 +787,7 @@ svg [data-sf-leg-sw].sf-leg-off { opacity: .25; }
 .sf-lightbox {
   position: fixed; inset: 0; z-index: 9990; display: flex; flex-direction: column;
   background: rgba(15, 23, 42, .88); backdrop-filter: blur(5px); color: #f8fafc;
-  font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-family: var(--sf-font, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);
   user-select: none;
 }
 .sf-lb-bar {
@@ -1768,17 +1771,37 @@ def svg_field(svg: str, compress: bool) -> dict[str, str]:
     return {"s": svg}
 
 
-def build_html_page(title: str, css: str, fonts: set[str], body: str, payload: dict[str, Any], js: str) -> str:
+def _page_font_css(page_font: str | None) -> str:
+    """Return a ``:root { --sf-font: ...; }`` CSS override for a registered report/deck font."""
+    if page_font is None:
+        return ""
+    spec = get_font(page_font)
+    fam = spec.css_family()
+    stack = f"{fam}, {_SYSTEM_FONT_STACK}" if spec.family == spec.name else fam
+    return f"\n:root {{ --sf-font: {stack}; }}\n"
+
+
+def build_html_page(
+    title: str,
+    css: str,
+    fonts: set[str],
+    body: str,
+    payload: dict[str, Any],
+    js: str,
+    *,
+    page_font: str | None = None,
+) -> str:
     """Assemble a standalone UTF-8 HTML document with inline styles, font faces, JSON data and script."""
     # Escaping "<" keeps "</script>" (and "<!--") inside data from ending the script block.
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
     safe_title = html.escape(title)
+    font_override = _page_font_css(page_font)
     return (
         "<!DOCTYPE html>\n"
         '<html lang="en">\n<head>\n<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         f'<meta name="generator" content="SvgFlow">\n<title>{safe_title}</title>\n'
-        f"<style>{css}{_TOOLTIP_CSS}</style>\n"
+        f"<style>{css}{_TOOLTIP_CSS}{font_override}</style>\n"
         f'<style id="sf-fonts">{font_face_css(fonts)}</style>\n'
         f"</head>\n<body>\n{body}\n"
         f'<script id="sf-data" type="application/json">{data}</script>\n'
@@ -1828,15 +1851,17 @@ class HtmlReport:
         *,
         description: str | None = None,
         footer: str | None = "Generated with SvgFlow",
+        font: FontInput | None = None,
         tooltips: bool = True,
         numbering: NumberingMode = "flat",
         toc: bool | Literal["auto"] = "auto",
         toc_title: str = "Contents",
     ) -> None:
-        """Create an empty report with a page ``title``, optional ``description``, ``numbering`` and ``toc``."""
+        """Create an empty report with a page ``title``, optional ``description``, ``font``, ``numbering`` and ``toc``."""
         if toc != "auto" and not isinstance(toc, bool):
             raise ValueError("toc must be True, False or 'auto'")
         self.title, self.description, self.footer = title, description, footer
+        self.font: str | None = resolve_font(font)
         self.tooltips = bool(tooltips)
         self.numbering = normalize_numbering_mode(numbering)
         self.toc: bool | Literal["auto"] = toc
@@ -1844,6 +1869,24 @@ class HtmlReport:
         self._refs = RefBook(self.numbering)
         self._tabs: list[_ReportTab] = []
         self._anchor_seq = 0
+
+    def registerFont(
+        self,
+        name: str,
+        regular: str | os.PathLike[str],
+        bold: str | os.PathLike[str] | None = None,
+        italic: str | os.PathLike[str] | None = None,
+        bold_italic: str | os.PathLike[str] | None = None,
+        *,
+        family: str | None = None,
+        embed: bool = True,
+        make_default: bool = False,
+    ) -> FontSpec:
+        """Register a TTF/OTF/WOFF font and optionally set it as this report's default font."""
+        spec = register_font(name, regular, bold, italic, bold_italic, family=family, embed=embed)
+        if make_default:
+            self.font = spec.name
+        return spec
 
     def _nextAnchor(self, prefix: str) -> str:
         """Generate a unique DOM ``id`` for sections, figures and tables."""
@@ -2055,6 +2098,7 @@ class HtmlReport:
         header_line: bool | None = None,
         font_size: Number | None = None,
         header_size: Number | None = None,
+        font: FontInput | None = None,
         pad_x: Number | None = None,
         pad_y: Number | None = None,
         bold_rows: Sequence[int] | None = None,
@@ -2108,6 +2152,7 @@ class HtmlReport:
                 "header_line": header_line,
                 "font_size": font_size,
                 "header_size": header_size,
+                "font": font,
                 "pad_x": pad_x,
                 "pad_y": pad_y,
             },
@@ -2189,7 +2234,7 @@ class HtmlReport:
     ) -> dict[str, Any]:
         """Serialize a :class:`DataFramePlots` instance into panels and control metadata."""
         panels = []
-        for p, panel in enumerate(plots.panels()):
+        for p, panel in enumerate(plots.panels(default_font=self.font)):
             svg, used = panel.canvas._svgDocument(embed_fonts=False)
             svg = self._resolveSvgTextRefs(svg)
             fonts |= used
@@ -2207,6 +2252,8 @@ class HtmlReport:
         """Render every tab and document block into the JSON structure consumed by the page script."""
         tabs: list[dict[str, Any]] = []
         fonts: set[str] = set()
+        if self.font is not None:
+            fonts.add(self.font)
         for t, tab in enumerate(self._tabs):
             if tab.plots is not None:
                 tab_obj: dict[str, Any] = {
@@ -2248,6 +2295,10 @@ class HtmlReport:
                         p_html = "".join(f"<p>{self._formatHtmlWithRefs(p)}</p>" for p in blk["paragraphs"])
                         out_blocks.append({"type": "text", "html": p_html})
                     elif bkind == "html_table":
+                        if blk["style"].font is not None:
+                            tfont = resolve_font(blk["style"].font)
+                            if tfont is not None:
+                                fonts.add(tfont)
                         cap_html = self._formatCaptionHtml(blk["prefix"], blk["caption"])
                         tbl_html = render_html_table(
                             blk["table"],
@@ -2333,7 +2384,7 @@ class HtmlReport:
             "</div></div>"
             f"{footer}"
         )
-        return build_html_page(self.title, _CSS, fonts, body, payload, _JS)
+        return build_html_page(self.title, _CSS, fonts, body, payload, _JS, page_font=self.font)
 
     def save(self, filename: str | os.PathLike[str], *, compress: bool = True) -> None:
         """Write :meth:`toHtml` to a UTF-8 file (parent directories must exist).

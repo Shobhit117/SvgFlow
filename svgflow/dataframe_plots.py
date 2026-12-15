@@ -20,7 +20,7 @@ from typing import Any, Callable, Iterable, Literal, Mapping, Sequence
 import numpy as np
 
 from .canvas import PALETTES, Canvas, Color, PaletteName, Plot, PlotStyle, _format_tooltip_number
-from .text_metrics import text_width, wrap_text
+from .text_metrics import DEFAULT_FONT, FontInput, resolve_font, text_width, wrap_text
 
 PlotKind = Literal["line", "scatter", "line+markers", "step", "bar", "bubble"]
 PLOT_KINDS = ("line", "scatter", "line+markers", "step", "bar", "bubble")
@@ -305,6 +305,7 @@ class DataFramePlots:
         height: float = 400,
         theme: PaletteName | str | None = None,
         style: PlotStyle | None = None,
+        font: FontInput | None = None,
         title: str | Callable[[dict[str, Any]], str] | None = None,
         xlabel: str | None = None,
         ylabel: str | None = None,
@@ -365,6 +366,7 @@ class DataFramePlots:
         else:
             resolved_style = PlotStyle.scaled(14)
         self.style = resolved_style
+        self.font: str | None = resolve_font(font) if font is not None else resolved_style.font
         self.title, self.xlabel, self.ylabel = title, xlabel, ylabel
         self.colors = list(colors) if colors is not None else None
         self.thickness, self.marker_scale = thickness, marker_scale
@@ -527,7 +529,7 @@ class DataFramePlots:
         shown = self.keys[self.dropdowns:] if self.dropdowns < len(self.keys) else self.keys
         return " \u00b7 ".join(f"{k} = {value_label(key_dict[k])}" for k in shown)
 
-    def panels(self) -> list[Panel]:
+    def panels(self, *, default_font: FontInput | None = None) -> list[Panel]:
         """Render every key combination and return the :class:`Panel` list."""
         if self.render is not None:
             out = []
@@ -538,7 +540,8 @@ class DataFramePlots:
                     raise TypeError("render must return an svgflow Canvas (Plot, Figure, Flow, ...)")
                 out.append(Panel(key, tuple(value_label(v) for v in key), canvas))
             return out
-        return [Panel(key, tuple(value_label(v) for v in key), canvas) for key, canvas in zip(self._groups, self._renderDefault())]
+        eff_font = self.font or resolve_font(default_font) or DEFAULT_FONT
+        return [Panel(key, tuple(value_label(v) for v in key), canvas) for key, canvas in zip(self._groups, self._renderDefault(eff_font))]
 
     # ------------------------------------------------------------------ #
     # Built-in renderer
@@ -553,7 +556,7 @@ class DataFramePlots:
             return "datetime"
         return "category"
 
-    def _renderDefault(self) -> list[Canvas]:
+    def _renderDefault(self, eff_font: str = DEFAULT_FONT) -> list[Canvas]:
         """Build the built-in plot for every group."""
         x_kind = self._xKind()
         xcol, ycols = self._columns[self.x], [self._columns[c] for c in self.y]
@@ -596,21 +599,21 @@ class DataFramePlots:
         if x_kind == "category" and self.sharex:
             shared_x = (0.0, float(len(categories) - 1)) if categories else None
         return [self._plotGroup(pts, x_kind, categories,
-                                shared_x or extent([pts], "x"), shared_y or extent([pts], "y"), title)
+                                shared_x or extent([pts], "x"), shared_y or extent([pts], "y"), title, eff_font)
                 for pts, title in zip(series_per_group, map(self._titleFor, self._groups))]
 
-    def _emptyCanvas(self, title: str) -> Canvas:
+    def _emptyCanvas(self, title: str, eff_font: str = DEFAULT_FONT) -> Canvas:
         """Placeholder panel for a group without plottable data."""
-        canvas = Canvas(self.height, self.width, background=self.background)
+        canvas = Canvas(self.height, self.width, background=self.background, font=eff_font)
         if title:
             canvas.addText(title, self.width / 2, self.style.outer_pad + self.style.title_size, color=self.style.ink_color, size=self.style.title_size)
         canvas.addText("no data", self.width / 2, self.height / 2, color="gray", size=self.style.label_size)
         return canvas
 
-    def _plotGroup(self, pts: list, x_kind: str, categories: list[str], xext: tuple[float, float] | None, yext: tuple[float, float] | None, title: str) -> Canvas:
+    def _plotGroup(self, pts: list, x_kind: str, categories: list[str], xext: tuple[float, float] | None, yext: tuple[float, float] | None, title: str, eff_font: str = DEFAULT_FONT) -> Canvas:
         """Render one group's series into a :class:`Plot`."""
         if not pts or yext is None or xext is None:
-            return self._emptyCanvas(title)
+            return self._emptyCanvas(title, eff_font)
         s = self.style
         approx_w = max(self.width - 6 * s.tick_size - 2 * s.label_size, 80)
         approx_h = max(self.height - 3 * s.tick_size - 2 * s.label_size - 2 * s.title_size, 60)
@@ -628,7 +631,7 @@ class DataFramePlots:
             xlo, xhi = xext
             if xhi - xlo < 1:
                 xlo, xhi = xlo - 43200, xhi + 43200
-            sample_w = text_width("2000-00-00", s.tick_size)
+            sample_w = text_width("2000-00-00", s.tick_size, eff_font)
             xticks = []
         else:
             xlo, xhi = xext[0] - 0.5, xext[1] + 0.5
@@ -645,7 +648,7 @@ class DataFramePlots:
         if x_kind == "category":
             first, last = math.ceil(xlo), math.floor(xhi)
             shown = [(float(i), _truncate(categories[i])) for i in range(max(first, 0), min(last, len(categories) - 1) + 1)]
-            widest = max((text_width(lbl, s.tick_size) for _, lbl in shown), default=0.0)
+            widest = max((text_width(lbl, s.tick_size, eff_font) for _, lbl in shown), default=0.0)
             slot = approx_w / max(len(shown), 1)
             if widest > 0.9 * slot:
                 rotation = -40
@@ -665,13 +668,13 @@ class DataFramePlots:
 
         # Automatic margins assume two-decimal labels of the range ends;
         # make room for wider real labels.
-        estimated = max(text_width(f"{v:.2f}", s.tick_size) for v in (ylo, yhi))
-        widest_y = max((text_width(lbl, s.tick_size) for _, lbl in yticks), default=0.0)
+        estimated = max(text_width(f"{v:.2f}", s.tick_size, eff_font) for v in (ylo, yhi))
+        widest_y = max((text_width(lbl, s.tick_size, eff_font) for _, lbl in yticks), default=0.0)
         extra_left = max(0.0, widest_y - estimated)
-        title_lines = wrap_text(title, s.title_size, max(self.width - 2 * s.outer_pad, 120)) if title else []
+        title_lines = wrap_text(title, s.title_size, max(self.width - 2 * s.outer_pad, 120), eff_font) if title else []
         extra_top = max(0, len(title_lines) - 1) * s.line_height * s.title_size
 
-        plot = Plot(self.height, self.width, x_range=(xlo, xhi), y_range=(ylo, yhi), style=s,
+        plot = Plot(self.height, self.width, x_range=(xlo, xhi), y_range=(ylo, yhi), style=s, font=eff_font,
                     extra_margins=(extra_left, max(extra_bottom, 0.0), 0, extra_top),
                     background=self.background, tooltips=bool(self.tooltips))
         if self.colors:
@@ -789,6 +792,8 @@ class DataFramePlots:
         :meth:`HtmlReport.toHtml`); other keywords go to :class:`HtmlReport`.
         """
         from .html_report import HtmlReport
+        if self.font is not None and "font" not in report_options:
+            report_options["font"] = self.font
         report = HtmlReport(title, **report_options)
         report.addTab(self)
         report.save(filename, compress=compress)

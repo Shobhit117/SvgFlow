@@ -148,6 +148,20 @@ axis/label ink, gridlines, legend box) and `FlowStyle`:
 For custom colors or typography, pass `style=SlideStyle(...)` or tweak any
 preset with `SlideStyle.theme("nord", body_size=22, accent_color="#0f766e")`.
 
+To bundle a custom `.ttf` / `.otf` / `.woff` font directly inside the single
+`.html` deck (with zero external font URLs), pass `font=` to `Presentation` (or
+`SlideStyle`, `addSlide`, `addBullets`, `addTextBox`, `addTable`):
+
+```python
+deck = Presentation("Quarterly Review", theme="ocean", font="fonts/Inter-Variable.ttf")
+```
+
+The font is measured directly from the file for bullet/textbox auto-fit, plot
+margins, flow node sizing, and SVG table column widths, and is embedded once in
+the HTML `<head>` as a lossless WOFF `@font-face` data URI (and exposed via
+fontconfig during `deck.export("talk.pdf")`). See
+[Text and fonts](text-and-fonts.md#register-or-pass-custom-ttfotfwoff-fonts).
+
 ## Viewer controls
 
 Opening the saved `.html` file provides a distraction-free stage and compact

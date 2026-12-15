@@ -6,7 +6,7 @@ from .external_figures import ExecutablePaths, import_svg_from_file, tex2svg
 from .html_report import HtmlReport
 from .presentation import SLIDE_THEMES, Presentation, Slide, SlideStyle
 from .tables import TableStyle
-from .text_metrics import available_fonts, register_font, text_width, wrap_text
+from .text_metrics import FontSpec, available_fonts, register_font, text_width, wrap_text
 
 __all__ = [
     "Canvas",
@@ -15,6 +15,7 @@ __all__ = [
     "Figure",
     "Flow",
     "FlowStyle",
+    "FontSpec",
     "HtmlReport",
     "Plot",
     "PlotStyle",
@@ -30,4 +31,4 @@ __all__ = [
     "wrap_text",
 ]
 
-__version__ = "1.3.4"
+__version__ = "1.3.5"

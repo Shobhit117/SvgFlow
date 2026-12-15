@@ -148,9 +148,24 @@ consistent output across viewers, register the actual font files you intend
 to draw. Coverage for non-Latin scripts depends on the selected font; complex
 script shaping and bidirectional layout are not provided by the metric helper.
 
-## Register custom TTF/OTF fonts
+## Register or pass custom TTF/OTF/WOFF fonts
 
-This example requires your own font files at the shown paths:
+You can pass a `.ttf`, `.otf`, `.ttc`, or `.woff` file path directly anywhere a
+`font=` option is accepted (`Canvas`, `Plot`, `PlotStyle`, `Figure`, `Flow`,
+`FlowStyle`, `TableStyle`, `DataFramePlots`, `HtmlReport`, `Slide`,
+`SlideStyle`, `Presentation`, or `addText`):
+
+```python
+from svgflow import HtmlReport, Presentation
+
+# Single-file HTML presentation or report bundling a custom .ttf font inline:
+deck = Presentation("Q4 Review", theme="ocean", font="fonts/Inter-Variable.ttf")
+report = HtmlReport("Forecasting Report", font="fonts/Inter-Variable.ttf")
+```
+
+When a font family ships separate static files for regular, bold, and italic,
+either pass a dictionary of faces to `font=` or register a reusable name with
+`register_font`:
 
 ```python
 from svgflow import Canvas, register_font, text_width
@@ -161,15 +176,15 @@ register_font(
     bold_italic="fonts/ReportSans-BoldItalic.ttf",
     family="Report Sans, sans-serif", embed=True,
 )
-c = Canvas(220, 600)
-c.default_font = "ReportSans"
+c = Canvas(220, 600, font="ReportSans")
 c.addText("Registered font", 300, 80, size=26)
 c.addText("Bold variant", 300, 140, size=22, weight="bold")
 print(text_width("Registered font", 26, font="ReportSans"))
 c.save("custom-font.svg")
 ```
 
-The equivalent canvas convenience API is:
+The equivalent convenience method exists on `Canvas`, `HtmlReport`, and
+`Presentation`:
 
 ```python
 from svgflow import Canvas
@@ -180,17 +195,22 @@ c.addText("Canvas default", 250, 100, size=24)
 c.save("font.svg")
 ```
 
-Registration is **process-wide**: other canvases can use the registry name.
-`make_default=True` changes only that canvas's `default_font`. Re-registering
-a name replaces its entry. Faces are validated immediately. Missing bold or
-italic variants fall back toward regular; a viewer may synthesize a style,
-which can differ from measurement. Supply all used variants for best results.
+Registration is **process-wide**: other canvases, reports, and presentations can
+use the registry name. `make_default=True` changes only that instance's default
+font. Re-registering a name replaces its entry. Faces are validated immediately.
+Missing bold or italic variants fall back toward regular; variable `.ttf` fonts
+containing an OpenType `wght` axis automatically declare their full weight range
+(e.g. `font-weight: 100 900`) in `@font-face` so bold and semibold headings use
+true variable glyph outlines from a single `.ttf` file.
 
-Only used font families are emitted in saved SVG CSS. With `embed=True`,
-file-backed faces are base64-embedded through `@font-face`; saved files can
-be much larger. Built-in Base-14 faces are never embedded. With `embed=False`,
-the browser must find a suitable installed family. Ensure you have the right
-to embed any font you distribute.
+Only used font families are emitted in saved SVG or HTML CSS, and in
+`HtmlReport` and `Presentation` each font is embedded **once** in `<head>`
+regardless of how many plots or slides use it. With `embed=True` (default),
+`.ttf`/`.otf`/`.ttc` faces are losslessly compressed into WOFF 1.0 (`zlib`) and
+base64-encoded inside `@font-face` (typically ~45–55% smaller than raw `.ttf`
+bytes, with zero external dependencies or network requests). Built-in Base-14
+faces are never embedded. With `embed=False`, the viewer must have the font
+installed locally. Ensure you have the right to embed any font you distribute.
 
 Inkscape export handles registered files with a temporary fontconfig
 configuration because Inkscape does not use the embedded CSS in the same

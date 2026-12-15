@@ -18,7 +18,7 @@ from xml.sax.saxutils import escape as xml_escape
 
 import numpy as np
 
-from .text_metrics import DEFAULT_FONT, get_font, is_bold, text_width, wrap_text
+from .text_metrics import DEFAULT_FONT, FontInput, get_font, is_bold, resolve_font, text_width, wrap_text
 
 Number: TypeAlias = int | float | np.number
 Color: TypeAlias = str
@@ -313,11 +313,12 @@ class TableStyle:
         font_size: Number = 14,
         header_size: Number | None = None,
         header_weight: str | Number = "bold",
+        font: FontInput | None = None,
         pad_x: Number = 12,
         pad_y: Number = 7,
         line_height: Number = 1.25,
     ) -> None:
-        """Configure rule mode, fills, line thicknesses, font sizes and cell padding."""
+        """Configure rule mode, fills, line thicknesses, font sizes, font family and cell padding."""
         if lines not in TABLE_LINE_MODES:
             raise ValueError(f"invalid table lines mode {lines!r}; choose from {TABLE_LINE_MODES}")
         self.lines: TableLines = lines
@@ -347,6 +348,7 @@ class TableStyle:
         self.font_size = float(font_size)
         self.header_size = float(font_size if header_size is None else header_size)
         self.header_weight = header_weight
+        self.font: str | None = resolve_font(font)
         self.pad_x = float(pad_x)
         self.pad_y = float(pad_y)
         self.line_height = float(line_height)
@@ -384,6 +386,7 @@ class TableStyle:
             "font_size": self.font_size,
             "header_size": self.header_size,
             "header_weight": self.header_weight,
+            "font": self.font,
             "pad_x": self.pad_x,
             "pad_y": self.pad_y,
             "line_height": self.line_height,
@@ -502,7 +505,7 @@ def render_svg_table(
 ) -> tuple[float, float]:
     """Draw a vector SVG table onto ``canvas`` and return ``(drawn_width, drawn_height)``."""
     st = TableStyle() if style is None else style
-    font = canvas.default_font or DEFAULT_FONT
+    font = resolve_font(st.font) or canvas.default_font or DEFAULT_FONT
     canvas.used_fonts.add(font)
 
     cwidths = _compute_column_widths(table, st, font, width, col_widths)
@@ -798,6 +801,10 @@ def render_html_table(
         f"--sf-tr-alt:{'transparent' if not st.stripe_fill or st.stripe_fill == 'none' else st.stripe_fill}",
         f"--sf-tr-fg:{st.text_color}",
     ]
+    if st.font is not None:
+        resolved_tfont = resolve_font(st.font)
+        if resolved_tfont is not None:
+            wrap_styles.append(f"--sf-tfont:{html.escape(get_font(resolved_tfont).css_family(), quote=True)}")
     if outer_box and st.outer_thickness > 0 and outer_col != "none":
         wrap_styles.append(f"border:{st.outer_thickness}px solid {outer_col}")
         wrap_styles.append(f"border-radius:{rx}px")

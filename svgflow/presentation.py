@@ -32,7 +32,7 @@ from .tables import (
     render_svg_table,
     resolve_table_style,
 )
-from .text_metrics import DEFAULT_FONT, get_font, text_width
+from .text_metrics import DEFAULT_FONT, FontInput, FontSpec, get_font, register_font, resolve_font, text_width
 
 SlideThemeName: TypeAlias = Literal[
     "default",
@@ -330,11 +330,12 @@ class SlideStyle:
         padding: Number = 48,
         wspace: Number = 28,
         hspace: Number = 24,
+        font: FontInput | None = None,
         plot_style: PlotStyle | None = None,
         flow_style: FlowStyle | None = None,
         table_style: TableStyle | None = None,
     ) -> None:
-        """Configure colors, text sizes, grid margins and child plot/flow/table defaults."""
+        """Configure colors, text sizes, default font, grid margins and child plot/flow/table defaults."""
         self.background = background
         self.title_color = title_color
         self.subtitle_color = subtitle_color
@@ -352,6 +353,7 @@ class SlideStyle:
         self.padding = padding
         self.wspace = wspace
         self.hspace = hspace
+        self.font: str | None = resolve_font(font)
         self.plot_style = plot_style if plot_style is not None else PlotStyle.scaled(14)
         self.flow_style = (
             flow_style
@@ -404,18 +406,29 @@ class SlideStyle:
         return f"SlideStyle({args})"
 
 
-def _resolve_style(style: SlideStyle | SlideThemeName | None, theme: SlideThemeName | None = None) -> SlideStyle:
-    """Normalize ``style`` / ``theme`` into a :class:`SlideStyle`."""
+def _resolve_style(
+    style: SlideStyle | SlideThemeName | None,
+    theme: SlideThemeName | None = None,
+    *,
+    font: FontInput | None = None,
+    fallback_font: str | None = None,
+) -> SlideStyle:
+    """Normalize ``style`` / ``theme`` into a :class:`SlideStyle` with resolved ``font`` inheritance."""
     if theme is not None and style is not None:
         raise ValueError("pass either theme or style, not both")
     chosen = theme if theme is not None else style
     if chosen is None:
-        return SlideStyle()
-    if isinstance(chosen, str):
-        return SlideStyle.theme(chosen)  # type: ignore[arg-type]
-    if isinstance(chosen, SlideStyle):
-        return chosen
-    raise TypeError("style must be a SlideStyle, a theme name string, or None")
+        resolved = SlideStyle()
+    elif isinstance(chosen, str):
+        resolved = SlideStyle.theme(chosen)  # type: ignore[arg-type]
+    elif isinstance(chosen, SlideStyle):
+        resolved = chosen
+    else:
+        raise TypeError("style must be a SlideStyle, a theme name string, or None")
+    eff_font = resolve_font(font) if font is not None else (resolved.font if resolved.font is not None else fallback_font)
+    if eff_font != resolved.font:
+        resolved = resolved.copy(font=eff_font)
+    return resolved
 
 
 class Slide(Figure):
@@ -439,6 +452,7 @@ class Slide(Figure):
         subtitle: str | None = None,
         theme: SlideThemeName | None = None,
         style: SlideStyle | SlideThemeName | None = None,
+        font: FontInput | None = None,
         wspace: Number | None = None,
         hspace: Number | None = None,
         padding: Number | None = None,
@@ -453,13 +467,13 @@ class Slide(Figure):
         executables: ExecutablePaths | None = None,
     ) -> None:
         """Create a slide with an optional header band and a ``rows`` x ``cols`` content grid."""
-        s = _resolve_style(style, theme)
+        s = _resolve_style(style, theme, font=font)
         pad = s.padding if padding is None else padding
         ws = s.wspace if wspace is None else wspace
         hs = s.hspace if hspace is None else hspace
         self._validateGridArgs(rows, cols, width_ratios, height_ratios)
 
-        Canvas.__init__(self, height, width, background=s.background, executables=executables)
+        Canvas.__init__(self, height, width, background=s.background, font=s.font, executables=executables)
         self.slide_style = s
         self.style = s.plot_style
         self.tooltips = bool(tooltips)
@@ -584,6 +598,7 @@ class Slide(Figure):
         colspan: int = 1,
         *,
         style: FlowStyle | None = None,
+        font: FontInput | None = None,
         background: Color | None = None,
         caption: str | None = None,
         label: str | None = None,
@@ -597,6 +612,7 @@ class Slide(Figure):
             rowspan,
             colspan,
             style=self.slide_style.flow_style if style is None else style,
+            font=font,
             background=background,
             caption=caption,
             label=label,
@@ -614,6 +630,7 @@ class Slide(Figure):
         box_color: Color | None,
         border: Color | None,
         pad: Number | None,
+        font: str | None = None,
     ) -> tuple[float, float, float, float]:
         """Claim a cell, optionally draw a card box and section heading, and return inner ``(x, y, w, h)``."""
         s = self.slide_style
@@ -641,6 +658,7 @@ class Slide(Figure):
                 anchor="start",
                 baseline="hanging",
                 valign="top",
+                font=font,
                 line_height=1.2,
                 max_width=iw,
             )
@@ -661,6 +679,7 @@ class Slide(Figure):
         size: Number | None = None,
         color: Color | None = None,
         bullet_color: Color | None = None,
+        font: FontInput | None = None,
         line_height: Number | None = None,
         item_gap: Number | None = None,
         auto_fit: bool = True,
@@ -680,7 +699,8 @@ class Slide(Figure):
         list. Returns the y coordinate just below the last bullet.
         """
         s = self.slide_style
-        ix, iy, iw, ih = self._prepareTextCell(row, col, rowspan, colspan, title, card, box_color, border, pad)
+        eff_font = resolve_font(font) or self.default_font
+        ix, iy, iw, ih = self._prepareTextCell(row, col, rowspan, colspan, title, card, box_color, border, pad, font=eff_font)
         req_size = float(s.body_size if size is None else size)
         fg = s.text_color if color is None else color
         bcol = s.accent_color if bullet_color is None else bullet_color
@@ -706,7 +726,7 @@ class Slide(Figure):
                     label, children = entry
                 else:
                     label, children = entry, ()
-                lines = self._textLines(label, cur_sz, self.default_font, False, False, avail_w)
+                lines = self._textLines(label, cur_sz, eff_font, False, False, avail_w)
                 bh = len(lines) * lh * cur_sz
                 step_g = 0.55 * g if children else g
                 total += bh + step_g
@@ -746,7 +766,7 @@ class Slide(Figure):
                     label, children = entry
                 else:
                     label, children = entry, ()
-                lines = self._textLines(label, cur_size, self.default_font, False, False, avail_w)
+                lines = self._textLines(label, cur_size, eff_font, False, False, avail_w)
                 marker_y = cur_y + 0.38 * cur_size
                 r = max(2.2, 0.16 * cur_size if depth == 0 else 0.13 * cur_size)
                 if depth == 0:
@@ -762,6 +782,7 @@ class Slide(Figure):
                     anchor="start",
                     baseline="hanging",
                     valign="top",
+                    font=eff_font,
                     line_height=lh,
                 )
                 cur_y += bh + (0.55 * gap if children else gap)
@@ -783,6 +804,7 @@ class Slide(Figure):
         size: Number | None = None,
         color: Color | None = None,
         weight: str | Number | None = None,
+        font: FontInput | None = None,
         align: Literal["left", "center", "right"] = "left",
         valign: Literal["top", "center", "bottom"] = "top",
         line_height: Number | None = None,
@@ -801,7 +823,8 @@ class Slide(Figure):
         the available cell height. Returns ``(max_line_width, total_text_height)``.
         """
         s = self.slide_style
-        ix, iy, iw, ih = self._prepareTextCell(row, col, rowspan, colspan, title, card, box_color, border, pad)
+        eff_font = resolve_font(font) or self.default_font
+        ix, iy, iw, ih = self._prepareTextCell(row, col, rowspan, colspan, title, card, box_color, border, pad, font=eff_font)
         req_size = float(s.body_size if size is None else size)
         fg = s.text_color if color is None else color
         lh = float(s.line_height if line_height is None else line_height)
@@ -814,7 +837,7 @@ class Slide(Figure):
 
         def layout_at(sz: float) -> tuple[list[list[str]], float, float]:
             """Wrap ``expanded`` paragraphs at ``sz`` and return ``(blocks, gap, total_h)``."""
-            blocks = [self._textLines(p, sz, self.default_font, bold, False, iw) for p in expanded]
+            blocks = [self._textLines(p, sz, eff_font, bold, False, iw) for p in expanded]
             pg = 0.55 * sz
             th = sum(len(b) * lh * sz for b in blocks) + pg * max(len(blocks) - 1, 0)
             return blocks, pg, th
@@ -856,6 +879,7 @@ class Slide(Figure):
                 anchor=anchor,
                 baseline="hanging",
                 valign="top",
+                font=eff_font,
                 line_height=lh,
             )
             max_w = max(max_w, bw)
@@ -1108,6 +1132,7 @@ class Slide(Figure):
         header_line: bool | None = None,
         font_size: Number | None = None,
         header_size: Number | None = None,
+        font: FontInput | None = None,
         pad_x: Number | None = None,
         pad_y: Number | None = None,
         bold_rows: Sequence[int] | None = None,
@@ -1125,7 +1150,8 @@ class Slide(Figure):
         presentation ``numbering`` mode.
         """
         s = self.slide_style
-        ix, iy, iw, ih = self._prepareTextCell(row, col, rowspan, colspan, title, card, box_color, border, pad)
+        resolved_tfont = resolve_font(font)
+        ix, iy, iw, ih = self._prepareTextCell(row, col, rowspan, colspan, title, card, box_color, border, pad, font=resolved_tfont)
         prefix, body = self._allocateItemCaption("table", caption, label, numbered)
         norm = normalize_table(
             data,
@@ -1159,6 +1185,7 @@ class Slide(Figure):
                 "header_line": header_line,
                 "font_size": font_size,
                 "header_size": header_size,
+                "font": resolved_tfont,
                 "pad_x": pad_x,
                 "pad_y": pad_y,
             },
@@ -1205,10 +1232,10 @@ class Slide(Figure):
 # --------------------------------------------------------------------------- #
 
 _DECK_CSS = """
-:root { --stage:#1e293b; --bar:#0f172a; --fg:#f8fafc; --muted:#94a3b8; --line:#334155; --accent:#3b82f6; }
+:root { --sf-font: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; --stage:#1e293b; --bar:#0f172a; --fg:#f8fafc; --muted:#94a3b8; --line:#334155; --accent:#3b82f6; }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html, body { height: 100%; margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background: var(--stage); color: var(--fg); overflow: hidden; }
+html, body { height: 100%; margin: 0; font-family: var(--sf-font); background: var(--stage); color: var(--fg); overflow: hidden; }
 body { display: flex; flex-direction: column; }
 .sf-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 18px 24px; container-type: size; overflow: hidden; }
 .sf-deck { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
@@ -1326,7 +1353,7 @@ _DECK_JS = r"""
     ":root { --bg:#0b1120; --panel:#111827; --card:#1e293b; --line:#334155; --fg:#f8fafc; --muted:#94a3b8; --accent:#3b82f6; }",
     "* { box-sizing: border-box; }",
     "[hidden] { display: none !important; }",
-    "html, body { height: 100%; margin: 0; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background: var(--bg); color: var(--fg); overflow: hidden; }",
+    "html, body { height: 100%; margin: 0; font-family: var(--sf-font, system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif); background: var(--bg); color: var(--fg); overflow: hidden; }",
     "body { display: flex; flex-direction: column; }",
     ".sfp-top { height: 52px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 16px; background: var(--panel); border-bottom: 1px solid var(--line); user-select: none; }",
     ".sfp-grp { display: flex; align-items: center; gap: 7px; }",
@@ -1614,6 +1641,8 @@ _DECK_JS = r"""
 
     var st = pel("style", null, PRESENTER_CSS);
     d.head.appendChild(st);
+    var rootFont = getComputedStyle(document.documentElement).getPropertyValue("--sf-font").trim();
+    if (rootFont) d.documentElement.style.setProperty("--sf-font", rootFont);
     var srcFonts = document.getElementById("sf-fonts");
     if (srcFonts && srcFonts.textContent.trim()) {
       d.head.appendChild(pel("style", null, srcFonts.textContent));
@@ -2068,6 +2097,7 @@ class Presentation:
         width: Number | None = None,
         theme: SlideThemeName | None = None,
         style: SlideStyle | SlideThemeName | None = None,
+        font: FontInput | None = None,
         footer: str | None = None,
         slide_numbers: bool = True,
         tooltips: bool = True,
@@ -2087,7 +2117,7 @@ class Presentation:
         self.subtitle = subtitle
         self.height = height
         self.width = width
-        self.style = _resolve_style(style, theme)
+        self.style = _resolve_style(style, theme, font=font)
         self.footer = footer
         self.slide_numbers = bool(slide_numbers)
         self.tooltips = bool(tooltips)
@@ -2096,6 +2126,42 @@ class Presentation:
         self.executables = executables
         self._slides: list[tuple[str | None, Canvas]] = []
         self._toc_specs: list[_TocSlideSpec] = []
+
+    @property
+    def font(self) -> str | None:
+        """Default registered font name applied across slides and presentation UI (or ``None``)."""
+        return self.style.font
+
+    def registerFont(
+        self,
+        name: str,
+        regular: str | os.PathLike[str],
+        bold: str | os.PathLike[str] | None = None,
+        italic: str | os.PathLike[str] | None = None,
+        bold_italic: str | os.PathLike[str] | None = None,
+        *,
+        family: str | None = None,
+        embed: bool = True,
+        make_default: bool = False,
+    ) -> FontSpec:
+        """Register a TTF/OTF/WOFF font and optionally set it as this presentation's default font."""
+        spec = register_font(name, regular, bold, italic, bold_italic, family=family, embed=embed)
+        if make_default:
+            self.style = self.style.copy(font=spec.name)
+        return spec
+
+    def _slideStyle(
+        self,
+        style: SlideStyle | SlideThemeName | None,
+        theme: SlideThemeName | None,
+        font: FontInput | None,
+    ) -> SlideStyle:
+        """Resolve per-slide ``style``/``theme``/``font`` inheriting from ``self.style``."""
+        if style is not None or theme is not None:
+            return _resolve_style(style, theme, font=font, fallback_font=self.style.font)
+        if font is not None:
+            return self.style.copy(font=resolve_font(font))
+        return self.style
 
     @property
     def slides(self) -> list[Canvas]:
@@ -2133,6 +2199,7 @@ class Presentation:
         notes: str | Sequence[str] | None = None,
         theme: SlideThemeName | None = None,
         style: SlideStyle | SlideThemeName | None = None,
+        font: FontInput | None = None,
     ) -> Slide | None:
         """Start a new numbered section for TOC slides, cross-references and section-scoped numbering.
 
@@ -2152,7 +2219,7 @@ class Presentation:
         )
         if not divider:
             return None
-        s = self.style if (style is None and theme is None) else _resolve_style(style, theme)
+        s = self._slideStyle(style, theme, font)
         slide = Slide(
             self.height,
             self.width,
@@ -2252,6 +2319,7 @@ class Presentation:
         notes: str | Sequence[str] | None = None,
         theme: SlideThemeName | None = None,
         style: SlideStyle | SlideThemeName | None = None,
+        font: FontInput | None = None,
     ) -> Slide:
         """Append a LaTeX Beamer-style Table of Contents slide populated from all sections.
 
@@ -2261,7 +2329,7 @@ class Presentation:
         :meth:`addSection` to highlight the active section and dim the others.
         In the HTML viewer, clicking any TOC row jumps directly to that slide.
         """
-        s = self.style if (style is None and theme is None) else _resolve_style(style, theme)
+        s = self._slideStyle(style, theme, font)
         foot = self.footer if footer is None else (footer or None)
         slide = Slide(
             self.height,
@@ -2437,6 +2505,7 @@ class Presentation:
         show_slide_number: bool = False,
         theme: SlideThemeName | None = None,
         style: SlideStyle | SlideThemeName | None = None,
+        font: FontInput | None = None,
     ) -> Slide:
         """Append and return a centered title or section-divider slide.
 
@@ -2444,7 +2513,7 @@ class Presentation:
         used. ``meta`` adds an optional author/date line below the subtitle;
         ``notes`` attaches private speaker notes for the Presenter Console (``P``).
         """
-        s = self.style if (style is None and theme is None) else _resolve_style(style, theme)
+        s = self._slideStyle(style, theme, font)
         main_title = self.title if title is None else title
         sub = (self.subtitle if title is None else None) if subtitle is None else subtitle
 
@@ -2554,6 +2623,7 @@ class Presentation:
         numbered: bool | None = None,
         theme: SlideThemeName | None = None,
         style: SlideStyle | SlideThemeName | None = None,
+        font: FontInput | None = None,
         tooltips: bool | None = None,
     ) -> Slide:
         """Create, append and return a :class:`Slide` (or wrap an existing ``canvas``).
@@ -2575,7 +2645,7 @@ class Presentation:
             self._slides.append((canvas.title, canvas))
             return canvas
 
-        s = self.style if (style is None and theme is None) else _resolve_style(style, theme)
+        s = self._slideStyle(style, theme, font)
         foot = self.footer if footer is None else (footer or None)
         slide = Slide(
             self.height,
@@ -2607,6 +2677,8 @@ class Presentation:
     def _payload(self, compress: bool = False) -> tuple[dict[str, Any], set[str]]:
         """Serialize every slide to ID-uniquified inline SVG and collect used fonts."""
         slides, fonts = [], set()
+        if self.style.font is not None:
+            fonts.add(self.style.font)
         for i, (label, canvas) in enumerate(self._slides):
             svg, used = canvas._svgDocument(embed_fonts=False)
             fonts |= used
@@ -2635,7 +2707,7 @@ class Presentation:
             raise ValueError("the presentation has no slides; call addTitleSlide or addSlide first")
         payload, fonts = self._payload(compress)
         print_page = f"\n@media print {{ @page {{ size: {self.width}px {self.height}px; margin: 0; }} }}\n"
-        return build_html_page(self.title, _DECK_CSS + print_page, fonts, _DECK_BODY, payload, _DECK_JS)
+        return build_html_page(self.title, _DECK_CSS + print_page, fonts, _DECK_BODY, payload, _DECK_JS, page_font=self.style.font)
 
     def save(self, filename: str | os.PathLike[str], *, compress: bool = True) -> None:
         """Write :meth:`toHtml` to a UTF-8 ``.html`` file (parent directories must exist).

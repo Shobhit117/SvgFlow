@@ -90,7 +90,7 @@ scrolling, and a direct **Jump to tab** drop-down appear automatically.
 | `kind` | `"line"` (default), `"scatter"`, `"line+markers"`, `"step"`, `"bar"` (grouped when there are several `y`), or `"bubble"` (requires `size="col"`) |
 | `size`, `size_range` | Column controlling circle area when `kind="bubble"`, and `(r_min, r_max)` marker radius range (default `(4.5, 22.0)`) |
 | `sliders` | `False` (default), `True` (all numeric controlled keys get slider bars), or column name(s) `["a", "b"]` |
-| `width`, `height`, `theme`, `style` | SVG size, preset name (any `PlotStyle.themes()` or `SlideStyle.themes()`, including dark `"midnight"`, `"carbon"`, `"dracula"`), or custom `PlotStyle` |
+| `width`, `height`, `theme`, `style`, `font` | SVG size, preset name (any `PlotStyle.themes()` or `SlideStyle.themes()`, including dark `"midnight"`, `"carbon"`, `"dracula"`), custom `PlotStyle`, or custom font (registered name, `.ttf`/`.otf`/`.woff` file path, or face dict) |
 | `title` | `None` = automatic (the keys the menus do not show), `""`, a format string such as `"{region}: {product}"`, or `callable(key_dict)` |
 | `xlabel`, `ylabel` | Axis labels; default to the column names (pass `""` for none) |
 | `sharex`, `sharey`, `x_range`, `y_range` | Common or explicit axis ranges |
@@ -194,6 +194,14 @@ report.save("q4_report.html")
   `addSubsection`), while staying hidden on pure `DataFramePlots` dashboards.
   Pass `toc=True` to list sections across all tabs at once, `toc=False` to
   disable the sidebar, or `toc_title="..."` to rename its heading.
+- **Bundled custom `.ttf` fonts**: pass `font="fonts/MyFont.ttf"` (or a
+  registered font name from `register_font`, or a `{"regular": ..., "bold": ...}`
+  dict) to `HtmlReport(..., font=...)` to bundle the font inline as a compressed
+  WOFF `@font-face` data URI inside the single `.html` file. Report headings,
+  prose, captions, TOC, controls, tooltips, native HTML tables, and any
+  `DataFramePlots` tabs without their own `font=` override automatically use it;
+  individual tables can also set `addTable(..., font=...)`. See
+  [Text and fonts](text-and-fonts.md#register-or-pass-custom-ttfotfwoff-fonts).
 
 ## Size and limits
 

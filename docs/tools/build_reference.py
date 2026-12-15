@@ -23,7 +23,7 @@ GROUPS = {
     "helpers": ("Fonts and external helpers", "composition-and-export.md", [
         svgflow.ExecutablePaths, svgflow.available_fonts, svgflow.register_font,
         svgflow.text_width, svgflow.wrap_text, svgflow.import_svg_from_file,
-        svgflow.tex2svg, metrics.FontSpec, metrics.get_font, metrics.is_bold,
+        svgflow.tex2svg, svgflow.FontSpec, metrics.resolve_font, metrics.get_font, metrics.is_bold,
         metrics.is_italic, external.uniquify_svg_ids, inkscape.find_base_fontconfig,
         inkscape.build_fontconfig, inkscape.inkscape_font_env,
     ]),
@@ -128,6 +128,7 @@ def render_all():
     "| `SlideThemeName` | " + ", ".join(f"`'{k}'`" for k in svgflow.SLIDE_THEMES) + " |\n"
     "| `SlideAspect` | `'16:9'`, `'4:3'`, `'16:10'` |\n"
                   "| `NodeShape` | Shape tuple; see [flow guide](../flow-diagrams.md) |\n"
+                  "| `FontInput` | Registered font `str`, `.ttf`/`.otf`/`.ttc`/`.woff` file path, `FontSpec`, or face `dict`; see [text guide](../text-and-fonts.md) |\n"
                   "| `TooltipSpec` | `bool`, format `str`, `Sequence[str]`, `Callable`, or `None`; see [plotting guide](../plotting.md) |\n"]
         for obj in objects:
             parts.append(entry(obj, obj.__name__))
@@ -146,7 +147,7 @@ def render_all():
                 target = getattr(obj, name) if isinstance(value, classmethod) else value
                 parts.append(entry(target, f"{obj.__name__}.{name}"))
         if key == "helpers":
-            parts += ["`FontSpec`, `get_font`, the weight/style interpreters, ID rewriter "
+            parts += ["`resolve_font`, `get_font`, the weight/style interpreters, ID rewriter "
                       "and fontconfig helpers are supporting APIs imported from their modules. "
                       "Other entries on this page are package-level exports.\n"]
         rendered[f"docs/api/{key}.md"] = "\n".join(parts)

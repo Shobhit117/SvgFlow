@@ -43,6 +43,22 @@ python -m pip install svgflow
 - **Requirements**: Python 3.10+ and NumPy 1.23+ (pure-Python font metrics built in; no other Python packages required).
 - **Optional external tools**: [Inkscape](https://inkscape.org/) for PNG/PDF raster/vector export; `pdflatex` + Inkscape/`dvisvgm`/`pdf2svg` for LaTeX math labels.
 
+### AI Coding Agents (`SKILL.md` Included)
+
+`svgflow` ships with a built-in `SKILL.md` (+ progressive-disclosure `references/`) so coding agents (Antigravity, Claude Code, Cursor, Codex) can generate publication-grade `HtmlReport`s, `DataFramePlots`, `Flow` diagrams, and `Presentation` decks in a single lookup without reading library source files:
+
+```bash
+# Install into the current workspace (.agents/skills/svgflow/):
+python -m svgflow --install-skill
+
+# Or install globally once for all projects on your machine:
+python -m svgflow --install-skill --global --agent antigravity   # ~/.gemini/config/skills/svgflow/
+python -m svgflow --install-skill --global --agent claude        # ~/.claude/skills/svgflow/
+
+# Or print the bundled guide directly to stdout:
+python -m svgflow --skill
+```
+
 ---
 
 ## Quick Examples

@@ -9,6 +9,8 @@
 !/svgflow/
 /svgflow/*
 !/svgflow/*.py
+!/svgflow/skill/
+!/svgflow/skill/**
 !/tests/
 !/tests/*.py
 !/docs/

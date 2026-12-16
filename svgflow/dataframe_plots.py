@@ -25,7 +25,7 @@ from .text_metrics import DEFAULT_FONT, FontInput, resolve_font, text_width, wra
 PlotKind = Literal["line", "scatter", "line+markers", "step", "bar", "bubble"]
 PLOT_KINDS = ("line", "scatter", "line+markers", "step", "bar", "bubble")
 MISSING_LABEL = "(missing)"
-_BUILTIN_TIP_VARS = {"x", "y", "series", "x_label", "y_label"}
+_BUILTIN_TIP_VARS = {"x", "y", "y_start", "series", "x_label", "y_label", "y_start_label"}
 
 _EPOCH = _dt.datetime(1970, 1, 1)
 _EPOCH_UTC = _dt.datetime(1970, 1, 1, tzinfo=_dt.timezone.utc)
@@ -153,13 +153,12 @@ def _sort_key(v: Any) -> tuple[int, Any]:
 # --------------------------------------------------------------------------- #
 
 def _nice_step(span: float, target: int) -> float:
-    """Smallest 1/2/2.5/5 x 10^k step giving at most about ``target`` intervals."""
-    raw = span / max(target, 1)
+    """1/2/2.5/5 x 10^k step whose interval count across ``span`` is closest to ``target``."""
+    t = max(target, 1)
+    raw = span / t
     mag = 10.0 ** math.floor(math.log10(raw))
-    for mult in (1.0, 2.0, 2.5, 5.0, 10.0):
-        if raw <= mult * mag * (1 + 1e-9):
-            return mult * mag
-    return 10.0 * mag
+    candidates = [m * mag for m in (0.5, 1.0, 2.0, 2.5, 5.0, 10.0)]
+    return min(candidates, key=lambda s: (abs(span / s - t), -s))
 
 
 def _format_tick(v: float, step: float) -> str:
@@ -172,10 +171,28 @@ def _format_tick(v: float, step: float) -> str:
     return "0" if label.strip("-0.") == "" else label
 
 
+def _format_bound_tick(v: float, ticks: Sequence[tuple[float, str]], span: float) -> str:
+    """Format an explicit axis bound (such as ``ylo`` at the origin) to harmonize with ``ticks``."""
+    v = 0.0 if abs(v) <= 1e-12 * max(span, 1e-30) else v
+    step_est = abs(ticks[1][0] - ticks[0][0]) if len(ticks) >= 2 else (span / 5.0 if span > 0 else 1.0)
+    step_exp = math.floor(math.log10(step_est))
+    mantissa = step_est / (10.0 ** step_exp)
+    step_dec = max(0, int(-step_exp) + (1 if abs(mantissa - 2.5) < 1e-6 else 0))
+    if abs(v - round(v, step_dec)) <= 1e-9 * max(1.0, abs(v)):
+        return _format_tick(v, step_est)
+    max_dec = step_dec + 2
+    if abs(v) >= 1e7 or max_dec > 6:
+        return f"{v:.6g}"
+    label = f"{round(v, max_dec):.{max_dec}f}".rstrip("0").rstrip(".")
+    return "0" if label in ("", "-0") else label
+
+
 def nice_axis(lo: float, hi: float, target: int = 6, *, include_zero: bool = False, snap: bool = True) -> tuple[float, float, list[tuple[float, str]]]:
     """Return ``(lo, hi, ticks)`` for a numeric axis with round tick values.
 
     ``snap=True`` widens the range to the nearest tick on each side.
+    ``snap=False`` keeps ``(lo, hi)`` fixed and picks a ``1/2/2.5/5 x 10^k`` step
+    that preserves tick density near ``target`` and favors endpoint alignment.
     Degenerate (single-value) ranges are widened symmetrically.
     """
     if include_zero:
@@ -183,7 +200,45 @@ def nice_axis(lo: float, hi: float, target: int = 6, *, include_zero: bool = Fal
     if hi - lo <= 1e-12 * max(1.0, abs(lo), abs(hi)):
         pad = abs(lo) * 0.1 or 1.0
         lo, hi = lo - pad, hi + pad
-    step = _nice_step(hi - lo, target)
+    span = hi - lo
+    t = max(target, 1)
+    raw = span / t
+    base_exp = math.floor(math.log10(raw))
+    mult_pen = {1.0: 0.0, 2.0: 0.05, 5.0: 0.10, 2.5: 0.20}
+    best_score: float | None = None
+    step = _nice_step(span, t)
+    for exp in (base_exp - 1, base_exp, base_exp + 1):
+        mag = 10.0 ** exp
+        for mult in (1.0, 2.0, 2.5, 5.0):
+            s = mult * mag
+            if snap:
+                slo = math.floor(lo / s + 1e-9) * s
+                shi = math.ceil(hi / s - 1e-9) * s
+                n_int = max(1, round((shi - slo) / s))
+                diff = n_int - t
+                err = abs(diff) * 1.35 if diff < 0 else float(diff)
+                if t >= 2 and n_int < 2:
+                    err += 10.0
+                waste = ((shi - slo) - span) / span
+                score = err + 0.15 * waste + mult_pen[mult]
+            else:
+                k0_c = math.ceil(lo / s - 1e-9)
+                k1_c = math.floor(hi / s + 1e-9)
+                n_ticks = max(0, k1_c - k0_c + 1)
+                want = t + 1
+                diff = n_ticks - want
+                err = abs(diff) * 1.35 if diff < 0 else float(diff) * 0.9
+                if n_ticks < 2:
+                    err += 20.0 + (2 - n_ticks) * 10.0
+                elif t >= 3 and n_ticks < 3:
+                    err += 5.0
+                lo_hit = n_ticks > 0 and abs(k0_c * s - lo) <= 1e-9 * max(1.0, abs(lo), s)
+                hi_hit = n_ticks > 0 and abs(k1_c * s - hi) <= 1e-9 * max(1.0, abs(hi), s)
+                bonus = (0.45 if lo_hit else 0.0) + (0.25 if hi_hit else 0.0)
+                score = err - bonus + mult_pen[mult]
+            if best_score is None or score < best_score:
+                best_score = score
+                step = s
     if snap:
         lo = math.floor(lo / step + 1e-9) * step
         hi = math.ceil(hi / step - 1e-9) * step
@@ -268,7 +323,9 @@ class DataFramePlots:
     controlled key columns for slider bars.
 
     Built-in ``kind`` values are ``"line"``, ``"scatter"``,
-    ``"line+markers"``, ``"step"``, ``"bar"`` (grouped for several y columns)
+    ``"line+markers"``, ``"step"``, ``"bar"`` (grouped for several y columns;
+    pass ``y_start`` as a column name, finite scalar baseline or per-series
+    sequence of column names/scalars/``None`` for floating or range bars)
     and ``"bubble"`` (variable-size circle scatter using ``size="col"``).
     The x column may hold numbers, dates/datetimes or categories (anything else,
     shown in order of first appearance). Missing y values break lines into
@@ -296,6 +353,7 @@ class DataFramePlots:
         keys: str | Sequence[str] = (),
         x: str | None = None,
         y: str | Sequence[str] | None = None,
+        y_start: str | float | Sequence[str | float | None] | None = None,
         size: str | None = None,
         size_range: tuple[float, float] = (4.5, 22.0),
         dropdowns: int | None = None,
@@ -345,6 +403,8 @@ class DataFramePlots:
             raise ValueError(f"unknown kind {kind!r}; choose one of {PLOT_KINDS}")
         if kind == "bubble" and size is None:
             raise ValueError("kind='bubble' requires a size column name (pass size='...')")
+        self.y_start = y_start
+        self._y_starts = self._resolveYStarts(y_start, kind, render is not None)
         self.size = size
         self.size_range = (float(size_range[0]), float(size_range[1]))
         if columns is not None and columns < 1:
@@ -383,8 +443,9 @@ class DataFramePlots:
         if render is not None or callable(self.tooltips):
             needed = None
         else:
+            y_start_cols = [s for s in self._y_starts if isinstance(s, str)]
             size_cols = [size] if size is not None else []
-            needed = list(dict.fromkeys(self.keys + [x] + self.y + size_cols + self._tip_extra_cols))
+            needed = list(dict.fromkeys(self.keys + [x] + self.y + y_start_cols + size_cols + self._tip_extra_cols))
         self._columns = _table_columns(data, needed)
         self._global_size_norm: tuple[float, float] | None = None
         if self.size is not None and self.size in self._columns:
@@ -394,6 +455,47 @@ class DataFramePlots:
         self._nrows = len(next(iter(self._columns.values()), []))
         self.sliders = self._resolveSliders(sliders)
         self._groups = self._group()
+
+    def _resolveYStarts(
+        self,
+        y_start: str | float | Sequence[str | float | None] | None,
+        kind: str,
+        has_custom_render: bool,
+    ) -> list[str | float | None]:
+        """Validate ``y_start`` and return one start spec (column name, float, or ``None``) per ``y`` series."""
+        if has_custom_render or y_start is None:
+            return [None] * len(self.y)
+        if kind != "bar":
+            raise ValueError("y_start is only supported when kind='bar'")
+
+        def norm_one(item: Any) -> str | float | None:
+            """Normalize a single series start entry into a column name, finite float, or ``None``."""
+            if item is None:
+                return None
+            if isinstance(item, str):
+                return item
+            s_val = _scalar(item)
+            if _is_number(s_val):
+                f = float(s_val)
+                if not math.isfinite(f):
+                    raise ValueError("y_start numeric baseline must be finite")
+                return f
+            raise TypeError("y_start entries must be column names, finite numbers, or None")
+
+        if isinstance(y_start, str) or _is_number(_scalar(y_start)):
+            resolved = [norm_one(y_start)] * len(self.y)
+        elif isinstance(y_start, Sequence) and not isinstance(y_start, (str, bytes)):
+            items = list(y_start)
+            if len(items) != len(self.y):
+                raise ValueError(f"y_start sequence length ({len(items)}) must match y series count ({len(self.y)})")
+            resolved = [norm_one(it) for it in items]
+        else:
+            raise TypeError("y_start must be a column name, finite number, sequence matching y, or None")
+
+        y_start_cols = [s for s in resolved if isinstance(s, str)]
+        if set(y_start_cols) & set(self.keys):
+            raise ValueError("x, y and y_start columns must not also be key columns")
+        return resolved
 
     @staticmethod
     def _parseTooltipsSpec(tooltips: Any) -> tuple[list[str], int]:
@@ -443,12 +545,27 @@ class DataFramePlots:
         x_lbl = self._tooltipValueLabel(raw_x)
         y_lbl = self._tooltipValueLabel(raw_y)
         hdr = series_name if len(self.y) > 1 else None
+        start_spec = self._y_starts[series_idx] if series_idx < len(self._y_starts) else None
+        raw_y0: Any = None
+        y0_lbl = ""
+        start_line: str | None = None
+        if isinstance(start_spec, str):
+            raw_y0 = self._columns[start_spec][row_idx]
+            y0_lbl = self._tooltipValueLabel(raw_y0)
+            start_line = f"{start_spec}: {y0_lbl}"
+        elif start_spec is not None:
+            raw_y0 = start_spec
+            y0_lbl = self._tooltipValueLabel(raw_y0)
+            start_line = f"y_start: {y0_lbl}"
 
         if self.tooltips is True:
-            base_tip = f"{self.x}: {x_lbl}\n{series_name}: {y_lbl}"
+            parts = [f"{self.x}: {x_lbl}"]
+            if start_line is not None:
+                parts.append(start_line)
+            parts.append(f"{series_name}: {y_lbl}")
             if self.size is not None and self.size in self._columns:
-                base_tip += f"\n{self.size}: {self._tooltipValueLabel(self._columns[self.size][row_idx])}"
-            return (hdr, base_tip)
+                parts.append(f"{self.size}: {self._tooltipValueLabel(self._columns[self.size][row_idx])}")
+            return (hdr, "\n".join(parts))
         if isinstance(self.tooltips, str):
             ctx: dict[str, Any] = {
                 name: (MISSING_LABEL if col[row_idx] is None else col[row_idx])
@@ -458,6 +575,10 @@ class DataFramePlots:
             ctx["y"] = MISSING_LABEL if raw_y is None else raw_y
             ctx["x_label"] = x_lbl
             ctx["y_label"] = y_lbl
+            if "y_start" not in self._columns:
+                ctx["y_start"] = MISSING_LABEL if raw_y0 is None else raw_y0
+            if "y_start_label" not in self._columns:
+                ctx["y_start_label"] = MISSING_LABEL if raw_y0 is None else y0_lbl
             if "series" not in self._columns:
                 ctx["series"] = series_name
             return (None, self.tooltips.format(**ctx))
@@ -465,6 +586,8 @@ class DataFramePlots:
             row_dict: dict[str, Any] = {name: col[row_idx] for name, col in self._columns.items()}
             row_dict.setdefault("x", raw_x)
             row_dict.setdefault("y", raw_y)
+            if start_spec is not None:
+                row_dict.setdefault("y_start", raw_y0)
             row_dict.setdefault("series", series_name)
             res = self.tooltips(row_dict, series_name) if self._tip_callable_arity == 2 else self.tooltips(row_dict)
             if res is None or res is False:
@@ -472,9 +595,15 @@ class DataFramePlots:
             if isinstance(res, tuple) and len(res) == 2:
                 return (None if res[0] is None else str(res[0]), str(res[1]))
             return (None, str(res))
-        lines = [f"{self.x}: {x_lbl}", f"{series_name}: {y_lbl}"]
+        lines = [f"{self.x}: {x_lbl}"]
+        if start_line is not None:
+            lines.append(start_line)
+        lines.append(f"{series_name}: {y_lbl}")
+        skip_cols = {self.x, series_name}
+        if isinstance(start_spec, str):
+            skip_cols.add(start_spec)
         for col_name in self._tip_extra_cols:
-            if col_name != self.x and col_name != series_name:
+            if col_name not in skip_cols:
                 lines.append(f"{col_name}: {self._tooltipValueLabel(self._columns[col_name][row_idx])}")
         return (hdr, "\n".join(lines))
 
@@ -581,17 +710,50 @@ class DataFramePlots:
             f = float(v)
             return f if math.isfinite(f) else None
 
+        ystart_sources: list[list[Any] | float | None] = [
+            self._columns[s] if isinstance(s, str) else s for s in self._y_starts
+        ]
+
+        def bar_pair(j: int, row_i: int) -> tuple[float | None, float | None]:
+            """Return ``(y_end, y_start)`` for series ``j`` at ``row_i`` (``(None, None)`` when unplottable)."""
+            yv = ynum(ycols[j][row_i])
+            if yv is None:
+                return (None, None)
+            src = ystart_sources[j]
+            if src is None:
+                return (yv, None)
+            if isinstance(src, float):
+                return (yv, src)
+            y0 = ynum(src[row_i])
+            return (None, None) if y0 is None else (yv, y0)
+
         series_per_group = []
         for idx in self._groups.values():
-            pts = [(xnum(xcol[i]), [ynum(c[i]) for c in ycols], i) for i in idx]
-            pts = [p for p in pts if p[0] is not None]
+            pts = []
+            for i in idx:
+                xv = xnum(xcol[i])
+                if xv is None:
+                    continue
+                pairs = [bar_pair(j, i) for j in range(len(ycols))]
+                pts.append((xv, [pr[0] for pr in pairs], i, [pr[1] for pr in pairs]))
             if self.sort_x and x_kind != "category":
                 pts.sort(key=lambda p: p[0])
             series_per_group.append(pts)
 
         def extent(groups: list, axis: str) -> tuple[float, float] | None:
             """Data min/max over ``groups`` along ``axis``, or None without data."""
-            vals = [p[0] for g in groups for p in g] if axis == "x" else [y for g in groups for p in g for y in p[1] if y is not None]
+            if axis == "x":
+                vals = [p[0] for g in groups for p in g]
+            else:
+                vals = [
+                    v
+                    for g in groups
+                    for p in g
+                    for y_end, y_base in zip(p[1], p[3])
+                    if y_end is not None
+                    for v in (y_end, y_base)
+                    if v is not None
+                ]
             return (min(vals), max(vals)) if vals else None
 
         shared_x = extent(series_per_group, "x") if self.sharex else None
@@ -622,11 +784,12 @@ class DataFramePlots:
         is_bar = self.kind == "bar"
 
         # ---- x axis
+        x_target = max(2, round(approx_w / 85))
         if self.x_range is not None:
             xlo, xhi = map(float, self.x_range)
-            xticks = nice_axis(xlo, xhi, max(2, int(approx_w / 90)), snap=False)[2] if x_kind == "number" else []
+            xticks = nice_axis(min(xlo, xhi), max(xlo, xhi), x_target, snap=False)[2] if x_kind == "number" else []
         elif x_kind == "number":
-            xlo, xhi, xticks = nice_axis(*xext, max(2, int(approx_w / 90)), snap=False)
+            xlo, xhi, xticks = nice_axis(*xext, x_target, snap=False)
         elif x_kind == "datetime":
             xlo, xhi = xext
             if xhi - xlo < 1:
@@ -641,12 +804,12 @@ class DataFramePlots:
             gap = min((b - a for a, b in zip(unique, unique[1:])), default=(xhi - xlo) or 1.0)
             xlo, xhi = min(xlo, unique[0] - gap / 2), max(xhi, unique[-1] + gap / 2)
             if x_kind == "number":
-                xticks = [t for t in nice_axis(xlo, xhi, max(2, int(approx_w / 90)), snap=False)[2]]
+                xticks = list(nice_axis(xlo, xhi, x_target, snap=False)[2])
         if x_kind == "datetime":
             xticks = datetime_ticks(xlo, xhi, max(2, int(approx_w / (sample_w + 30))))
-            xticks = [t for t in xticks if xlo <= t[0] <= xhi]
+            xticks = [t for t in xticks if min(xlo, xhi) <= t[0] <= max(xlo, xhi)]
         if x_kind == "category":
-            first, last = math.ceil(xlo), math.floor(xhi)
+            first, last = math.ceil(min(xlo, xhi)), math.floor(max(xlo, xhi))
             shown = [(float(i), _truncate(categories[i])) for i in range(max(first, 0), min(last, len(categories) - 1) + 1)]
             widest = max((text_width(lbl, s.tick_size, eff_font) for _, lbl in shown), default=0.0)
             slot = approx_w / max(len(shown), 1)
@@ -659,12 +822,21 @@ class DataFramePlots:
             xticks = shown[::every]
 
         # ---- y axis
+        y_target = max(2, round(approx_h / 46))
         if self.y_range is not None:
             ylo, yhi = map(float, self.y_range)
-            yticks = nice_axis(ylo, yhi, max(2, int(approx_h / 50)), snap=False)[2]
+            yticks = nice_axis(min(ylo, yhi), max(ylo, yhi), y_target, snap=False)[2]
         else:
-            ylo, yhi, yticks = nice_axis(*yext, max(2, int(approx_h / 50)), include_zero=is_bar)
-        yticks = [t for t in yticks if ylo - 1e-9 * abs(yhi - ylo) <= t[0] <= yhi + 1e-9 * abs(yhi - ylo)]
+            include_zero = is_bar and any(b is None for b in self._y_starts)
+            ylo, yhi, yticks = nice_axis(*yext, y_target, include_zero=include_zero)
+        yspan = abs(yhi - ylo)
+        y_min_b, y_max_b = min(ylo, yhi), max(ylo, yhi)
+        yticks = [t for t in yticks if y_min_b - 1e-9 * yspan <= t[0] <= y_max_b + 1e-9 * yspan]
+        if yspan > 0:
+            nearest_origin = min((abs(t[0] - ylo) for t in yticks), default=yspan)
+            if nearest_origin > 1e-9 * max(1.0, yspan, abs(ylo)):
+                if not yticks or (nearest_origin / yspan) * approx_h >= 1.15 * s.tick_size:
+                    yticks = [(ylo, _format_bound_tick(ylo, yticks, yspan)), *yticks]
 
         # Automatic margins assume two-decimal labels of the range ends;
         # make room for wider real labels.
@@ -690,8 +862,12 @@ class DataFramePlots:
             for j, name in enumerate(self.y):
                 self._drawSeries(plot, [(p[0], p[1][j], p[2]) for p in pts], name if labelled else None, j)
 
+        default_ylabel: str | None = None
+        if len(self.y) == 1:
+            s0 = self._y_starts[0]
+            default_ylabel = f"{s0} \u2013 {self.y[0]}" if isinstance(s0, str) and s0 != self.y[0] else self.y[0]
         plot.addAxisLabels(self.x if self.xlabel is None else self.xlabel or None,
-                           (self.y[0] if len(self.y) == 1 else None) if self.ylabel is None else self.ylabel or None)
+                           default_ylabel if self.ylabel is None else self.ylabel or None)
         if title_lines:
             plot.addTitle("\n".join(title_lines))
         if labelled and self.legend and plot.legend_items:
@@ -765,7 +941,7 @@ class DataFramePlots:
             plot._active_series_id = None
 
     def _drawBars(self, plot: Plot, pts: list, labelled: bool) -> None:
-        """Draw (grouped) bars; bar widths adapt to the closest x spacing."""
+        """Draw (grouped) standard or floating bars; bar widths adapt to the closest x spacing."""
         n = len(self.y)
         unique = sorted({p[0] for p in pts})
         area_w = plot.width - plot.m_x - plot.O_x
@@ -773,16 +949,17 @@ class DataFramePlots:
         gap = min((b - a for a, b in zip(unique, unique[1:])), default=(plot.x_ - plot._x) / 2)
         group_w = max(min(gap * per_unit * 0.8, area_w / 2), 2.0)
         bar_w = group_w / n
-        baseline = 0.0 if plot._y <= 0 <= plot.y_ else plot._y
+        default_base = 0.0 if min(plot._y, plot.y_) <= 0 <= max(plot._y, plot.y_) else plot._y
         tips_on = self.tooltips is not False
         for j, name in enumerate(self.y):
             offset = (-group_w / 2 + bar_w * (j + 0.5)) / per_unit
             valid_pts = [p for p in pts if p[1][j] is not None]
             xs = [p[0] + offset for p in valid_pts]
             ys = [p[1][j] for p in valid_pts]
+            bases = [default_base if p[3][j] is None else p[3][j] for p in valid_pts]
             if xs:
                 tips = [self._pointTooltip(p[2], j) for p in valid_pts] if tips_on else False
-                plot.addBarPlot(xs, ys, _y=baseline, color=plot.nextColor(), bar_width=bar_w * 0.92, label=name if labelled else None, tooltip=tips)
+                plot.addBarPlot(xs, ys, _y=bases, color=plot.nextColor(), bar_width=bar_w * 0.92, label=name if labelled else None, tooltip=tips)
 
     # ------------------------------------------------------------------ #
     def save(self, filename: str, title: str = "Plots", *, compress: bool = True, **report_options: Any) -> None:

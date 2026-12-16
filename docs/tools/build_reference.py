@@ -23,7 +23,8 @@ GROUPS = {
     "helpers": ("Fonts and external helpers", "composition-and-export.md", [
         svgflow.ExecutablePaths, svgflow.available_fonts, svgflow.register_font,
         svgflow.text_width, svgflow.wrap_text, svgflow.import_svg_from_file,
-        svgflow.tex2svg, svgflow.FontSpec, metrics.resolve_font, metrics.get_font, metrics.is_bold,
+        svgflow.tex2svg, svgflow.FontSpec, svgflow.skill_path, svgflow.get_skill_text,
+        svgflow.install_skill, metrics.resolve_font, metrics.get_font, metrics.is_bold,
         metrics.is_italic, external.uniquify_svg_ids, inkscape.find_base_fontconfig,
         inkscape.build_fontconfig, inkscape.inkscape_font_env,
     ]),
@@ -129,7 +130,8 @@ def render_all():
     "| `SlideAspect` | `'16:9'`, `'4:3'`, `'16:10'` |\n"
                   "| `NodeShape` | Shape tuple; see [flow guide](../flow-diagrams.md) |\n"
                   "| `FontInput` | Registered font `str`, `.ttf`/`.otf`/`.ttc`/`.woff` file path, `FontSpec`, or face `dict`; see [text guide](../text-and-fonts.md) |\n"
-                  "| `TooltipSpec` | `bool`, format `str`, `Sequence[str]`, `Callable`, or `None`; see [plotting guide](../plotting.md) |\n"]
+                  "| `TooltipSpec` | `bool`, format `str`, `Sequence[str]`, `Callable`, or `None`; see [plotting guide](../plotting.md) |\n"
+                  "| `SkillAgent` | `'agents'`, `'antigravity'`, `'gemini'`, `'claude'`, `'cursor'`, `'codex'` |\n"]
         for obj in objects:
             parts.append(entry(obj, obj.__name__))
             if not inspect.isclass(obj):

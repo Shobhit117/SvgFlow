@@ -87,7 +87,8 @@ scrolling, and a direct **Jump to tab** drop-down appear automatically.
 
 | Option | Meaning |
 | --- | --- |
-| `kind` | `"line"` (default), `"scatter"`, `"line+markers"`, `"step"`, `"bar"` (grouped when there are several `y`), or `"bubble"` (requires `size="col"`) |
+| `kind` | `"line"` (default), `"scatter"`, `"line+markers"`, `"step"`, `"bar"` (grouped when there are several `y`; supports floating bars via `y_start`), or `"bubble"` (requires `size="col"`) |
+| `y_start` | Lower/starting bar endpoint when `kind="bar"`: a column name (e.g. `"p10"`), a finite scalar baseline (e.g. `50.0`), or a per-series sequence `["lo_a", "lo_b"]` (allowing `None` for standard baseline series) |
 | `size`, `size_range` | Column controlling circle area when `kind="bubble"`, and `(r_min, r_max)` marker radius range (default `(4.5, 22.0)`) |
 | `sliders` | `False` (default), `True` (all numeric controlled keys get slider bars), or column name(s) `["a", "b"]` |
 | `width`, `height`, `theme`, `style`, `font` | SVG size, preset name (any `PlotStyle.themes()` or `SlideStyle.themes()`, including dark `"midnight"`, `"carbon"`, `"dracula"`), custom `PlotStyle`, or custom font (registered name, `.ttf`/`.otf`/`.woff` file path, or face dict) |
@@ -115,7 +116,10 @@ it. Pass `tooltips=` to `DataFramePlots` to customize or disable tooltips:
 # Include extra table columns in the hover card:
 DataFramePlots(df, keys="region", x="month", y="revenue", tooltips=["orders", "note"])
 
-# Or format hover text explicitly (any table column + {x}, {y}, {x_label}, {y_label}, {series}):
+# Floating / range bars (e.g. [p10, p90] bands) without touching the x-axis:
+DataFramePlots(df, keys="sku", x="week", y="p90", y_start="p10", kind="bar")
+
+# Or format hover text explicitly (any table column + {x}, {y}, {y_start}, {x_label}, {y_label}, {y_start_label}, {series}):
 DataFramePlots(df, keys="region", x="month", y=["revenue", "target"],
                tooltips="{series} ({x_label}): ${y:,.2f}")
 ```

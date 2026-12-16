@@ -2093,7 +2093,7 @@ class Plot(Canvas):
                 baseline, y_text = "middle", y_tick + offset + cos_t * h / 2
                 extent = max(extent, offset + w * abs(sin_t) + h * cos_t)
             self.addText(label, x = x_tick, y = y_text, color = color, rotation = rotation, baseline = baseline, anchor = anchor, size = size)
-            if x != self._x:
+            if abs(float(x) - float(self._x)) > 1e-9 * max(1.0, abs(float(self.x_) - float(self._x))):
                 self.addLine(x1 = x_tick, x2 = x_tick, y1 = y_tick - notch_length / 2, y2 = y_tick + notch_length / 2, color = color, thickness = notch_thickness)
                 if grid:
                     self.addLine(x1 = x_tick, x2 = x_tick, y1 = self.O_y, y2 = self.m_y, color = self.style.grid_color, thickness = 1, dashed = True, opacity = 0.45)
@@ -2130,7 +2130,7 @@ class Plot(Canvas):
                 box_w = w * cos_t + h * sin_t
                 self.addText(label, y = y_tick, x = x_tick - offset - box_w / 2, color = color, rotation = rotation, baseline = "middle", anchor = "middle", size = size)
                 extent = max(extent, offset + box_w)
-            if y != self._y:
+            if abs(float(y) - float(self._y)) > 1e-9 * max(1.0, abs(float(self.y_) - float(self._y))):
                 self.addLine(y1 = y_tick, y2 = y_tick, x1 = x_tick - notch_length / 2, x2 = x_tick + notch_length / 2, color = color, thickness = notch_thickness)
                 if grid:
                     self.addLine(y1 = y_tick, y2 = y_tick, x1 = self.O_x, x2 = self.width - self.m_x, color = self.style.grid_color, thickness = 1, dashed = True, opacity = 0.45)
@@ -3633,22 +3633,29 @@ class Plot(Canvas):
         raw_step = span / max(target_count - 1, 2)
         mag = 10.0 ** float(np.floor(np.log10(raw_step)))
         res = raw_step / mag
+        ladder = (0.5, 1.0, 2.0, 2.5, 5.0, 10.0)
         if res <= 1.5:
-            nice_mult = 1.0
+            idx = 1
         elif res <= 2.25:
-            nice_mult = 2.0
+            idx = 2
         elif res <= 3.5:
-            nice_mult = 2.5
+            idx = 3
         elif res <= 7.5:
-            nice_mult = 5.0
+            idx = 4
         else:
-            nice_mult = 10.0
-        step = nice_mult * mag
+            idx = 5
         low_b, high_b = min(lo_f, hi_f), max(lo_f, hi_f)
+        step = ladder[idx] * mag
         k_min = int(np.ceil((low_b - 1e-9 * step) / step))
         k_max = int(np.floor((high_b + 1e-9 * step) / step))
+        if target_count >= 3 and (k_max - k_min + 1) < max(3, (target_count + 1) // 2) and idx > 0:
+            step = ladder[idx - 1] * mag
+            k_min = int(np.ceil((low_b - 1e-9 * step) / step))
+            k_max = int(np.floor((high_b + 1e-9 * step) / step))
         ks = range(k_min, k_max + 1) if lo_f <= hi_f else range(k_max, k_min - 1, -1)
-        decimals = max(0, int(-np.floor(np.log10(step)) + (1 if nice_mult == 2.5 else 0)))
+        step_exp = float(np.floor(np.log10(step)))
+        mantissa = step / (10.0 ** step_exp)
+        decimals = max(0, int(-step_exp) + (1 if abs(mantissa - 2.5) < 1e-6 else 0))
         result: list[tuple[float, str]] = []
         for k in ks:
             v = k * step

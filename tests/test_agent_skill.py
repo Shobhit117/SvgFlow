@@ -53,12 +53,18 @@ class AgentSkillTests(unittest.TestCase):
                 snippet_count += 1
         self.assertGreaterEqual(snippet_count, 8)
 
-        # Execute the canonical end-to-end report template from SKILL.md with zero warnings.
-        canonical_block = re.findall(r"```python\n(.*?)```", text, flags=re.S)[-1]
+        # Execute both canonical templates (HtmlReport + Presentation) from SKILL.md with zero warnings.
+        blocks = re.findall(r"```python\n(.*?)```", text, flags=re.S)
+        report_block = next(b for b in blocks if "q4_inventory_review.html" in b)
+        deck_block = next(b for b in blocks if "policy_review_deck.html" in b)
         with tempfile.TemporaryDirectory() as tmp:
             out_html = Path(tmp) / "q4_inventory_review.html"
-            run_code = textwrap.dedent(canonical_block).replace(
+            out_deck = Path(tmp) / "policy_review_deck.html"
+            run_report = textwrap.dedent(report_block).replace(
                 '"q4_inventory_review.html"', repr(str(out_html))
+            )
+            run_deck = textwrap.dedent(deck_block).replace(
+                '"policy_review_deck.html"', repr(str(out_deck))
             )
             ns = {
                 "weekly_df": {
@@ -79,10 +85,13 @@ class AgentSkillTests(unittest.TestCase):
             }
             with warnings.catch_warnings(record=True) as caught:
                 warnings.simplefilter("always")
-                exec(compile(run_code, "SKILL.md:canonical", "exec"), ns)
-            self.assertEqual(caught, [])
+                exec(compile(run_report, "SKILL.md:canonical_report", "exec"), ns)
+                exec(compile(run_deck, "SKILL.md:canonical_deck", "exec"), {})
+            self.assertEqual(caught, [], [str(w.message) for w in caught])
             self.assertTrue(out_html.is_file())
             self.assertGreater(out_html.stat().st_size, 1000)
+            self.assertTrue(out_deck.is_file())
+            self.assertGreater(out_deck.stat().st_size, 1000)
 
     def test_get_skill_text_and_install_skill(self) -> None:
         """get_skill_text and install_skill support progressive and combined modes and overwrite protection."""

@@ -14,9 +14,9 @@ description: >-
 
 `svgflow` is a zero-CDN, NumPy-only Python library for SVG plots, routed flow diagrams, and self-contained single-file HTML reports and presentations.
 
-> **Do NOT read `site-packages/svgflow/*.py` source files to learn the API.** Those files contain thousands of lines of low-level SVG/JS/CSS runtime code. Everything needed for `HtmlReport`, `DataFramePlots`, and tables is below. Read additional references **only when needed**:
+> **Do NOT read `site-packages/svgflow/*.py` source files to learn the API.** Those files contain thousands of lines of low-level SVG/JS/CSS runtime code. Everything needed for **`HtmlReport`**, **`DataFramePlots`**, **tables**, and **`Presentation` / `Slide` decks** is in this file. Read additional references **only when needed**:
 > - Custom `Plot` series (`addBoxPlot`, `addGantt`, `addHeatmap`, `addBubblePlot`, `addFillBetween`, `addErrorBars`), `Figure` subplot grids, fonts & PNG/PDF/LaTeX export → [references/plots-and-figures.md](./references/plots-and-figures.md)
-> - `Flow` diagrams (`addRow`, `addColumn`, `addGrid`, `addElbowEdge`, node shapes) & `Presentation` / `Slide` decks → [references/flows-and-presentations.md](./references/flows-and-presentations.md)
+> - `Flow` diagram layouts (`addRow`, `addColumn`, `addGrid`, `addElbowEdge`, node shape tuples) & advanced slide recipes → [references/flows-and-presentations.md](./references/flows-and-presentations.md)
 
 ---
 
@@ -201,7 +201,101 @@ report.save("q4_inventory_review.html")
 
 ---
 
-## 5. Verification Checklist
+## 5. Single-File HTML Slide Presentations (`Presentation` & `Slide`)
+
+`Presentation` builds a standalone, zero-dependency HTML slide deck (16:9 `720x1280` by default) where every `Slide` is a composite SVG `Figure` grid combining wrapped bullets, callout cards, vector tables, `Plot` subplots, `Flow` diagrams, equations, and base64 raster images.
+
+### Slide Deck Design Principles
+- **Beamer-style structure**: Open with `deck.addTitleSlide(meta=...)` and `deck.addTocSlide("Outline")` (auto-populated even when placed *before* `addSection` calls!). Group slides with `deck.addSection(title, divider=False)` (or `divider=True` for a section-break slide, or `deck.addTocSlide("Outline", current_section=True)` for highlighted section roadmaps).
+- **Rich composite grid slides, not walls of text**: Split slides into 2-column or `2x2` grids (`rows=1, cols=2, width_ratios=[1, 1.35]`), pairing concise `card=True` bullets or KPI callout boxes (`addTextBox`) alongside visual `subplot` charts, `subflow` pipelines, or `booktabs` tables (`addTable`). `auto_fit=True` (default on bullets/text/tables) prevents cell overflow automatically.
+- **Cross-links, citations & speaker notes**: `{ref:fig:...}`, `{ref:tbl:...}`, and `{cite:key}` work across slides (clicking jumps directly to the target slide or auto-appended `References` slide). Pass `notes=...` (shown privately in the detached Presenter Console via `P`, never on the audience stage or PDF export; `L` toggles remote Laser Pointer, `G` overview grid, `Z` zoom, `H` clean stage).
+
+### `Presentation` & `Slide` Cheat-Sheet
+```python
+deck = Presentation(
+    "Quarterly Review",
+    subtitle="Architecture & Results",
+    aspect="16:9",                 # "16:9" (720x1280) | "4:3" (720x960) | "16:10" (800x1280)
+    theme="ocean",                 # "default", "slate", "ocean", "forest", "lavender", "rose", "warm", "paper", "nord", "solarized", "minimal", or dark: "midnight", "carbon", "dracula"
+    font=None,                     # registered font name, ".ttf"/".otf"/".woff" path, or face dict
+    footer="Supply Chain Science",
+    slide_numbers=True,
+    tooltips=True,
+    numbering="flat",              # "flat" | "section" | False
+    references=None,               # {"key": "Text"} or {"key": ("Text", "https://...")}
+    auto_references=True,
+)
+```
+- **Deck structure**:
+  - `deck.addTitleSlide(title=None, subtitle=None, *, meta=None, notes=None, theme=None)`
+  - `deck.addTocSlide(title="Outline", *, columns=None, show_subsections=True, current_section=False, card=False)`
+  - `deck.addSection(title, subtitle=None, *, divider=False, label=None)` / `deck.addSubsection(title, *, label=None)`
+  - `s = deck.addSlide(title=None, *, subtitle=None, rows=1, cols=1, width_ratios=None, height_ratios=None, canvas=None, notes=None, caption=None, label=None, theme=None)` — pass `canvas=existing_plot_or_flow` to wrap a prebuilt figure in one call, or `theme="midnight"` to override theme per slide.
+  - `deck.addReference(key, text, *, url=None)` / `deck.addReferences({...})` / `deck.addReferencesSlide("References")`
+  - `deck.save("deck.html", compress=True)` (standalone HTML viewer) · `deck.export("deck.pdf")` (multi-page vector PDF via Inkscape 1.2+).
+- **`Slide` grid-cell helpers** (zero-based `row, col, rowspan=1, colspan=1`):
+  - `s.addBullets(items, row=0, col=0, rowspan=1, colspan=1, *, title=None, auto_fit=True, card=False)` — use `("Parent bullet:", ["sub 1", "sub 2"])` 2-tuples for nested bullets.
+  - `s.addTextBox(text, row=0, col=0, rowspan=1, colspan=1, *, title=None, align="left", valign="top", auto_fit=True, card=False)` — great for centered KPI callout cards (`align="center", valign="center", card=True`).
+  - `s.addTable(data, row=0, col=0, rowspan=1, colspan=1, *, caption=None, label=None, lines="booktabs", formats=None, bold_rows=None, card=False)`
+  - `s.subplot(row=0, col=0, rowspan=1, colspan=1, *, x_range=(0, 1), y_range=(0, 1), caption=None, label=None) -> Plot`
+  - `s.subflow(row=0, col=0, rowspan=1, colspan=1, *, style=None, caption=None, label=None) -> Flow` (use `flow.addRow([...])` / `flow.addColumn([...])` / `flow.addGrid([...])` for zero-coordinate diagrams!)
+  - `s.addImageBox(source, row=0, col=0, rowspan=1, colspan=1, *, title=None, caption=None, label=None, fit="contain", card=False)`
+  - `s.addLaTeXBox(tex, row=0, col=0, rowspan=1, colspan=1, *, title=None, caption=None, label=None, card=False)` (requires `pdflatex` + Inkscape)
+  - `s.placeCanvas(canvas, row=0, col=0, rowspan=1, colspan=1, *, fit=True, caption=None, label=None)` · `s.addNotes(notes)`
+
+### Canonical End-to-End Presentation Template
+```python
+from svgflow import Presentation
+
+deck = Presentation("Inventory Policy Review", subtitle="Q4 Modeling & Benchmarks", theme="ocean")
+deck.addReference("croston1972", "Croston (1972). Forecasting and stock control for intermittent demands.")
+
+deck.addTitleSlide(meta="Research Science · Dec 2026", notes="Welcome & executive framing.")
+deck.addTocSlide("Outline")
+
+deck.addSection("Pipeline & Frontier")
+s1 = deck.addSlide(
+    "Pipeline & Safety-Stock Frontier",
+    subtitle="Exact lead-time convolution outperforms Gaussian baselines",
+    rows=2, cols=2, width_ratios=[1.0, 1.35],
+    notes=["Compare the curve gap above 95% fill rate.", "Press L to activate laser pointer."],
+)
+s1.addBullets(
+    [
+        "Replaces normal tail approximation {cite:croston1972}",
+        ("Key results ({ref:fig:frontier}):", ["18% lower safety stock at 98% fill", "235K USD annual savings ({ref:tbl:roi})"]),
+        "Runs nightly in one batch pipeline ({ref:fig:pipe})",
+    ],
+    row=0, col=0, rowspan=2, title="Highlights", card=True,
+)
+flow = s1.subflow(0, 1, caption="Nightly replenishment pipeline", label="fig:pipe")
+flow.addRow(["Ingest ERP", "Convolve PMF", "Optimize (s, S)", "Publish"], pad=16)
+
+ax = s1.subplot(1, 1, x_range=(90, 99.5), y_range=(0, 100), caption="Safety-stock frontier", label="fig:frontier")
+ax.easyAxes(directed=False, grid=True, ticks_per_unit=0.02)
+ax.addPlot([90, 95, 98, 99], [22, 38, 58, 79], thickness=2.5, label="Exact PMF")
+ax.addPlot([90, 95, 98, 99], [24, 46, 74, 96], thickness=2.5, dashed=True, label="Gaussian")
+ax.addAxisLabels("Target Fill Rate (%)", "Safety Stock (units)")
+ax.addLegend(anchor="NW")
+
+deck.addSection("Regional Impact")
+s2 = deck.addSlide("Regional Savings Summary", rows=1, cols=2, width_ratios=[1.5, 1.0])
+s2.addTable(
+    {"Region": ["North", "Coastal", "Total"], "Fill Rate": [0.982, 0.971, 0.977], "Savings": [140000, 95000, 235000]},
+    row=0, col=0, lines="booktabs", formats={"Fill Rate": "{:.1%}", "Savings": "${:,.0f}"},
+    bold_rows=[-1], caption="Annualized holding-cost reduction.", label="tbl:roi",
+)
+s2.addTextBox(
+    "$235K\nAnnualized holding-cost savings across 1,015 SKUs.",
+    row=0, col=1, title="Net Impact", card=True, align="center", valign="center",
+)
+
+deck.save("policy_review_deck.html")
+```
+
+---
+
+## 6. Verification Checklist
 
 Always execute the generator script and verify:
 1. **Zero `UserWarning`s**: `svgflow` emits warnings when axis labels or arrowheads overflow margins or when a canvas is too small for automatic margins—fix immediately by enlarging `(height, width)`, passing `extra_margins=(left, bottom, right, top)`, or using `PlotStyle.scaled(12)`.

@@ -49,4 +49,11 @@ Issues = "https://github.com/Shobhit117/SvgFlow/issues"
 include = ["svgflow*"]
 
 [tool.setuptools.package-data]
-svgflow = ["skill/SKILL.md", "skill/references/*.md"]
+svgflow = [
+  "skill/SKILL.md",
+  "skill/references/*.md",
+  "vendor/katex/LICENSE",
+  "vendor/katex/VERSION.json",
+  "vendor/katex/*.gz",
+  "vendor/katex/fonts/*.woff2",
+]

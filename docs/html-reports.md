@@ -87,15 +87,19 @@ scrolling, and a direct **Jump to tab** drop-down appear automatically.
 
 | Option | Meaning |
 | --- | --- |
-| `kind` | `"line"` (default), `"scatter"`, `"line+markers"`, `"step"`, `"bar"` (grouped when there are several `y`; supports floating bars via `y_start`), or `"bubble"` (requires `size="col"`) |
+| `kind` | `"line"` (default), `"scatter"`, `"line+markers"`, `"step"`, `"bar"` (grouped by default, `stacked=True` for stacked bars, or `y_start` for floating bars), or `"bubble"` (requires `size="col"`) |
+| `hue` / `series`, `style` | Long-form tidy DataFrame series grouping column (`hue="policy"` or `series="policy"`, without requiring shared `x` values), plus optional `style="policy_family"` (or `style_col=`) for automatic dashed/marker encoding |
+| `stacked` | `True` for stacked bars (`kind="bar"`) or stacked area plots (`kind` in `"line"`, `"line+markers"`, `"step"`) |
 | `y_start` | Lower/starting bar endpoint when `kind="bar"`: a column name (e.g. `"p10"`), a finite scalar baseline (e.g. `50.0`), or a per-series sequence `["lo_a", "lo_b"]` (allowing `None` for standard baseline series) |
+| `hline`, `vline`, `abline` / `diagonal` | Declarative reference lines: scalar coordinate (or `(val, "Label"[, "#color"])` tuple / list of specs) for `hline=` / `vline=`, and `abline=True` (`diagonal=True`) for a `y = x` calibration diagonal or `(slope, intercept)` |
+| `xformat`, `yformat`, `labels` / `label_map` | Tick and tooltip format strings/callables (e.g. `yformat="{:.1%}"`, `"${:,.0f}"`) and `{"snake_col_or_val": "Display Name"}` dictionary/callable |
 | `size`, `size_range` | Column controlling circle area when `kind="bubble"`, and `(r_min, r_max)` marker radius range (default `(4.5, 22.0)`) |
 | `sliders` | `False` (default), `True` (all numeric controlled keys get slider bars), or column name(s) `["a", "b"]` |
 | `width`, `height`, `theme`, `style`, `font` | SVG size, preset name (any `PlotStyle.themes()` or `SlideStyle.themes()`, including dark `"midnight"`, `"carbon"`, `"dracula"`), custom `PlotStyle`, or custom font (registered name, `.ttf`/`.otf`/`.woff` file path, or face dict) |
 | `title` | `None` = automatic (the keys the menus do not show), `""`, a format string such as `"{region}: {product}"`, or `callable(key_dict)` |
-| `xlabel`, `ylabel` | Axis labels; default to the column names (pass `""` for none) |
+| `xlabel`, `ylabel` | Axis labels; default to the (mapped) column names (pass `""` for none) |
 | `sharex`, `sharey`, `x_range`, `y_range` | Common or explicit axis ranges |
-| `colors`, `thickness`, `marker_scale`, `legend`, `grid`, `background` | Appearance; `legend` defaults to `"auto"` (collision-avoiding placement), or pass a compass anchor (`"NE"`, ...) or `None` |
+| `colors`, `thickness`, `marker_scale`, `legend`, `legend_columns`, `legend_title`, `grid`, `background` | Appearance; `legend` defaults to `"auto"` (collision-avoiding inside the plot), or pass a compass anchor (`"NE"`, ...), outside panel `"right"` / `"bottom"` / `"top"`, or `None` |
 | `sort_keys`, `sort_x` | Sort menu values or keep table order; sort points by x |
 | `tooltips` | `True` (default: exact `x` and `y` values on hover), `False`, extra column name(s) `["orders", "note"]`, a format string `"{month}: ${revenue:,.2f}"`, or `callable(row_dict)` |
 | `name`, `description` | Tab label and a short text shown above the menus |
@@ -157,6 +161,10 @@ from svgflow import Flow, HtmlReport, TableStyle
 report = HtmlReport("Q4 Forecasting Report", numbering="flat")  # or numbering="section" / False
 
 report.addSection("Methodology", label="sec:method")
+report.addKpis([
+    ("735", "Active SKUs"),
+    ("97.4%", "Aggregate Fill Rate", "+1.2 pp vs baseline", "positive"),
+])
 report.addText("Pipeline {ref:fig:pipe} drives the regional metrics in {ref:tbl:hubs}.")
 
 flow = Flow(180, 520)
@@ -241,11 +249,71 @@ report.save("study.html")
   reference text (and URL) in a tooltip card; clicking `[1]` scrolls to and
   highlights entry `[1]` in the References list, where `url=` renders a
   clickable `↗` external link.
-- **Auto-appended at the end**: whenever references are registered, a
-  `References` section is appended automatically at the end of the report. Call
-  `report.addReferencesSection("References")` explicitly if you want to place it
-  earlier (e.g., before an Appendix or on a specific tab), or pass
-  `auto_references=False` to suppress automatic appending.
+- **Auto-appended References tab or section**: whenever references are
+  registered, `HtmlReport(..., references_tab="auto")` (the default) appends a
+  dedicated **`References` tab** at the end of multi-tab reports (and wires
+  every `[1]` citation link across all tabs and inline SVGs to switch straight
+  to that tab and scroll to the entry), while keeping references inline at the
+  bottom of the single tab when the report only has one tab. Pass
+  `references_tab=True` to always create a separate tab, `references_tab=False`
+  to always append inline at the bottom of the last tab,
+  `report.addReferencesSection("References")` to place the bibliography
+  explicitly, or `auto_references=False` to suppress automatic appending.
+
+## Inline & display math with self-contained KaTeX
+
+`HtmlReport` supports browser-rendered inline math (`$...$` or `\(...\)`),
+display math (`$$...$$` or `\[...\]`), and numbered equation blocks via
+`report.addEquation(...)` — with **no external CDN requests** and **no local
+`pdflatex` / Inkscape installation required**:
+
+```python
+from svgflow import HtmlReport
+
+report = HtmlReport("Newsvendor Optimization", numbering="section")
+report.addSection("Critical Fractile Policy")
+report.addText(
+    r"For unit shortage cost $c_u$ and holding cost $c_o$, optimal base stock "
+    r"satisfies {ref:eq:fractile} while saving $140K to $235K annually:"
+)
+report.addEquation(
+    r"q^* = F_D(S^*) = \frac{c_u}{c_u + c_o}",
+    caption="Critical-fractile optimality condition.",
+    label="eq:fractile",
+)
+report.addTable(
+    {
+        "Policy": [r"Gaussian ($\mu + z\sigma$)", r"Exact PMF ($F_D^{-1}(q^*)$)"],
+        r"Target $q^*$": ["95.0%", "95.0%"],
+        "Annual Cost": ["$410K", "$372K"],
+    },
+    caption=r"Policy comparison at $q^* = 0.95$.",
+    lines="booktabs",
+)
+report.save("newsvendor.html")
+```
+
+- **Bundled only on demand**: MIT-licensed KaTeX (`katex.min.js`,
+  `katex.min.css`, and base64-inlined `.woff2` math fonts) is embedded into the
+  `.html` file **only when math is actually used** (`0` extra bytes when a
+  report has no equations, and specialty font families like Fraktur or
+  Typewriter are omitted unless referenced). Pass `math=False` on `HtmlReport`
+  to disable math parsing altogether.
+- **Currency-safe `$` parsing**: everyday dollar amounts such as
+  `"$140K to $235K"`, `"($100/$200)"`, or `"$1.42M"` are recognized as currency
+  automatically and never misparsed as math. Use `\$` to escape a literal dollar
+  sign immediately preceding math-like tokens.
+- **Works everywhere in a report**: inline and display math work inside
+  `addText`, `addEquation`, `addTable` headers/cells/captions (and Copy TSV /
+  CSV export cleanly extracts text without duplicate MathML), `addKpis`,
+  `addSection` / `addSubsection` titles, `addFigure` / `addTab` captions,
+  `description`, and `addReference` entries.
+- **Syncing the bundled KaTeX release**: run
+  `python -m svgflow --sync-katex` (or `python scripts/sync_katex.py`, optionally
+  passing `--version v0.16.11`) to pull the latest official release from
+  `KaTeX/KaTeX` into `svgflow/vendor/katex/` alongside its MIT `LICENSE` and
+  `VERSION.json` (`python -m svgflow --katex-version` prints the bundled
+  version).
 
 ## Size and limits
 

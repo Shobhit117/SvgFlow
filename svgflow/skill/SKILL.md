@@ -27,11 +27,11 @@ description: >-
 3. **Raw `Plot` does NOT autoscale**: `Plot` defaults to `x_range=(0, 1), y_range=(0, 1)`. Always compute explicit ranges with ~5% headroom—or call `from svgflow.dataframe_plots import nice_axis` (`ylo, yhi, yticks = nice_axis(lo, hi, target=6)`). By contrast, `DataFramePlots` **does** autoscale automatically.
 4. **Strict drawing order on `Plot`**:
    1. `addHeatmap(..., colorbar=True)` / `addBubblePlot(..., colorbar=True)` first if using a colorbar (reserves right margin).
-   2. Axes & ticks: `p.easyAxes(directed=False, grid=True, ticks_per_unit=0.018)` **or** `p.addAxes()` + `p.addTicksX([(x, lbl), ...])` + `p.addTicksY([(y, lbl), ...])`.
-   3. Data layers (back-to-front): `addFillBetween` → `addPlot` / `addBarPlot` / `addScatterPlot` / `addBoxPlot` / `addGantt` → `addErrorBars` → `addHLine` / `addVLine`.
-   4. `p.addAxisLabels(xlabel, ylabel)` — **must** be called *after* ticks so labels clear the measured tick widths.
+   2. Axes & ticks: `p.easyAxes(directed=False, grid=True, ticks_per_unit=0.018, xformat=..., yformat=...)` **or** `p.addAxes()` + `p.addTicksX([(x, lbl), ...])` + `p.addTicksY([(y, lbl), ...])` (`origin="auto"` automatically expands left/bottom/right margins to fit custom or rotated tick labels!).
+   3. Data layers (back-to-front): `addFillBetween` → `addPlot(..., marker="circle")` / `addBarPlot` / `addScatterPlot` / `addBoxPlot` / `addGantt` → `addErrorBars` → `addHLine` / `addVLine` / `addAbLine`.
+   4. `p.addAxisLabels(xlabel, ylabel)` — **must** be called *after* ticks so labels clear the measured tick widths (`""` or `None` omits an axis label cleanly).
    5. `p.addTitle(title)`.
-   6. `p.addLegend()` — **must** be called *last* so collision-avoiding `anchor="auto"` sees every plotted obstacle and renders on top.
+   6. `p.addLegend(anchor="auto" | "right" | "bottom" | "top", columns=...)` — **must** be called *last* so `anchor="auto"` sees every plotted obstacle (or outside `"right"` / `"bottom"` / `"top"` recalculates canvas/figure dimensions).
 5. **Canvas pixels vs data units**: `x`, `y`, `_y`, and tick positions are in **data coordinates**, whereas `bar_width`, `bar_height`, `box_width`, `cap_size`, `corner_radius`, `size_range`, `thickness`, and `extra_margins=(left, bottom, right, top)` are in **canvas pixels**. Never pass `bar_width=0.8`—pass `20`–`48` pixels (or convert data width `dx` via `abs(p.mapToCanvas(dx, 0)[0] - p.mapToCanvas(0, 0)[0])`).
 6. **Missing values & clipping**: `DataFramePlots` handles `None`/`NaN`, dates, and category strings automatically. Raw `Plot.addPlot` neither splits on `NaN`/`inf` nor clips out-of-range data—filter finite arrays before plotting on raw `Plot`.
 7. **Opaque background for standalone exports**: `Canvas`/`Plot`/`Figure`/`Flow` default to transparent `background=None`. Pass `background="white"` (or a theme color) when saving `.svg`/`.png`/`.pdf` or embedding custom figures in light reports.
@@ -42,8 +42,10 @@ description: >-
 
 Avoid dumping bare uncaptioned charts. Structure analytical reports like publication documents:
 
-- **Narrative layout (`toc="auto"`, `numbering="section"`)**: Combine `addSection` / `addSubsection`, concise synthesis prose (`addText`), formatted summary tables (`addTable`), and static or interactive figures (`addFigure`). A collapsible sticky left-sidebar TOC appears automatically whenever sections exist.
-- **Cross-link everything**: Assign `label="tbl:..."` / `label="fig:..."` / `label="sec:..."` and reference them in `addText` or captions via `{ref:tbl:...}` and `{ref:fig:...}` (both backward and forward references become clickable scroll/tab-jumping links). Use `addReference(key, text, url=...)` + `{cite:key}` for numbered IEEE `[1]` citations.
+- **Narrative layout (`toc="auto"`, `numbering="section"`)**: Open executive summary sections with a KPI banner (`report.addKpis([("9,147", "SKUs"), ("-4.8%", "Op. Cost", "p < 0.01", "positive")])`), then combine `addSection` / `addSubsection`, synthesis prose (`addText`), formatted summary tables (`addTable`), and static or interactive figures (`addFigure`). A collapsible sticky left-sidebar TOC appears automatically whenever sections exist.
+- **Interactive legends & outside panels**: Every legend in `HtmlReport` and `Presentation` is interactive automatically (**hover** to highlight a series, **click** to hide/show, **double-click** or `Alt`-click to solo). When plotting 6+ series (e.g. multi-policy frontiers), pass `legend="right"` or `legend="bottom"` on `DataFramePlots` / `Plot.addLegend`, or `fig.addLegend(anchor="right" | "bottom")` for one shared cross-subplot legend on multi-panel `Figure`s!
+- **Cross-link everything**: Assign `label="tbl:..."` / `label="fig:..."` / `label="eq:..."` / `label="sec:..."` and reference them in `addText` or captions via `{ref:tbl:...}`, `{ref:fig:...}`, and `{ref:eq:...}` (both backward and forward references become clickable scroll/tab-jumping links). Use `addReference(key, text, url=...)` + `{cite:key}` for numbered IEEE `[1]` citations (auto-placed on a dedicated `References` tab when the report has multiple tabs, or at the bottom of the single tab otherwise).
+- **Zero-CDN inline & display KaTeX math**: Write inline math (`$S^* = \mu + z\sigma$` or `\(...\)`) and display math (`$$...$$` or `\[...\]`) directly inside `addText`, `addTable` headers/cells, `addKpis`, captions, section headings, or dedicated numbered equation blocks (`report.addEquation(..., label="eq:...")`). Currency values like `"$140K to $235K"` stay untouched literal `$` (use `\$` to escape a literal dollar before math-like text). KaTeX JS/CSS/WOFF2 fonts are bundled **only when math is present** (`0` overhead otherwise).
 - **Format tables cleanly**: Use `lines="booktabs"` (or `style=TableStyle(lines="booktabs")`), pass explicit `formats={"Fill Rate": "{:.1%}", "Cost": "${:,.0f}"}`, highlight summary rows with `bold_rows=[-1]`, and cap very tall tables with `max_height=420`. Tables get click-to-sort headers, live search (15+ rows), and Copy TSV / Download CSV buttons automatically.
 - **Make `DataFramePlots` comparable**:
   - Pass **`sharey=True`** when users compare magnitudes across dropdowns/sliders so the y-axis scale stays consistent.
@@ -78,10 +80,14 @@ report = HtmlReport(
     toc_title="Contents",
     references=None,               # {"key": "Citation text"} or {"key": ("Text", "https://...")}
     auto_references=True,
+    references_tab="auto",         # "auto" (dedicated References tab if >1 tabs; inline if 1 tab) | True | False
+    math=True,                     # bundle KaTeX on-demand when $...$ / $$...$$ / \(...\) / \[...\] or addEquation is used
 )
 ```
 - `report.addSection(title, *, level=1, label=None, numbered=None)` / `report.addSubsection(title, *, label=None)`
-- `report.addText(text_or_paragraph_list)` — supports `{ref:label}` and `{cite:key1, key2}` (`\n\n` or list splits paragraphs).
+- `report.addKpis(items, *, columns=None)` — executive summary KPI cards banner; each item is `(value, label)`, `(value, label, subtext)`, `(value, label, subtext, tone)` (`"positive"` | `"negative"` | `"warning"` | `"neutral"` | `"accent"` | `"#hex"`), or `{"value": ..., "label": ..., "sub": ..., "tone": ...}` (supports `{ref:...}`, `{cite:...}`, and `$...$` math).
+- `report.addText(text_or_paragraph_list)` — supports `{ref:label}`, `{cite:key1, key2}`, and inline/display KaTeX math (`\n\n` or list splits paragraphs).
+- `report.addEquation(tex, *, caption=None, label=None, numbered=None)` — offline KaTeX display equation (single TeX string or sequence of stacked equations) with automatic `(1)` / `(1.1)` numbering and `{ref:eq:...}` cross-references.
 - `report.addFigure(figure, *, caption=None, label=None, width=None, numbered=None)` — accepts `Plot`, `Figure`, `Flow`, `Canvas`, **`DataFramePlots`**, or raster image (path, bytes, NumPy array, PIL image).
 - `report.addTable(data, *, caption=None, caption_position="top", label=None, headers=None, columns=None, align=None, decimals=2, formats=None, missing="—", sortable=True, searchable="auto", export_csv=True, max_height=None, style=None, lines=None, bold_rows=None, row_fills=None)`
   - `data`: pandas/polars DataFrame, `{col: values}` dict, list of row dicts, or 2D list (with `headers=[...]`).
@@ -99,8 +105,11 @@ plots = DataFramePlots(
     data,
     keys=("region", "sku"),        # str or sequence of grouping columns (menu hierarchy order; () for a single plot)
     x="week",                      # numbers, datetime.date/datetime/Timestamps, or category strings
-    y=["actual", "forecast"],      # str or list[str] (one series per column)
+    y=["actual", "forecast"],      # str or list[str] (wide multi-series), OR single str with hue=/series= (tidy long-form!)
+    hue=None,                      # long-form grouping col (alias: series=), e.g. hue="policy" (each series may have its own x values!)
+    style=None,                    # style family col str (e.g. style="policy_family" for dashed/marker encoding, alias style_col=), OR PlotStyle
     y_start=None,                  # kind="bar" floating/range bars: col name ("p10"), scalar (50.0), or list matching y (["lo1", "lo2"])
+    stacked=False,                 # True for stacked bars (kind="bar") or stacked area charts (kind="line" | "line+markers" | "step")
     size=None,                     # required col name when kind="bubble"
     size_range=(4.5, 22.0),        # bubble marker radius range in canvas px
     kind="line",                   # "line" | "scatter" | "line+markers" | "step" | "bar" | "bubble"
@@ -110,10 +119,16 @@ plots = DataFramePlots(
     width=640, height=400,
     theme=None,                    # PaletteName ("default", "ocean", "nord", "vibrant", "colorblind", ...) or SlideThemeName ("slate", "midnight", "carbon", "dracula")
     title=None,                    # None (auto from unshown keys), "", "{region} · {sku}", or callable(key_dict) -> str
-    xlabel=None, ylabel=None,      # None = column name; "" = omit label
+    xlabel=None, ylabel=None,      # None = column name (mapped via labels=); "" = omit label
+    xformat=None, yformat=None,    # tick & tooltip formatters, e.g. yformat="{:.1%}" or "${:,.0f}" or callable(v) -> str
+    labels=None,                   # dict {"snake_col_or_val": "Display Name"} or callable (alias: label_map=) for axes, legends, ticks & menus
     colors=None,                   # explicit Sequence[Color] overriding theme palette
     thickness=2, marker_scale=0.8,
-    legend="auto",                 # "auto" (collision-avoiding), "NE"/"NW"/"SE"/"SW"/"N"/"S"/"E"/"W", or None/False
+    legend="auto",                 # "auto" (inside), "NE"/"NW"/"SE"/"SW"/"N"/"S"/"E"/"W", outside "right"/"bottom"/"top", or None/False
+    legend_columns=None,           # int column count override for legend layout (auto-wraps on "bottom"/"top")
+    legend_title=None,             # optional bold header inside the legend box
+    hline=None, vline=None,        # reference line(s): float/date/cat, (val, "Label"[, "#color"]), or list of specs
+    abline=False, diagonal=False,  # True / diagonal=True draws y = x calibration diagonal; or (slope, intercept[, "Label"])
     grid=True,
     sharex=False, sharey=False,    # common axis ranges across all key groups
     x_range=None, y_range=None,    # explicit (lo, hi) override
@@ -147,6 +162,11 @@ report.addReference(
 )
 
 report.addSection("Executive Summary", label="sec:exec")
+report.addKpis([
+    ("1,015", "Active SKUs"),
+    ("97.4%", "Aggregate Fill Rate", "+1.2 pp vs target", "positive"),
+    ("14.6%", "Portfolio WMAPE", "Across 3 regions"),
+])
 report.addText([
     "Regional performance in {ref:tbl:kpis} shows 97.4% aggregate fill rate under the base-stock policy {cite:silver2017}.",
     "Inspect weekly [p10, p90] service bands in {ref:fig:bands} and demand trajectories in {ref:fig:trajectories}.",
@@ -224,6 +244,7 @@ deck = Presentation(
     numbering="flat",              # "flat" | "section" | False
     references=None,               # {"key": "Text"} or {"key": ("Text", "https://...")}
     auto_references=True,
+    math=True,                     # on-demand KaTeX for inline $...$ in bullets/text/titles/notes & s.addEquation(...)
 )
 ```
 - **Deck structure**:
@@ -240,7 +261,8 @@ deck = Presentation(
   - `s.subplot(row=0, col=0, rowspan=1, colspan=1, *, x_range=(0, 1), y_range=(0, 1), caption=None, label=None) -> Plot`
   - `s.subflow(row=0, col=0, rowspan=1, colspan=1, *, style=None, caption=None, label=None) -> Flow` (use `flow.addRow([...])` / `flow.addColumn([...])` / `flow.addGrid([...])` for zero-coordinate diagrams!)
   - `s.addImageBox(source, row=0, col=0, rowspan=1, colspan=1, *, title=None, caption=None, label=None, fit="contain", card=False)`
-  - `s.addLaTeXBox(tex, row=0, col=0, rowspan=1, colspan=1, *, title=None, caption=None, label=None, card=False)` (requires `pdflatex` + Inkscape)
+  - `s.addEquation(tex, row=0, col=0, rowspan=1, colspan=1, *, title=None, caption=None, label=None, numbered=None, card=False)` — zero-dependency offline KaTeX display equation(s) (no `pdflatex`/Inkscape needed!).
+  - `s.addLaTeXBox(tex, row=0, col=0, rowspan=1, colspan=1, *, title=None, caption=None, label=None, card=False, backend="latex")` (`backend="latex"` compiles vector SVG via `pdflatex` + Inkscape for Inkscape PDF export; `backend="katex"` uses bundled KaTeX)
   - `s.placeCanvas(canvas, row=0, col=0, rowspan=1, colspan=1, *, fit=True, caption=None, label=None)` · `s.addNotes(notes)`
 
 ### Canonical End-to-End Presentation Template
@@ -298,6 +320,6 @@ deck.save("policy_review_deck.html")
 ## 6. Verification Checklist
 
 Always execute the generator script and verify:
-1. **Zero `UserWarning`s**: `svgflow` emits warnings when axis labels or arrowheads overflow margins or when a canvas is too small for automatic margins—fix immediately by enlarging `(height, width)`, passing `extra_margins=(left, bottom, right, top)`, or using `PlotStyle.scaled(12)`.
+1. **Zero `UserWarning`s**: `Plot` automatically sizes margins from font metrics, auto-rotates overlapping x-ticks (`rotation="auto"`), wraps over-wide titles/axis labels, and expands canvas bounds if post-data ticks/labels/colorbars exceed edges. Warnings only fire if manual `origin=(...)` / `margins=(...)` clip elements or if a canvas is tiny (e.g. `40x40`).
 2. **No unresolved `{ref:...}` / `{cite:...}` tokens**: confirm every `{ref:label}` matches a registered `label="..."` on a section, figure, or table.
 3. **Non-empty output**: confirm the `.html` or `.svg` file exists and is non-empty.

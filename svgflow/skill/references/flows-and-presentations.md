@@ -147,11 +147,12 @@ deck.save("review_deck.html")
 ```
 
 ### `Slide` Cell Helpers Quick List
-- `s.addBullets(items, row=0, col=0, rowspan=1, colspan=1, *, title=None, auto_fit=True, card=False)`
-- `s.addTextBox(text, row=0, col=0, rowspan=1, colspan=1, *, title=None, align="left", valign="top", auto_fit=True, card=False)`
+- `s.addBullets(items, row=0, col=0, rowspan=1, colspan=1, *, title=None, auto_fit=True, card=False)` (supports inline `$...$` KaTeX math, `{ref:...}`, `{cite:...}`)
+- `s.addTextBox(text, row=0, col=0, rowspan=1, colspan=1, *, title=None, align="left", valign="top", auto_fit=True, card=False)` (supports inline/display KaTeX math)
+- `s.addEquation(tex, row=0, col=0, rowspan=1, colspan=1, *, title=None, caption=None, label=None, numbered=None, card=False)` (zero-toolchain offline KaTeX display equation)
 - `s.addTable(data, row=0, col=0, rowspan=1, colspan=1, *, caption=None, label=None, lines="booktabs", formats=None, bold_rows=None, auto_fit=True, card=False)`
 - `s.addImageBox(source, row=0, col=0, rowspan=1, colspan=1, *, title=None, caption=None, label=None, fit="contain", card=False)`
-- `s.addLaTeXBox(tex, row=0, col=0, rowspan=1, colspan=1, *, title=None, caption=None, label=None, card=False)` (requires `pdflatex` + Inkscape)
+- `s.addLaTeXBox(tex, row=0, col=0, rowspan=1, colspan=1, *, title=None, caption=None, label=None, card=False, backend="latex")` (`backend="latex"` requires `pdflatex` + Inkscape; `backend="katex"` uses bundled KaTeX)
 - `s.subplot(row=0, col=0, rowspan=1, colspan=1, *, x_range=(0, 1), y_range=(0, 1), caption=None, label=None) -> Plot`
 - `s.subflow(row=0, col=0, rowspan=1, colspan=1, *, style=None, caption=None, label=None) -> Flow`
-- `s.addNotes(notes, *, append=True)`
+- `s.addNotes(notes, *, append=True)` (supports `$...$` KaTeX math in Presenter Console)

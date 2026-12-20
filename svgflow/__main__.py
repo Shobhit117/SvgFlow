@@ -8,6 +8,7 @@ from typing import Sequence
 
 from . import __version__
 from .agent_skill import SKILL_AGENTS, get_skill_text, install_skill, skill_path
+from .katex_bundle import katex_version_info, sync_katex, vendor_dir
 
 
 def _write_utf8(text: str) -> None:
@@ -70,6 +71,19 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Fail instead of overwriting an existing SKILL.md.",
     )
+    parser.add_argument(
+        "--sync-katex",
+        nargs="?",
+        const="latest",
+        default=None,
+        metavar="VERSION",
+        help="Download and sync bundled KaTeX assets from KaTeX/KaTeX (default: 'latest', or pass e.g. '0.16.22').",
+    )
+    parser.add_argument(
+        "--katex-version",
+        action="store_true",
+        help="Print the currently bundled KaTeX version metadata.",
+    )
     return parser
 
 
@@ -77,6 +91,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the ``svgflow`` CLI entry point and return an exit status code."""
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
+
+    if args.sync_katex is not None:
+        info = sync_katex(args.sync_katex)
+        _write_utf8(
+            f"Synced KaTeX {info['version']} ({info['source']}) to {vendor_dir()} "
+            f"({info['woff2_fonts']} WOFF2 fonts)"
+        )
+        return 0
+
+    if args.katex_version:
+        info = katex_version_info()
+        _write_utf8(f"KaTeX {info.get('version', 'not vendored')} ({vendor_dir()})")
+        return 0
 
     if args.install_skill:
         installed = install_skill(

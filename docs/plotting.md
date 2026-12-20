@@ -102,9 +102,9 @@ each series or convert them to arrays/lists first.
 
 ## Step plots, shaded bands, error bars, and reference lines
 
-Combine `addPlot(..., step=...)`, `addFillBetween()`, `addErrorBars()`,
-`addHLine()`, and `addVLine()` for empirical curves, confidence bands, and
-thresholds directly in data space:
+Combine `addPlot(..., step=..., marker=...)`, `addFillBetween()`, `addErrorBars()`,
+`addHLine()`, `addVLine()`, and `addAbLine()` for empirical curves, confidence
+bands, calibration diagonals, and thresholds directly in data space:
 
 <!-- render: core -->
 ```python
@@ -400,7 +400,9 @@ p.save("bubbles.svg")
 ## Automatic and manual ticks
 
 `easyAxes()` draws axes plus `easyTicks()`. Its defaults include directed
-axes, thickness 2, and no grid. `easyTicks()` uses about 0.01 ticks per canvas
+axes, thickness 2, and no grid. Pass `xformat=` and/or `yformat=` (e.g.
+`yformat="{:.0%}"`, `"${:,.0f}"`, or a callable) to format ticks and hover
+tooltips directly without manual tick building. `easyTicks()` uses about 0.01 ticks per canvas
 unit (clamped between 0.005 and 0.05) and by default (`nice=True`) rounds tick
 intervals to clean `1`, `2`, `2.5`, or `5 x 10^k` steps with compact labels
 (no trailing `.00` clutter on integer ticks). Pass `nice=False` to restore
@@ -429,8 +431,13 @@ p.save("custom-ticks.svg")
 
 Manual tick methods default to `grid=True`, unlike `easyAxes`/`easyTicks`.
 The minimum-range endpoint gets a label but no notch/grid line. Labels can
-be multiline. Rotated x labels anchor at their end for negative rotation or
-their start for positive rotation; use `text_anchor` to override.
+be multiline. In `addTicksX`, `easyTicks`, `easyAxes`, `addHeatmap`, and
+`addBoxPlot`, x-tick `rotation` defaults to `"auto"`, which measures label
+bounding boxes with font metrics—keeping ticks horizontal (`0` degrees) when
+clear and automatically rotating (`-30`..`-90` degrees) when adjacent labels
+would collide. Pass an explicit angle (e.g. `rotation=0` or `rotation=-45`) to
+override. Rotated x labels anchor at their end for negative rotation or their
+start for positive rotation; use `text_anchor` to override.
 `notch_length` is the total tick length centered on the axis. `pad` overrides
 the notch-end-to-label gap in canvas units.
 
@@ -512,10 +519,20 @@ a flow color scheme:
 
 ## Automatic and explicit margins
 
-Defaults are `origin="auto", margins="auto"`. Margins are estimated from
-range endpoint label widths, style fonts, notch lengths and title space.
-They are not a final pass that measures everything you later draw.
-Long/custom/rotated labels need extra space:
+Defaults are `origin="auto", margins="auto"`. Using built-in font metrics, `Plot`
+automates spacing across all four sides:
+- **Setup margins**: `addTicksX` (including auto-rotated labels), `addTicksY`
+  (such as wide custom strings or row names), `addAxisLabels` (single- or
+  multi-line), `addTitle` (auto-wrapping over-wide titles), and `addHeatmap` /
+  `addBubblePlot` colorbars automatically adjust `(O_x, O_y, m_x, m_y)` so the
+  plot area and labels fit cleanly inside `(height, width)` (or grow the canvas
+  if `(height, width)` is too small to preserve a readable plot area).
+- **Order-independent bounds protection**: Even when ticks, multi-line axis
+  labels, titles, Gantt duration annotations, or colorbars are drawn *after*
+  data layers, `Plot` shifts and expands the SVG bounds automatically so no
+  text or colorbar clips off any edge.
+
+If you want extra outer breathing room on top of automatic margins, pass `extra_margins`:
 
 ```python
 from svgflow import Plot
@@ -554,7 +571,10 @@ approximately 5% inset) against plotted lines, splines, bars, scatter markers,
 bubbles, bands, box plots, and heatmap cells—picking an unobstructed corner
 (preferring `"NE"` when clear) or minimizing overlap when every corner is busy.
 Pass any explicit compass string (`p.addLegend(anchor="NW")`) to pin the
-location, or pass `position=(x, y)` for a custom canvas-space location:
+location inside the plot, pass outside panel anchors `"right"`, `"bottom"`, or
+`"top"` (`p.addLegend(anchor="right")` or `p.addLegend(anchor="bottom", columns=4)`)
+to place the legend in a dedicated outside panel and recalculate the canvas/figure
+dimensions automatically, or pass `position=(x, y)` for a custom canvas-space location:
 
 <!-- render: core -->
 ```python

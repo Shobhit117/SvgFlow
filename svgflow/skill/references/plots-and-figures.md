@@ -27,18 +27,22 @@ p = Plot(
 ```
 
 ### Axes & Ticks (Draw BEFORE `addAxisLabels`)
-- **Automatic nice ticks**:
+- **Automatic nice ticks (with optional `xformat=` / `yformat=`)**:
   ```python
-  p.easyAxes(directed=False, grid=True, ticks_per_unit=0.018)
+  p.easyAxes(directed=False, grid=True, ticks_per_unit=0.018, yformat="{:.0%}")
+  # Supports format strings ("{:.1%}", "${:,.0f}", ".0%") or callables on xformat= / yformat=!
   # Note: easyAxes defaults to directed=True, grid=False, ticks_per_unit=0.01.
-  # For analytical charts, prefer directed=False, grid=True, ticks_per_unit=0.015..0.02.
   ```
-- **Manual / categorical ticks**:
+- **Manual / categorical ticks (`rotation="auto"` by default!)**:
   ```python
   p.addAxes(thickness=1.5, directed=False)
-  p.addTicksX([(0, "Q1"), (1, "Q2"), (2, "Q3"), (3, "Q4")], rotation=0, grid=False)
-  p.addTicksY([(0, "0%"), (25, "25%"), (50, "50%"), (75, "75%"), (100, "100%")], grid=True)
-  # If x labels are rotated (e.g. rotation=-35), add bottom room via extra_margins=(0, 35, 0, 0).
+  p.addTicksX([(0, "Q1"), (1, "Q2"), (2, "Q3"), (3, "Q4")], grid=False)
+  p.addTicksY([(0, "$0K"), (250, "$250K"), (500, "$500K")], grid=True)
+  # Automatic spacing by default (origin="auto", margins="auto", rotation="auto"):
+  # - addTicksX (and easyAxes/addHeatmap/addBoxPlot) automatically detects horizontal
+  #   overlap via font metrics and rotates x-ticks (-30..-90 deg) only when needed!
+  # - Plot automatically expands margins (or shifts/expands canvas bounds even when ticks,
+  #   multi-line axis labels, titles, or colorbars are drawn AFTER data) so nothing clips!
   ```
 - **Helper for auto-ranging inside custom `render=`**:
   ```python
@@ -49,9 +53,11 @@ p = Plot(
 ### Series & Annotation Methods (Data Coordinates)
 When `color=None` (default), series advance automatically through `style.palette` (`p.nextColor()`). Passing `label="..."` registers a legend item for `p.addLegend()`.
 
-- **Line / Spline / Step**:
-  `p.addPlot(x, y, color=None, thickness=2.2, interp=False, opacity=1, dashed=False, label=None, *, step=None, tooltip=None)`
+- **Line / Spline / Step (with optional vertex markers)**:
+  `p.addPlot(x, y, color=None, thickness=2.2, interp=False, opacity=1, dashed=False, label=None, *, step=None, marker=None, marker_scale=0.85, tooltip=None)`
   - `step`: `None` | `"post"` | `"pre"` | `"mid"` (cannot combine `step` with `interp=True`).
+  - `marker`: `None` | `"circle"` | `"square"` | `"cross"` | `True` (draws line + markers under one shared series ID and combined legend swatch!).
+  - `dashed`: `False` | `True` | SVG dasharray string (e.g. `"6,3"`, `"2,2.5"`).
 - **Scatter**:
   `p.addScatterPlot(x, y, color=None, marker_type="circle", marker_scale=0.85, label=None, *, tooltip=None)`
   - `marker_type`: `"circle"` | `"cross"` | `"square"`.
@@ -66,9 +72,10 @@ When `color=None` (default), series advance automatically through `style.palette
 - **Error Bars**:
   `p.addErrorBars(x, y, yerr=None, xerr=None, color=None, thickness=1.5, cap_size=6, *, tooltip=None)`
   - `yerr` / `xerr`: scalar, 1D sequence, or `(low_magnitudes, high_magnitudes)` 2-tuple.
-- **Reference Lines**:
+- **Reference Lines & Calibration Diagonals**:
   `p.addHLine(y, x_min=None, x_max=None, color=None, thickness=1.5, dashed=True, label=None)`
   `p.addVLine(x, y_min=None, y_max=None, color=None, thickness=1.5, dashed=True, label=None)`
+  `p.addAbLine(slope=1.0, intercept=0.0, *, color=None, thickness=1.5, dashed=True, opacity=0.75, label=None)` (clipped cleanly to `x_range` and `y_range`; defaults to `y = x` diagonal)
 - **Box-and-Whisker Distributions**:
   `p.addBoxPlot(data, positions=None, *, box_width=28, color=None, show_outliers=True, show_means=False, labels=None, grid=False, label=None)`
   - `data`: list of 1D sample arrays OR precomputed dicts `{"q1": ..., "median": ..., "q3": ..., "whislo": ..., "whishi": ..., "fliers": [...], "mean": ...}`.
@@ -78,19 +85,24 @@ When `color=None` (default), series advance automatically through `style.palette
   `p.addGantt(tasks, *, bar_height=22, color="cycle", corner_radius=4, show_labels=True, show_durations=False, grid=True)`
   - Set `y_range=(0, len(unique_task_names))` on `Plot` before `addGantt`.
   - Each item in `tasks`: `(name, start, end[, color[, progress]])` or `{"task": ..., "start": ..., "end": ..., "progress": 0.6, "text": "60%"}` (`start == end` draws a milestone diamond).
-- **2D Heatmaps** (Call **before** `addAxes` when `colorbar=True`!):
-  `p.addHeatmap(matrix_2d, *, x_labels=None, y_labels=None, cmap="viridis", vmin=None, vmax=None, colorbar=True, colorbar_label=None, annotate=False, origin="upper")`
+- **2D Heatmaps**:
+  `p.addHeatmap(matrix_2d, *, x_labels=None, y_labels=None, x_rotation="auto", cmap="viridis", vmin=None, vmax=None, colorbar=True, colorbar_label=None, annotate=False, origin="upper")`
+  - Automatically reserves space for wide `y_labels` and `colorbar`, and auto-rotates `x_labels` when they would overlap horizontally.
   - `cmap`: `"viridis"`, `"plasma"`, `"inferno"`, `"magma"`, `"cividis"`, `"blues"`, `"greens"`, `"oranges"`, `"reds"`, `"purples"`, `"ylgnbu"`, `"ylorrd"`, `"coolwarm"`, `"rdbu"`, `"bwr"`, `"grayscale"`, or sequence of `>= 2` hex colors.
   - `annotate`: `True` or format string `"{:.2f}"` / `"{:+.2f}"` (auto-picks white/dark text for contrast).
 - **Bubble Plots**:
   `p.addBubblePlot(x, y, sizes, *, color=None, cmap="viridis", colorbar=False, colorbar_label=None, size_range=(4.5, 22.0), size_norm=None, scale_by="area", size_label="size", label=None)`
   - `color` may be a numeric sequence to encode a 4th variable through `cmap`!
 
-### Labels, Title, Legend & Data Annotations
+### Labels, Title, Legend (Inside or Outside Panels) & Data Annotations
 ```python
-p.addAxisLabels("Lead Time (days)", "Fill Rate (%)")   # AFTER ticks
+p.addAxisLabels("Lead Time (days)", "Fill Rate (%)")   # AFTER ticks ("" or None omits either label)
 p.addTitle("Policy Frontier")
-p.addLegend(anchor="auto")                             # LAST ("auto", "NE", "NW", "SE", "SW", "N", "S", "E", "W")
+p.addLegend(anchor="auto")                             # LAST: inside ("auto", "NE", "NW", "SE", "SW", "N", "S", "E", "W")
+# Or place large multi-series legends OUTSIDE the plot (recalculates canvas/figure dimensions automatically!):
+# p.addLegend(anchor="right")                          # dedicated right-hand side panel
+# p.addLegend(anchor="bottom", columns=4)              # horizontal multi-column bottom panel (columns=None auto-wraps)
+# p.addLegend(anchor="top")                            # horizontal top strip below title
 
 # Custom annotation in data space -> convert via mapToCanvas:
 cx, cy = p.mapToCanvas(5.0, 95.0)
@@ -125,8 +137,12 @@ ax0.addLegend()
 
 ax1 = fig.subplot(0, 1, x_range=(0.5, 3.5), y_range=(80, 100), caption="Fill rate")
 ax1.easyAxes(directed=False, grid=True, ticks_per_unit=0.02)
-ax1.addBarPlot([1, 2, 3], [92, 96, 98], _y=[84, 89, 93], bar_width=32)
+ax1.addBarPlot([1, 2, 3], [92, 96, 98], _y=[84, 89, 93], bar_width=32, label="SKU-A")
 ax1.addAxisLabels("Tier", "Instock (%)")
+
+# Shared figure-level outside legend (deduplicates labels across subplots, expands fig dimensions,
+# and toggles series across ALL subplots simultaneously in HtmlReport / Presentation!):
+# fig.addLegend(anchor="right")   # or fig.addLegend(anchor="bottom")
 
 # Other panel types:
 # flow = fig.subflow(row, col, rowspan=1, colspan=1, style=FlowStyle.theme("ocean"))

@@ -1,0 +1,359 @@
+import io
+import json
+import re
+import tarfile
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+from pathlib import Path
+from unittest.mock import patch
+
+from svgflow import DataFramePlots, HtmlReport, Plot, Presentation, Slide
+from svgflow.katex_bundle import (
+    build_katex_css,
+    format_html_segments,
+    has_math_tokens,
+    is_katex_vendored,
+    katex_version_info,
+    load_katex_js,
+    split_math_tokens,
+    sync_katex,
+    vendor_dir,
+)
+
+
+def _extract_payload(html: str) -> dict:
+    match = re.search(r'<script id="sf-data" type="application/json">(.*?)</script>', html, re.S)
+    assert match is not None
+    return json.loads(match.group(1))
+
+
+class ReferencesSeparateTabTests(unittest.TestCase):
+    def test_single_tab_keeps_references_on_same_tab_by_default(self):
+        report = HtmlReport("Single-Tab Study")
+        report.addReference("r1", "Silver et al. (2017). Inventory Management.")
+        report.addSection("Summary")
+        report.addText("Base-stock policy {cite:r1}.")
+
+        html = report.toHtml(compress=False)
+        data = _extract_payload(html)
+        self.assertEqual(len(data["tabs"]), 1)
+        blocks = data["tabs"][0]["blocks"]
+        self.assertEqual(blocks[-2]["type"], "section")
+        self.assertEqual(blocks[-2]["title"], "References")
+        self.assertEqual(blocks[-1]["type"], "references")
+        self.assertIn('id="sf-bib-1"', blocks[-1]["html"])
+
+    def test_multi_tab_creates_separate_references_tab_by_default(self):
+        df = {"x": [1, 2, 3], "y": [10, 20, 30]}
+        report = HtmlReport("Multi-Tab Study")
+        report.addReferences({
+            "croston": ("Croston (1972). Intermittent Demand.", "https://doi.org/10.2307/3007885"),
+            "silver": "Silver, Pyke & Thomas (2017). Inventory Management.",
+        })
+
+        report.addTab(name="Overview")
+        report.addSection("Executive Summary")
+        report.addText("See {cite:croston} for intermittent demand.")
+
+        p = Plot(220, 380, x_range=(0, 3), y_range=(0, 35))
+        p.easyAxes()
+        p.addPlot([1, 2, 3], [10, 20, 30])
+        p.addTitle("Baseline {cite:silver}")
+        report.addFigure(p, caption="Trajectory {cite:croston}.")
+
+        report.addTab(DataFramePlots(df, keys=[], x="x", y="y"), name="Explorer", caption="Explorer {cite:silver}.")
+
+        # Must be idempotent and never mutate report._tabs across repeated renders:
+        user_tab_count = len(report._tabs)
+        html1 = report.toHtml(compress=False)
+        html2 = report.toHtml(compress=False)
+        self.assertEqual(html1, html2)
+        self.assertEqual(len(report._tabs), user_tab_count)
+
+        data = _extract_payload(html1)
+        self.assertEqual([t["name"] for t in data["tabs"]], ["Overview", "Explorer", "References"])
+
+        # Neither user tab should have auto-appended references blocks:
+        for user_tab in data["tabs"][:2]:
+            for blk in user_tab.get("blocks", []):
+                self.assertNotEqual(blk["type"], "references")
+
+        # Tab 2 is the dedicated References tab (with no_toc on its single heading under toc="auto"):
+        ref_tab = data["tabs"][2]
+        self.assertEqual(len(ref_tab["blocks"]), 2)
+        self.assertEqual(ref_tab["blocks"][0]["type"], "section")
+        self.assertEqual(ref_tab["blocks"][0]["title"], "References")
+        self.assertTrue(ref_tab["blocks"][0].get("no_toc"))
+        self.assertEqual(ref_tab["blocks"][1]["type"], "references")
+        self.assertIn('id="sf-bib-1"', ref_tab["blocks"][1]["html"])
+        self.assertIn('id="sf-bib-2"', ref_tab["blocks"][1]["html"])
+
+        # Citation links on Tab 0, inline SVG, and Tab 1 caption all target data-sf-tab="2":
+        prose_html = data["tabs"][0]["blocks"][1]["html"]
+        self.assertIn('data-sf-tab="2"', prose_html)
+        fig_svg = data["tabs"][0]["blocks"][2]["s"]
+        self.assertIn('data-sf-tab="2"', fig_svg)
+        ET.fromstring(fig_svg)
+        self.assertIn('data-sf-tab="2"', data["tabs"][1]["caption_html"])
+
+    def test_references_tab_explicit_true_false_and_name_collision(self):
+        # references_tab=True forces a separate tab even when there is only 1 content tab:
+        rep_force = HtmlReport("Force Separate", references={"k1": "Ref One"}, references_tab=True)
+        rep_force.addSection("Only Tab")
+        rep_force.addText("Cite {cite:k1}.")
+        d_force = _extract_payload(rep_force.toHtml(compress=False))
+        self.assertEqual([t["name"] for t in d_force["tabs"]], ["Force Separate", "References"])
+
+        # references_tab=False keeps references at the bottom of the last tab even on multi-tab reports:
+        rep_inline = HtmlReport("Force Inline", references={"k1": "Ref One"}, references_tab=False)
+        rep_inline.addTab(name="Tab A")
+        rep_inline.addText("Cite {cite:k1}.")
+        rep_inline.addTab(name="Tab B")
+        rep_inline.addText("Conclusion.")
+        d_inline = _extract_payload(rep_inline.toHtml(compress=False))
+        self.assertEqual([t["name"] for t in d_inline["tabs"]], ["Tab A", "Tab B"])
+        self.assertEqual(d_inline["tabs"][1]["blocks"][-1]["type"], "references")
+
+        # Name collision with an existing "References" tab is disambiguated cleanly:
+        rep_dup = HtmlReport("Collision", references={"k1": "Ref One"})
+        rep_dup.addTab(name="Main")
+        rep_dup.addText("Cite {cite:k1}.")
+        rep_dup.addTab(name="References")
+        rep_dup.addText("Notes about prior literature.")
+        d_dup = _extract_payload(rep_dup.toHtml(compress=False))
+        self.assertEqual([t["name"] for t in d_dup["tabs"]], ["Main", "References", "References (2)"])
+
+
+class KatexTokenizerAndBundleTests(unittest.TestCase):
+    def test_vendored_katex_assets_and_mit_license_present(self):
+        self.assertTrue(is_katex_vendored())
+        info = katex_version_info()
+        self.assertIn("version", info)
+        vdir = vendor_dir()
+        self.assertTrue((vdir / "LICENSE").is_file())
+        license_txt = (vdir / "LICENSE").read_text(encoding="utf-8")
+        self.assertIn("MIT License", license_txt)
+
+        js = load_katex_js()
+        self.assertGreater(len(js), 50_000)
+        css_default = build_katex_css([r"S^* = \mu + z\sigma"])
+        self.assertIn("data:font/woff2;base64,", css_default)
+        self.assertNotIn("url(fonts/", css_default)
+        # Specialty Fraktur @font-face binary omitted when unused, included when \mathfrak is used:
+        self.assertNotIn("@font-face{font-display:block;font-family:KaTeX_Fraktur", css_default)
+        css_fraktur = build_katex_css([r"\mathfrak{g} \oplus \mathfrak{h}"])
+        self.assertIn("@font-face{font-display:block;font-family:KaTeX_Fraktur", css_fraktur)
+
+    def test_currency_safe_math_tokenizer_and_escapes(self):
+        currency_samples = [
+            "Savings grew from $140K in Q1 to $235K in Q4.",
+            "Range ($100/$200) and $1.42M portfolio impact.",
+            "Unit price is $50 or $75 depending on tier.",
+            "$235K\nAnnualized holding-cost reduction.",
+        ]
+        for sample in currency_samples:
+            self.assertFalse(has_math_tokens(sample), msg=f"False math positive on: {sample!r}")
+
+        # Escaped \$ unescapes to literal $ without triggering math:
+        self.assertFalse(has_math_tokens(r"Literal \$x + y\$ stays plain text."))
+        rendered_esc = format_html_segments(r"Cost \$100 and \$x\$", lambda s: s)
+        self.assertEqual(rendered_esc, "Cost $100 and $x$")
+
+        # Genuine inline & display math expressions parse accurately:
+        mixed = r"Given $q^* = 0.95$ and \(z = 1.645\), solve $$S^* = \mu + z\sigma$$ or \[c_u / (c_u + c_o)\]."
+        self.assertTrue(has_math_tokens(mixed))
+        segments, found_math = split_math_tokens(mixed)
+        self.assertTrue(found_math)
+        math_tokens = [("display" if seg.display else "inline", seg.text) for seg in segments if seg.is_math]
+        self.assertEqual(
+            math_tokens,
+            [
+                ("inline", "q^* = 0.95"),
+                ("inline", "z = 1.645"),
+                ("display", r"S^* = \mu + z\sigma"),
+                ("display", "c_u / (c_u + c_o)"),
+            ],
+        )
+
+    def test_sync_katex_extracts_synthetic_release_tarball_offline(self):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            files = {
+                "katex/katex.min.js": b"window.katex={render:function(){}};",
+                "katex/katex.min.css": b"@font-face{font-family:KaTeX_Main;src:url(fonts/KaTeX_Main-Regular.woff2) format('woff2')}",
+                "katex/LICENSE": b"MIT License\nCopyright (c) KaTeX",
+                "katex/fonts/KaTeX_Main-Regular.woff2": b"WOFF2FAKEBYTES",
+            }
+            for name, payload in files.items():
+                ti = tarfile.TarInfo(name=name)
+                ti.size = len(payload)
+                tf.addfile(ti, io.BytesIO(payload))
+        tar_bytes = buf.getvalue()
+        release_json = json.dumps({
+            "tag_name": "v0.99.0",
+            "assets": [
+                {"name": "katex.tar.gz", "browser_download_url": "https://example.invalid/katex.tar.gz"},
+            ],
+        }).encode("utf-8")
+
+        def fake_fetch(url: str, *, accept: str = "*/*") -> bytes:
+            if "api.github.com" in url:
+                return release_json
+            return tar_bytes
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "katex_vendor"
+            with patch("svgflow.katex_bundle._http_get_bytes", side_effect=fake_fetch):
+                meta = sync_katex("latest", target_dir=target)
+            self.assertEqual(meta["version"], "0.99.0")
+            self.assertTrue((target / "katex.min.js.gz").is_file())
+            self.assertTrue((target / "katex.min.css.gz").is_file())
+            self.assertTrue((target / "LICENSE").is_file())
+            self.assertTrue((target / "VERSION.json").is_file())
+            self.assertTrue((target / "fonts" / "KaTeX_Main-Regular.woff2").is_file())
+
+
+class HtmlReportKatexTests(unittest.TestCase):
+    def test_report_without_math_does_not_bundle_katex(self):
+        report = HtmlReport("Plain Currency Report", description="Saved $140K to $235K in Q4.")
+        report.addSection("Financials")
+        report.addKpis([("$235K", "Net Savings", "$140K in North + $95K in Coastal", "positive")])
+        report.addText("Unit price moved from $50 to $75 across 1,015 SKUs.")
+        report.addTable({"Hub": ["North", "Coastal"], "Savings": ["$140,000", "$95,000"]})
+
+        html = report.toHtml(compress=False)
+        self.assertNotIn('id="sf-katex-css"', html)
+        self.assertNotIn("KaTeX_Main", html)
+        self.assertNotIn("__defineSymbol", html)
+        self.assertNotIn('<span class="sf-math', json.dumps(_extract_payload(html)))
+        self.assertEqual(html.count("</script>"), 2)
+
+    def test_report_bundles_katex_on_demand_and_numbers_equations(self):
+        report = HtmlReport(
+            "Newsvendor Study",
+            description=r" Quantile target $q^* = 0.95$ across hubs",
+            numbering="section",
+        )
+        report.addReference("nv1951", r"Arrow, Harris & Marschak (1951). Optimal inventory policy for $S^*$.")
+        report.addSection(r"Critical Fractile ($q^*$)", label="sec:cf")
+        report.addKpis([(r"$q^* = 0.95$", r"Target Fractile ($\alpha = 0.05$)")])
+        report.addText(
+            r"Optimal base stock in {ref:eq:fractile} balances $c_u$ and $c_o$ {cite:nv1951} while saving $140K to $235K:"
+        )
+        report.addEquation(
+            r"F_D(S^*) = \frac{c_u}{c_u + c_o}",
+            caption=r"Critical-fractile condition for $S^*$.",
+            label="eq:fractile",
+        )
+        report.addTable(
+            {
+                "Policy": [r"Gaussian ($\mu + z\sigma$)", r"Exact ($F_D^{-1}(q^*)$)"],
+                r"Target $q^*$": ["0.95", "0.95"],
+            },
+            caption=r"Comparison under {ref:eq:fractile}.",
+        )
+
+        html = report.toHtml(compress=False)
+        self.assertIn('id="sf-katex-css"', html)
+        self.assertIn("data:font/woff2;base64,", html)
+        self.assertNotIn("url(fonts/", html)
+        # Single-file offline invariants preserved:
+        self.assertEqual(html.count("</script>"), 2)
+        self.assertNotRegex(html, r"<(script|link|img)[^>]+(src|href)=")
+
+        data = _extract_payload(html)
+        self.assertRegex(html, r'<p class="sf-desc">[^<]*<span class="sf-math" data-sf-tex="q\^\* = 0\.95">')
+        blocks = data["tabs"][0]["blocks"]
+        eq_blk = next(b for b in blocks if b["type"] == "equation")
+        self.assertIn("(1.1)", eq_blk["html"])
+        self.assertIn("Equation 1.1:", eq_blk["html"])
+        self.assertIn('data-sf-display="1"', eq_blk["html"])
+
+        prose_blk = next(b for b in blocks if b["type"] == "text")
+        self.assertIn(">Equation 1.1</a>", prose_blk["html"])
+        # Currency in the same sentence remained literal:
+        self.assertIn("saving $140K to $235K", prose_blk["html"])
+
+    def test_math_false_disables_katex_bundling(self):
+        report = HtmlReport("Math Disabled", math=False)
+        report.addText(r"Literal $x + y = z$ should stay plain.")
+        html = report.toHtml(compress=False)
+        self.assertNotIn('id="sf-katex-css"', html)
+        self.assertNotIn('<span class="sf-math', json.dumps(_extract_payload(html)))
+
+
+class PresentationKatexTests(unittest.TestCase):
+    def test_presentation_without_math_stays_pure_svg_without_katex(self):
+        deck = Presentation("Pure SVG Deck", theme="ocean")
+        deck.addTitleSlide(subtitle="Saved $140K to $235K")
+        s = deck.addSlide("Summary", rows=1, cols=2)
+        s.addBullets(["Portfolio saved $235K across hubs."], row=0, col=0, card=True)
+        s.addTextBox("$235K\nAnnual savings", row=0, col=1, card=True, align="center", valign="center")
+
+        html = deck.toHtml(compress=False)
+        self.assertNotIn('id="sf-katex-css"', html)
+        data = _extract_payload(html)
+        for sl in data["slides"]:
+            self.assertNotIn("<foreignObject", sl["s"])
+            ET.fromstring(sl["s"])
+
+    def test_presentation_inline_and_display_katex_valid_xml_and_bundling(self):
+        deck = Presentation("Optimization Talk", theme="ocean")
+        deck.addReference("silver", "Silver et al. (2017). Inventory Management.")
+        deck.addTitleSlide(r"Base-Stock Policy ($S^*$)", subtitle=r"Target service $q^* = 0.95$")
+
+        s = deck.addSlide(
+            r"Critical Fractile & Safety Stock ($\sigma_L$)",
+            rows=1,
+            cols=2,
+            notes=r"Emphasize $\sigma_L = \sqrt{L}\,\sigma_D$ during Q&A.",
+        )
+        s.addBullets(
+            [
+                r"Fractile $q^* = c_u / (c_u + c_o)$ in {ref:eq:nv} {cite:silver}",
+                (r" Gaussian approximation ($\mu_L, \sigma_L$):", [r"Safety stock $z_{q^*}\sigma_L$", "Saves $235K/yr"]),
+            ],
+            row=0,
+            col=0,
+            title=r"Key Properties ($q^*$)",
+            card=True,
+        )
+        s.addEquation(
+            [r"S^* = F_D^{-1}(q^*)", r"q^* = \frac{c_u}{c_u + c_o}"],
+            row=0,
+            col=1,
+            title="Optimality",
+            caption=r"Exact discrete fractile ($q^*$).",
+            label="eq:nv",
+            card=True,
+        )
+
+        # Both compressed and uncompressed HTML decks must bundle KaTeX and preserve script invariants:
+        html_plain = deck.toHtml(compress=False)
+        html_gz = deck.toHtml(compress=True)
+        for html in (html_plain, html_gz):
+            self.assertIn('id="sf-katex-css"', html)
+            self.assertEqual(html.count("</script>"), 2)
+            self.assertNotRegex(html, r"<(script|link|img)[^>]+(src|href)=")
+
+        data = _extract_payload(html_plain)
+        self.assertIn("sf-math", data["slides"][1]["nh"])
+        for sl in data["slides"]:
+            ET.fromstring(sl["s"])
+        self.assertIn("<foreignObject", data["slides"][1]["s"])
+        self.assertIn("Equation 1", data["slides"][1]["s"])
+
+        # Embedding a Slide with KaTeX math into an HtmlReport also bundles KaTeX and produces valid XML:
+        standalone_slide = Slide(720, 1280, rows=1, cols=1, title=r"Embedded Slide ($\beta$)")
+        standalone_slide.addLaTeXBox(r"\hat{\beta} = (X^\top X)^{-1} X^\top y", backend="katex", card=True)
+        rep = HtmlReport("Embedded Slide Report")
+        rep.addFigure(standalone_slide)
+        rep_html = rep.toHtml(compress=False)
+        self.assertIn('id="sf-katex-css"', rep_html)
+        rep_svg = _extract_payload(rep_html)["tabs"][0]["blocks"][0]["s"]
+        ET.fromstring(rep_svg)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -63,9 +63,10 @@ optional header (`title`, `subtitle`, accent rule) above a `rows × cols` grid:
 
 | Method | Purpose |
 | --- | --- |
-| `s.addBullets(items, row=0, col=0, ...)` | Word-wrapped bullets (auto-shrinks font if needed so long lists never overflow; `auto_fit=False` to disable); use `(text, [sub_items])` tuples for nested levels and `card=True` for a rounded card |
-| `s.addTextBox(text, row=0, col=0, ...)` | Wrapped paragraphs, callouts or centered metric cards (`align=`, `valign=`, `auto_fit=True`, `card=True`) |
-| `s.addLaTeXBox(tex, row=0, col=0, ...)` | Display one or more stacked LaTeX equations (`align="center" \| "left" \| "right"`, theme-aware color, `auto_fit=True`, optional `title=`, `caption=`, `label=`, `card=True`) |
+| `s.addBullets(items, row=0, col=0, ...)` | Word-wrapped bullets (auto-shrinks font if needed so long lists never overflow; `auto_fit=False` to disable); supports inline `$...$` KaTeX math, `(text, [sub_items])` nested levels, and `card=True` |
+| `s.addTextBox(text, row=0, col=0, ...)` | Wrapped paragraphs, callouts or centered metric cards (`align=`, `valign=`, `auto_fit=True`, `card=True`, inline/display KaTeX math) |
+| `s.addEquation(tex, row=0, col=0, ...)` | Zero-dependency offline KaTeX display equations rendered directly in the browser (`align="center" \| "left" \| "right"`, `auto_fit=True`, optional `title=`, `caption=`, `label=`, `numbered=`, `card=True`) |
+| `s.addLaTeXBox(tex, row=0, col=0, ...)` | Display one or more stacked LaTeX equations (`backend="latex"` compiles vector SVG via `pdflatex` + Inkscape for Inkscape PDF export; `backend="katex"` uses bundled KaTeX) |
 | `s.addImageBox(source, row=0, col=0, ...)` | Embed a raster image (path, bytes, NumPy array, PIL image) as base64, fitted into the cell (`fit="contain"/"cover"/"stretch"`, optional `title=`, `caption=`, `label=`, `card=True`) |
 | `s.addTable(data, row=0, col=0, ...)` | Draw a theme-aware vector SVG table from a DataFrame, dict or 2D list (`lines="horizontal"/"booktabs"/"grid"/"outer"/"none"`, `style=TableStyle(...)`, `caption=`, `label=`, `bold_rows=`) |
 | `s.subplot(row=0, col=0, ...)` | Create a `Plot` sized to the grid cell(s) with its own local coordinates (optional `caption=`, `label=`) |

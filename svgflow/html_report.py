@@ -22,6 +22,12 @@ from .canvas import Canvas, Color, Number, _tooltip_attrs, font_face_css
 from .dataframe_plots import DataFramePlots
 from .external_figures import uniquify_svg_ids
 from .images import image_data_uri
+from .katex_bundle import (
+    build_katex_css,
+    format_html_segments,
+    load_katex_js,
+    strip_outer_math_delimiters,
+)
 from .numbering import (
     BibEntry,
     CaptionPosition,
@@ -124,7 +130,40 @@ main { padding: 16px 28px 28px; }
 .sf-sec-num { color: var(--accent); margin-right: .45em; font-variant-numeric: tabular-nums; }
 .sf-prose { max-width: 78ch; line-height: 1.62; margin: 10px 0 14px; color: var(--fg); }
 .sf-prose p { margin: 0 0 10px; white-space: pre-line; }
-.sf-prose p:last-child { margin-bottom: 0; }
+.sf-prose p:last-child { margin: 0; }
+.sf-math-disp { display: block; text-align: center; margin: .65em 0; overflow-x: auto; overflow-y: hidden; }
+.sf-eq-block { max-width: 82ch; margin: 16px 0 20px; padding: 12px 18px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+.sf-eq-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.sf-eq-body { flex: 1; min-width: 0; text-align: center; overflow-x: auto; overflow-y: hidden; display: flex; flex-direction: column; gap: 8px; }
+.sf-eq-body .katex-display { margin: .25em 0; }
+.sf-eq-num { flex: 0 0 auto; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; user-select: none; }
+.sf-eq-cap { margin: 8px 4px 0; font-size: .86rem; line-height: 1.45; color: var(--muted); text-align: center; }
+.sf-kpis {
+  display: grid; gap: 14px; margin: 14px 0 20px;
+  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+}
+.sf-kpi {
+  background: var(--card); border: 1px solid var(--line);
+  border-top: 3px solid var(--sf-kpi-accent, var(--accent));
+  border-radius: 10px; padding: 14px 18px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, .04);
+  display: flex; flex-direction: column; justify-content: center; min-width: 0;
+}
+.sf-kpi-val {
+  font-size: 1.52rem; font-weight: 700; line-height: 1.18; color: var(--fg);
+  font-variant-numeric: tabular-nums; word-break: break-word;
+}
+.sf-kpi-lbl {
+  margin-top: 5px; font-size: .78rem; font-weight: 650; color: var(--muted);
+  text-transform: uppercase; letter-spacing: .035em; line-height: 1.3;
+}
+.sf-kpi-sub {
+  margin-top: 4px; font-size: .78rem; line-height: 1.32;
+  color: var(--sf-kpi-sub, var(--muted)); font-variant-numeric: tabular-nums;
+}
+@media (max-width: 640px) {
+  .sf-kpis { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)) !important; }
+}
 .sf-ref { color: var(--accent); text-decoration: none; font-weight: 550; border-bottom: 1px solid rgba(37,99,235,.35); }
 .sf-ref:hover { border-bottom-color: var(--accent); }
 .sf-cite-grp { white-space: nowrap; font-variant-numeric: tabular-nums; }
@@ -254,10 +293,11 @@ _JS = r"""
     var explorer = { tab: spec, widgets: widgets, status: null, plots: null, sel: [], syncUrl: syncUrl };
     (spec.keys || []).slice(0, spec.dropdowns || 0).forEach(function (key, level) {
       var isSlider = sliderSet.has(key);
+      var dispKey = (spec.keyLabels && spec.keyLabels[level]) || key;
       var box = el("div", isSlider ? "sf-control sf-control-slider" : "sf-control"), id = idPrefix + "-" + level;
-      var label = el("label", null, key); label.htmlFor = id;
+      var label = el("label", null, dispKey); label.htmlFor = id;
       var prev = el("button", null, "\u2039"), next = el("button", null, "\u203a");
-      prev.type = next.type = "button"; prev.title = "Previous " + key; next.title = "Next " + key;
+      prev.type = next.type = "button"; prev.title = "Previous " + dispKey; next.title = "Next " + dispKey;
 
       if (isSlider) {
         var topRow = el("div", "sf-label-row"), valOut = el("output", "sf-val", "");
@@ -315,7 +355,13 @@ _JS = r"""
     var section = el("section", "sf-view");
     section.id = "sf-view-" + index;
     section.setAttribute("role", "tabpanel");
-    if (tab.description) section.appendChild(el("p", "sf-desc", tab.description));
+    if (tab.description_html) {
+      var descP = el("p", "sf-desc");
+      descP.innerHTML = tab.description_html;
+      section.appendChild(descP);
+    } else if (tab.description) {
+      section.appendChild(el("p", "sf-desc", tab.description));
+    }
     var primary = null, Hydrators = [];
     if (tab.panels && tab.panels.length) {
       var primaryHost = section;
@@ -341,6 +387,14 @@ _JS = r"""
         var div = el("div", "sf-prose");
         div.innerHTML = blk.html;
         section.appendChild(div);
+      } else if (blk.type === "kpis") {
+        var kpiHolder = document.createElement("div");
+        kpiHolder.innerHTML = blk.html;
+        if (kpiHolder.firstElementChild) section.appendChild(kpiHolder.firstElementChild);
+      } else if (blk.type === "equation") {
+        var eqHolder = document.createElement("div");
+        eqHolder.innerHTML = blk.html;
+        if (eqHolder.firstElementChild) section.appendChild(eqHolder.firstElementChild);
       } else if (blk.type === "references") {
         var bibHolder = document.createElement("div");
         bibHolder.innerHTML = blk.html;
@@ -351,7 +405,11 @@ _JS = r"""
         Hydrators.push(function () {
           SF.withSvgs([blk], function (chunks) {
             holder.innerHTML = chunks[0];
-            if (holder.firstElementChild) holder.replaceWith(holder.firstElementChild);
+            var tblRoot = holder.firstElementChild;
+            if (tblRoot) {
+              holder.replaceWith(tblRoot);
+              SF.renderMath(tblRoot);
+            }
           });
         });
       } else if (blk.type === "svg") {
@@ -370,6 +428,7 @@ _JS = r"""
           SF.withSvgs([blk], function (svgs) {
             var svg = svgs[0];
             stage.innerHTML = svg;
+            SF.renderMath(stage);
             var base = (blk.base || "figure").replace(/[^\w.-]+/g, "_") || "figure";
             attachPlotActions(fig, stage, svg, blk.title || DATA.title, base);
           }, function (err) {
@@ -453,6 +512,7 @@ _JS = r"""
       var svg = svgs[idx];
       var fig = el("figure", "sf-plot");
       fig.innerHTML = svg;
+      SF.renderMath(fig);
       var base = panelBaseName(tab, p), ttl = panelTitle(tab, p);
       attachPlotActions(fig, fig, svg, ttl, base);
       view.plots.appendChild(fig);
@@ -599,6 +659,7 @@ _JS = r"""
     var view = views[index];
     if (!view.ready) {
       view.ready = true;
+      SF.renderMath(view.section);
       view.hydrators.forEach(function (fn) { fn(); });
       if (!view.primary) writeHash();
     } else {
@@ -642,6 +703,8 @@ _JS = r"""
   }
 
   // Restore a shared selection from the URL fragment (#tab=..&key=value..).
+  var hdrEl = document.querySelector("header");
+  if (hdrEl) SF.renderMath(hdrEl);
   var params = new URLSearchParams(location.hash.slice(1)), start = 0;
   DATA.tabs.forEach(function (tab, i) { if (tab.name === params.get("tab")) start = i; });
   var startView = views[start];
@@ -655,9 +718,16 @@ _JS = r"""
 
   function extractTableRows(tbl, sep, csvQuote) {
     var lines = [];
+    function cellText(c) {
+      if (!c.querySelector || !c.querySelector(".katex-mathml")) return c.textContent || "";
+      var clone = c.cloneNode(true);
+      var mml = clone.querySelectorAll(".katex-mathml");
+      for (var i = 0; i < mml.length; i++) mml[i].remove();
+      return clone.textContent || "";
+    }
     function fmtRow(tr) {
       return Array.prototype.map.call(tr.cells, function (c) {
-        var s = (c.textContent || "").replace(/\r?\n/g, " ").trim();
+        var s = cellText(c).replace(/\r?\n/g, " ").trim();
         if (csvQuote && (s.indexOf(",") >= 0 || s.indexOf('"') >= 0 || s.indexOf("\n") >= 0)) {
           return '"' + s.replace(/"/g, '""') + '"';
         }
@@ -775,12 +845,12 @@ svg rect.sf-mark:hover, svg circle.sf-mark:hover, svg ellipse.sf-mark:hover, svg
 svg g.sf-mark:hover { filter: brightness(1.05) drop-shadow(0 2px 5px rgba(15, 23, 42, .18)); }
 svg .sf-leg-hit { cursor: pointer; pointer-events: all; transition: fill-opacity .12s; }
 svg .sf-leg-hit:hover { fill-opacity: .11; }
-svg .sf-series-off { display: none !important; }
-svg .sf-series-dim:not(.sf-hit) { opacity: .16 !important; transition: opacity .12s; }
-svg [data-sf-leg-txt] { transition: fill-opacity .12s; }
-svg [data-sf-leg-txt].sf-leg-off { fill-opacity: .36; text-decoration: line-through; }
-svg [data-sf-leg-sw] { transition: opacity .12s; }
-svg [data-sf-leg-sw].sf-leg-off { opacity: .25; }
+svg .sf-series-off, svg .sf-fseries-off { display: none !important; }
+svg .sf-series-dim:not(.sf-hit), svg .sf-fseries-dim:not(.sf-hit) { opacity: .16 !important; transition: opacity .12s; }
+svg [data-sf-leg-txt], svg [data-sf-fleg-txt] { transition: fill-opacity .12s; }
+svg [data-sf-leg-txt].sf-leg-off, svg [data-sf-fleg-txt].sf-leg-off { fill-opacity: .36; text-decoration: line-through; }
+svg [data-sf-leg-sw], svg [data-sf-fleg-sw] { transition: opacity .12s; }
+svg [data-sf-leg-sw].sf-leg-off, svg [data-sf-fleg-sw].sf-leg-off { opacity: .25; }
 .sf-tooltip {
   position: fixed; left: 0; top: 0; z-index: 9999; pointer-events: none;
   max-width: min(340px, calc(100vw - 24px)); padding: 7px 11px; border-radius: 7px;
@@ -839,6 +909,8 @@ svg [data-sf-leg-sw].sf-leg-off { opacity: .25; }
   padding: 3px 10px; border-radius: 999px; pointer-events: none;
 }
 @media print { .sf-tooltip, .sf-lightbox { display: none !important; } }
+svg foreignObject { overflow: visible; }
+.sf-fo-math-disp { display: block; text-align: center; margin: .4em 0; }
 """
 
 _SHARED_JS = r"""
@@ -846,12 +918,60 @@ _SHARED_JS = r"""
   "use strict";
   var SVG_NS = "http://www.w3.org/2000/svg";
   var fontEl = document.getElementById("sf-fonts");
+  var katexCssEl = document.getElementById("sf-katex-css");
   var dataEl = document.getElementById("sf-data");
   var DATA = null;
   var tipsEnabled = true;
   if (dataEl) {
     try { DATA = JSON.parse(dataEl.textContent); } catch (e) {}
     if (DATA && DATA.tooltips === false) tipsEnabled = false;
+  }
+
+  // ---- Packaged KaTeX math rendering (no-op when KaTeX is not bundled) -----
+  function renderMath(root, htmlOnly) {
+    if (!root || typeof window.katex === "undefined" || !root.querySelectorAll) return;
+    var nodes = root.querySelectorAll(".sf-math[data-sf-tex]");
+    for (var i = 0; i < nodes.length; i++) {
+      var m = nodes[i];
+      if (!htmlOnly && m.getAttribute("data-sf-katex") === "1") continue;
+      var tex = m.getAttribute("data-sf-tex") || "";
+      var disp = m.getAttribute("data-sf-display") === "1";
+      try {
+        window.katex.render(tex, m, {
+          displayMode: disp,
+          output: htmlOnly ? "html" : "htmlAndMathml",
+          throwOnError: false,
+          strict: "ignore"
+        });
+      } catch (err) {}
+      m.setAttribute("data-sf-katex", "1");
+    }
+    var fitBoxes = root.querySelectorAll("[data-sf-autofit]");
+    for (var j = 0; j < fitBoxes.length; j++) {
+      var box = fitBoxes[j];
+      var maxH = parseFloat(box.getAttribute("data-sf-maxh")) || 0;
+      var maxW = parseFloat(box.getAttribute("data-sf-maxw")) || 0;
+      var baseSz = parseFloat(box.getAttribute("data-sf-basesz")) || 20;
+      var minSz = parseFloat(box.getAttribute("data-sf-autofit")) || 10;
+      if (maxH <= 0) continue;
+      if (box.getAttribute("data-sf-fitmode") === "scale") {
+        box.style.transform = "";
+        var sw = box.scrollWidth, sh = box.scrollHeight;
+        if ((maxW > 0 && sw > maxW + 1) || (maxH > 0 && sh > maxH + 1)) {
+          var sc = Math.min(maxW > 0 ? maxW / sw : 1, maxH > 0 ? maxH / sh : 1, 1);
+          box.style.transformOrigin = box.getAttribute("data-sf-fitorigin") || "center center";
+          box.style.transform = "scale(" + sc.toFixed(4) + ")";
+        }
+      } else if (box.scrollHeight > maxH + 1 && baseSz > minSz) {
+        var lo = minSz, hi = baseSz;
+        for (var step = 0; step < 8; step++) {
+          var mid = (lo + hi) / 2;
+          box.style.fontSize = mid.toFixed(2) + "px";
+          if (box.scrollHeight <= maxH + 1) lo = mid; else hi = mid;
+        }
+        box.style.fontSize = lo.toFixed(2) + "px";
+      }
+    }
   }
 
   // ---- Optional gzip+base64 SVG payloads (compress=True) -------------------
@@ -899,9 +1019,22 @@ _SHARED_JS = r"""
 
   // ---- Standalone SVG & High-DPI PNG export --------------------------------
   function embedFontsInSvg(rawSvg) {
-    var css = fontEl && fontEl.textContent.trim();
-    if (!css) return rawSvg;
-    return rawSvg.replace(/<svg[^>]*>/, function (m) { return m + "<style>" + css + "</style>"; });
+    var svg = rawSvg;
+    if (typeof window.katex !== "undefined" && svg.indexOf("data-sf-tex=") >= 0 && typeof DOMParser !== "undefined") {
+      try {
+        var doc = new DOMParser().parseFromString(svg, "image/svg+xml");
+        if (doc && doc.documentElement && !doc.querySelector("parsererror")) {
+          renderMath(doc.documentElement, true);
+          svg = new XMLSerializer().serializeToString(doc.documentElement);
+        }
+      } catch (e) {}
+    }
+    var cssParts = [];
+    if (fontEl && fontEl.textContent.trim()) cssParts.push(fontEl.textContent.trim());
+    if (katexCssEl && katexCssEl.textContent.trim() && svg.indexOf("katex") >= 0) cssParts.push(katexCssEl.textContent.trim());
+    if (!cssParts.length) return svg;
+    var css = cssParts.join("\n");
+    return svg.replace(/<svg[^>]*>/, function (m) { return m + "<style>" + css + "</style>"; });
   }
 
   function parseSvgSize(rawSvg) {
@@ -1128,6 +1261,7 @@ _SHARED_JS = r"""
     lbCard.style.setProperty("--lb-w", String(sz.w));
     lbCard.style.setProperty("--lb-h", String(sz.h));
     lbCard.innerHTML = prefixLbIds(rawSvg);
+    renderMath(lbCard);
     lbState.svgEl = lbCard.querySelector("svg");
     if (focusBox && focusBox.w > 0 && focusBox.h > 0) {
       var aspect = sz.w / sz.h, boxAspect = focusBox.w / focusBox.h;
@@ -1248,82 +1382,96 @@ _SHARED_JS = r"""
 
   // ---- Interactive Legend Engine (hover highlight, click toggle, solo) -----
   var legendStateCache = new WeakMap();
-  var hoveredLegScope = null, hoveredLegSid = null;
+  var hoveredLegScope = null, hoveredLegSid = null, hoveredLegIsFig = false;
 
   function findLegHit(node) {
     while (node && node !== document && node !== document.body) {
-      if (node.classList && node.classList.contains("sf-leg-hit") && node.hasAttribute("data-sf-leg")) return node;
+      if (node.classList && node.classList.contains("sf-leg-hit") && (node.hasAttribute("data-sf-leg") || node.hasAttribute("data-sf-fleg"))) {
+        return node;
+      }
       node = node.parentNode;
     }
     return null;
   }
 
-  function findPlotScope(node) {
+  function findLegendScope(leg) {
+    var isFig = leg.hasAttribute("data-sf-fleg");
+    var wantCls = isFig ? "sf-fig-scope" : "sf-plot-scope";
+    var node = leg;
     while (node && node !== document && node !== document.body) {
-      if (node.classList && node.classList.contains("sf-plot-scope")) return node;
+      if (node.classList && node.classList.contains(wantCls)) return { scope: node, isFig: isFig };
       node = node.parentNode;
     }
     return null;
   }
 
-  function getLegendState(scopeG) {
+  function getLegendState(scopeG, isFig) {
     var st = legendStateCache.get(scopeG);
     if (st) return st;
-    var legEls = scopeG.querySelectorAll(".sf-leg-hit[data-sf-leg]");
+    var attr = isFig ? "data-sf-fleg" : "data-sf-leg";
+    var legEls = scopeG.querySelectorAll(".sf-leg-hit[" + attr + "]");
     var allSids = [];
     for (var i = 0; i < legEls.length; i++) {
-      var s = legEls[i].getAttribute("data-sf-leg");
+      var s = legEls[i].getAttribute(attr);
       if (s !== null && allSids.indexOf(s) < 0) allSids.push(s);
     }
-    st = { hidden: new Set(), allSids: allSids };
+    st = { hidden: new Set(), allSids: allSids, isFig: isFig };
     legendStateCache.set(scopeG, st);
     return st;
   }
 
-  function syncLegendScope(scopeG) {
-    var st = getLegendState(scopeG);
-    var seriesEls = scopeG.querySelectorAll("[data-sf-s]");
+  function syncLegendScope(scopeG, isFig) {
+    var st = getLegendState(scopeG, isFig);
+    var sAttr = isFig ? "data-sf-fs" : "data-sf-s";
+    var offCls = isFig ? "sf-fseries-off" : "sf-series-off";
+    var dimCls = isFig ? "sf-fseries-dim" : "sf-series-dim";
+    var tAttr = isFig ? "data-sf-fleg-txt" : "data-sf-leg-txt";
+    var swAttr = isFig ? "data-sf-fleg-sw" : "data-sf-leg-sw";
+    var seriesEls = scopeG.querySelectorAll("[" + sAttr + "]");
     for (var i = 0; i < seriesEls.length; i++) {
-      var el = seriesEls[i], sid = el.getAttribute("data-sf-s");
+      var el = seriesEls[i], sid = el.getAttribute(sAttr);
       var isOff = st.hidden.has(sid);
-      el.classList.toggle("sf-series-off", isOff);
-      var isDim = !isOff && hoveredLegScope === scopeG && hoveredLegSid !== null && sid !== hoveredLegSid && !st.hidden.has(hoveredLegSid);
-      el.classList.toggle("sf-series-dim", isDim);
+      el.classList.toggle(offCls, isOff);
+      var isDim = !isOff && hoveredLegScope === scopeG && hoveredLegIsFig === isFig && hoveredLegSid !== null && sid !== hoveredLegSid && !st.hidden.has(hoveredLegSid);
+      el.classList.toggle(dimCls, isDim);
     }
-    var txtEls = scopeG.querySelectorAll("[data-sf-leg-txt]");
+    var txtEls = scopeG.querySelectorAll("[" + tAttr + "]");
     for (var j = 0; j < txtEls.length; j++) {
-      txtEls[j].classList.toggle("sf-leg-off", st.hidden.has(txtEls[j].getAttribute("data-sf-leg-txt")));
+      txtEls[j].classList.toggle("sf-leg-off", st.hidden.has(txtEls[j].getAttribute(tAttr)));
     }
-    var swEls = scopeG.querySelectorAll("[data-sf-leg-sw]");
+    var swEls = scopeG.querySelectorAll("[" + swAttr + "]");
     for (var k = 0; k < swEls.length; k++) {
-      swEls[k].classList.toggle("sf-leg-off", st.hidden.has(swEls[k].getAttribute("data-sf-leg-sw")));
+      swEls[k].classList.toggle("sf-leg-off", st.hidden.has(swEls[k].getAttribute(swAttr)));
     }
   }
 
   function clearLegendHover() {
     if (hoveredLegScope) {
-      var prev = hoveredLegScope;
+      var prev = hoveredLegScope, prevFig = hoveredLegIsFig;
       hoveredLegScope = null;
       hoveredLegSid = null;
-      syncLegendScope(prev);
+      hoveredLegIsFig = false;
+      syncLegendScope(prev, prevFig);
     }
   }
 
-  function setLegendHover(scopeG, sid) {
-    if (hoveredLegScope === scopeG && hoveredLegSid === sid) return;
-    if (hoveredLegScope && hoveredLegScope !== scopeG) {
-      var old = hoveredLegScope;
+  function setLegendHover(scopeG, sid, isFig) {
+    if (hoveredLegScope === scopeG && hoveredLegSid === sid && hoveredLegIsFig === isFig) return;
+    if (hoveredLegScope && (hoveredLegScope !== scopeG || hoveredLegIsFig !== isFig)) {
+      var old = hoveredLegScope, oldFig = hoveredLegIsFig;
       hoveredLegScope = null;
       hoveredLegSid = null;
-      syncLegendScope(old);
+      hoveredLegIsFig = false;
+      syncLegendScope(old, oldFig);
     }
     hoveredLegScope = scopeG;
     hoveredLegSid = sid;
-    syncLegendScope(scopeG);
+    hoveredLegIsFig = isFig;
+    syncLegendScope(scopeG, isFig);
   }
 
-  function soloLegendSeries(scopeG, sid) {
-    var st = getLegendState(scopeG);
+  function soloLegendSeries(scopeG, sid, isFig) {
+    var st = getLegendState(scopeG, isFig);
     if (st.allSids.length <= 1) {
       if (st.hidden.has(sid)) st.hidden.delete(sid); else st.hidden.add(sid);
     } else {
@@ -1335,35 +1483,36 @@ _SHARED_JS = r"""
         st.allSids.forEach(function (other) { if (other !== sid) st.hidden.add(other); });
       }
     }
-    syncLegendScope(scopeG);
+    syncLegendScope(scopeG, isFig);
   }
 
   document.addEventListener("click", function (e) {
     var leg = findLegHit(e.target);
     if (!leg) return;
-    var scopeG = findPlotScope(leg);
-    if (!scopeG) return;
+    var found = findLegendScope(leg);
+    if (!found) return;
     e.stopPropagation();
     hideTip();
-    var sid = leg.getAttribute("data-sf-leg");
+    var sid = leg.getAttribute(found.isFig ? "data-sf-fleg" : "data-sf-leg");
     if (e.altKey || e.metaKey || e.ctrlKey) {
-      soloLegendSeries(scopeG, sid);
+      soloLegendSeries(found.scope, sid, found.isFig);
       return;
     }
-    var st = getLegendState(scopeG);
+    var st = getLegendState(found.scope, found.isFig);
     if (st.hidden.has(sid)) st.hidden.delete(sid); else st.hidden.add(sid);
-    syncLegendScope(scopeG);
+    syncLegendScope(found.scope, found.isFig);
   });
 
   document.addEventListener("dblclick", function (e) {
     var leg = findLegHit(e.target);
     if (!leg) return;
-    var scopeG = findPlotScope(leg);
-    if (!scopeG) return;
+    var found = findLegendScope(leg);
+    if (!found) return;
     e.preventDefault();
     e.stopPropagation();
     hideTip();
-    soloLegendSeries(scopeG, leg.getAttribute("data-sf-leg"));
+    var sid = leg.getAttribute(found.isFig ? "data-sf-fleg" : "data-sf-leg");
+    soloLegendSeries(found.scope, sid, found.isFig);
   });
 
   // ---- Tooltip & Nearest-Point Crosshair Engine ----------------------------
@@ -1611,15 +1760,22 @@ _SHARED_JS = r"""
     tip.style.transform = "translate3d(" + Math.round(left) + "px," + Math.round(top) + "px,0)";
   }
 
+  function isSeriesOff(el) {
+    return !!(el && el.classList && (el.classList.contains("sf-series-off") || el.classList.contains("sf-fseries-off")));
+  }
+
   function handlePointer(clientX, clientY, target) {
     if (lbState.drag && lbState.drag.moved) return;
 
     // 0. Interactive legend hover highlight
     var legHit = findLegHit(target);
     if (legHit) {
-      var legScope = findPlotScope(legHit);
+      var foundLeg = findLegendScope(legHit);
       if (curKey) hideTip();
-      if (legScope) setLegendHover(legScope, legHit.getAttribute("data-sf-leg"));
+      if (foundLeg) {
+        var hoverSid = legHit.getAttribute(foundLeg.isFig ? "data-sf-fleg" : "data-sf-leg");
+        setLegendHover(foundLeg.scope, hoverSid, foundLeg.isFig);
+      }
       return;
     }
     if (hoveredLegScope) clearLegendHover();
@@ -1628,7 +1784,7 @@ _SHARED_JS = r"""
 
     // 1. Direct foreground discrete marks (bars, boxes, Gantt tasks, reference lines, scatter dots)
     var direct = findTipEl(target, true);
-    if (direct && !direct.classList.contains("sf-series-off")) {
+    if (direct && !isSeriesOff(direct)) {
       var dCls = direct.getAttribute("class") || "";
       if (dCls.indexOf("sf-hit") < 0 && dCls.indexOf("sf-lpt") < 0) {
         clearXhair();
@@ -1660,7 +1816,7 @@ _SHARED_JS = r"""
             var bestP = null, bestD2 = Infinity;
             for (var p = 0; p < sc.linePts.length; p++) {
               var lp = sc.linePts[p];
-              if (lp.el.classList.contains("sf-series-off")) continue;
+              if (isSeriesOff(lp.el)) continue;
               var d2 = (lp.cx - loc.x) * (lp.cx - loc.x) + (lp.cy - loc.y) * (lp.cy - loc.y);
               if (d2 < bestD2) { bestD2 = d2; bestP = lp; }
             }
@@ -1669,7 +1825,7 @@ _SHARED_JS = r"""
             var bestDx = Infinity, bestTie = Infinity;
             for (var q = 0; q < sc.linePts.length; q++) {
               var lq = sc.linePts[q];
-              if (lq.el.classList.contains("sf-series-off")) continue;
+              if (isSeriesOff(lq.el)) continue;
               var dx = Math.abs(lq.cx - loc.x), dy = Math.abs(lq.cy - loc.y);
               if (dx < bestDx - 0.25 || (Math.abs(dx - bestDx) <= 0.25 && dy < bestTie)) {
                 bestDx = dx; bestTie = dy; anchorX = lq.cx;
@@ -1680,7 +1836,7 @@ _SHARED_JS = r"""
                 var bestS = null, bestSDx = 1.25, bestSDy = Infinity;
                 for (var k = 0; k < arr.length; k++) {
                   var cand = arr[k];
-                  if (cand.el.classList.contains("sf-series-off")) continue;
+                  if (isSeriesOff(cand.el)) continue;
                   var cdx = Math.abs(cand.cx - anchorX), cdy = Math.abs(cand.cy - loc.y);
                   if (cdx <= bestSDx && (cdx < bestSDx - 0.2 || cdy < bestSDy)) {
                     bestSDx = cdx; bestSDy = cdy; bestS = cand;
@@ -1705,7 +1861,7 @@ _SHARED_JS = r"""
           var bestSc = null, bestScPx = 26;
           for (var sIdx = 0; sIdx < sc.scatterPts.length; sIdx++) {
             var sp = sc.scatterPts[sIdx];
-            if (sp.el.classList.contains("sf-series-off")) continue;
+            if (isSeriesOff(sp.el)) continue;
             var scr = localToScreen(ctm, sp.cx, sp.cy);
             var pxDist = Math.hypot(scr.x - clientX, scr.y - clientY);
             if (pxDist <= bestScPx) { bestScPx = pxDist; bestSc = sp; }
@@ -1726,7 +1882,7 @@ _SHARED_JS = r"""
 
     // 3. Fallback: background shaded bands (.sf-band)
     var band = findTipEl(target, false);
-    if (band && !band.classList.contains("sf-series-off")) {
+    if (band && !isSeriesOff(band)) {
       clearXhair();
       if (curKey !== band) {
         curKey = band;
@@ -1767,6 +1923,7 @@ _SHARED_JS = r"""
     openLightbox: openLightbox,
     closeLightbox: closeLightbox,
     focusBoxFromEvent: focusBoxFromEvent,
+    renderMath: renderMath,
     isLightboxOpen: function () { return !lb.hidden; }
   };
 })();
@@ -1814,22 +1971,27 @@ def build_html_page(
     js: str,
     *,
     page_font: str | None = None,
+    katex_tex: Sequence[str] | None = None,
 ) -> str:
     """Assemble a standalone UTF-8 HTML document with inline styles, font faces, JSON data and script."""
     # Escaping "<" keeps "</script>" (and "<!--") inside data from ending the script block.
     data = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
     safe_title = html.escape(title)
     font_override = _page_font_css(page_font)
+    use_katex = bool(katex_tex)
+    katex_style_tag = f'<style id="sf-katex-css">{build_katex_css(katex_tex or ())}</style>\n' if use_katex else ""
+    katex_js_prefix = f"{load_katex_js()}\n" if use_katex else ""
     return (
         "<!DOCTYPE html>\n"
         '<html lang="en">\n<head>\n<meta charset="utf-8">\n'
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         f'<meta name="generator" content="SvgFlow">\n<title>{safe_title}</title>\n'
+        f"{katex_style_tag}"
         f"<style>{css}{_TOOLTIP_CSS}{font_override}</style>\n"
         f'<style id="sf-fonts">{font_face_css(fonts)}</style>\n'
         f"</head>\n<body>\n{body}\n"
         f'<script id="sf-data" type="application/json">{data}</script>\n'
-        f"<script>{_SHARED_JS}\n{js}</script>\n"
+        f"<script>{katex_js_prefix}{_SHARED_JS}\n{js}</script>\n"
         "</body>\n</html>\n"
     )
 
@@ -1883,10 +2045,14 @@ class HtmlReport:
         references: Mapping[str, Any] | Iterable[Any] | None = None,
         auto_references: bool = True,
         references_title: str = "References",
+        references_tab: bool | Literal["auto"] = "auto",
+        math: bool = True,
     ) -> None:
-        """Create an empty report with a page ``title``, optional ``description``, ``font``, ``numbering``, ``toc`` and ``references``."""
+        """Create an empty report with a page ``title``, optional ``description``, ``font``, ``numbering``, ``toc``, ``references`` and ``math``."""
         if toc != "auto" and not isinstance(toc, bool):
             raise ValueError("toc must be True, False or 'auto'")
+        if references_tab != "auto" and not isinstance(references_tab, bool):
+            raise ValueError("references_tab must be True, False or 'auto'")
         self.title, self.description, self.footer = title, description, footer
         self.font: str | None = resolve_font(font)
         self.tooltips = bool(tooltips)
@@ -1895,6 +2061,8 @@ class HtmlReport:
         self.toc_title = str(toc_title)
         self.auto_references = bool(auto_references)
         self.references_title = str(references_title)
+        self.references_tab: bool | Literal["auto"] = references_tab
+        self.math = bool(math)
         self._refs = RefBook(self.numbering)
         self._tabs: list[_ReportTab] = []
         self._anchor_seq = 0
@@ -2055,6 +2223,73 @@ class HtmlReport:
             expanded.extend(s.strip() for s in parts if s.strip())
         if expanded:
             tab.blocks.append({"kind": "text", "paragraphs": expanded})
+        return self
+
+    def addKpis(
+        self,
+        items: Sequence[Any] | Mapping[str, Any],
+        *,
+        columns: int | None = None,
+    ) -> "HtmlReport":
+        """Append an executive KPI summary card banner to the current tab.
+
+        Each entry in ``items`` may be:
+
+        * a 2-tuple ``(value, label)``, e.g. ``("9,147", "M5 SKUs")``,
+        * a 3-tuple ``(value, label, subtext)``, e.g. ``("-4.8%", "Op. Cost vs King's", "p < 0.01")``,
+        * a 4-tuple ``(value, label, subtext, tone)`` where ``tone`` is
+          ``"positive"``, ``"negative"``, ``"warning"``, ``"neutral"``,
+          ``"accent"`` or any CSS color (e.g. ``"#0f766e"``), or
+        * a ``dict`` with keys ``"value"``, ``"label"`` and optional
+          ``"sub"`` / ``"delta"`` / ``"note"`` and ``"tone"`` / ``"color"``.
+
+        A plain ``{label: value}`` mapping is also accepted. Supports
+        ``{ref:label}`` and ``{cite:key}`` tokens inside card text. Returns ``self``.
+        """
+        if columns is not None and (isinstance(columns, bool) or int(columns) < 1):
+            raise ValueError("columns must be a positive integer")
+        raw_list: list[Any]
+        if isinstance(items, Mapping):
+            if "value" in items and "label" in items:
+                raw_list = [items]
+            else:
+                raw_list = [(v, k) for k, v in items.items()]
+        elif isinstance(items, Iterable) and not isinstance(items, (str, bytes)):
+            raw_list = list(items)
+        else:
+            raise TypeError("addKpis expects a sequence of (value, label[, sub[, tone]]) tuples or dicts")
+        if not raw_list:
+            raise ValueError("addKpis requires at least one KPI item")
+
+        cards: list[dict[str, str | None]] = []
+        for entry in raw_list:
+            if isinstance(entry, Mapping):
+                if "value" not in entry or "label" not in entry:
+                    raise ValueError("KPI dict items must include 'value' and 'label' keys")
+                val = str(entry["value"])
+                lbl = str(entry["label"])
+                sub_raw = entry.get("sub", entry.get("delta", entry.get("note", entry.get("detail"))))
+                sub = None if sub_raw is None else str(sub_raw)
+                tone_raw = entry.get("tone", entry.get("color"))
+                tone = None if tone_raw is None else str(tone_raw)
+            elif isinstance(entry, Sequence) and not isinstance(entry, (str, bytes)):
+                seq = tuple(entry)
+                if not 2 <= len(seq) <= 4:
+                    raise ValueError("KPI tuple items must have 2, 3 or 4 elements: (value, label[, sub[, tone]])")
+                val = str(seq[0])
+                lbl = str(seq[1])
+                sub = None if len(seq) < 3 or seq[2] is None else str(seq[2])
+                tone = None if len(seq) < 4 or seq[3] is None else str(seq[3])
+            else:
+                raise TypeError("each KPI item must be a tuple/list or dict")
+            cards.append({"value": val, "label": lbl, "sub": sub, "tone": tone})
+
+        _, tab = self._currentTab()
+        tab.blocks.append({
+            "kind": "kpis",
+            "cards": cards,
+            "columns": None if columns is None else int(columns),
+        })
         return self
 
     def addFigure(
@@ -2241,8 +2476,48 @@ class HtmlReport:
         })
         return self
 
-    def _formatHtmlWithRefs(self, text: str) -> str:
-        """HTML-escape ``text`` and turn ``{ref:label}`` and ``{cite:key}`` tokens into clickable ``<a>`` links."""
+    def addEquation(
+        self,
+        tex: str | Sequence[str],
+        *,
+        caption: str | None = None,
+        label: str | None = None,
+        numbered: bool | None = None,
+    ) -> "HtmlReport":
+        """Append one or more browser-rendered KaTeX display equations (no local TeX installation required).
+
+        ``tex`` accepts a LaTeX math string (with or without outer ``$$...$$`` /
+        ``\\[...\\]`` delimiters) or a sequence of stacked equation strings.
+        When ``label``, ``caption`` or ``numbered=True`` is supplied, an
+        equation number (e.g. ``(1)`` or ``(1.1)``) is allocated and can be
+        referenced via ``{ref:label}``. Returns ``self``.
+        """
+        raw_eqs = [tex] if isinstance(tex, str) else [str(e) for e in tex if str(e).strip()]
+        cleaned = [strip_outer_math_delimiters(e) for e in raw_eqs if strip_outer_math_delimiters(e)]
+        if not cleaned:
+            raise ValueError("addEquation requires at least one non-empty LaTeX expression")
+        tab_idx, tab = self._currentTab()
+        anchor_id = self._nextAnchor("eq")
+        num_str, prefix, _ = self._refs.allocate(
+            "equation",
+            caption,
+            label=label,
+            numbered=numbered,
+            tab_index=tab_idx,
+            anchor_id=anchor_id,
+        )
+        tab.blocks.append({
+            "kind": "equation",
+            "equations": cleaned,
+            "id": anchor_id,
+            "num": num_str,
+            "prefix": prefix,
+            "caption": caption,
+        })
+        return self
+
+    def _formatPlainHtmlWithRefs(self, text: str) -> str:
+        """HTML-escape plain ``text`` and turn ``{ref:label}`` and ``{cite:key}`` tokens into clickable ``<a>`` links."""
         escaped = html.escape(text)
         if "{ref:" in escaped:
             def link_fmt(entry: RefEntry) -> str:
@@ -2281,7 +2556,45 @@ class HtmlReport:
 
         return escaped
 
-    def _renderBibliographyHtml(self, ordered: list[BibEntry]) -> str:
+    def _formatHtmlWithRefs(self, text: str, *, tex_sink: list[str] | None = None) -> str:
+        """Format ``text`` with currency-safe KaTeX math spans (when ``math=True``) and ``{ref:...}``/``{cite:...}`` links."""
+        return format_html_segments(
+            text,
+            self._formatPlainHtmlWithRefs,
+            enable_math=self.math,
+            tex_sink=tex_sink,
+            xhtml=False,
+        )
+
+    def _renderEquationHtml(
+        self,
+        equations: Sequence[str],
+        anchor_id: str | None,
+        num_str: str | None,
+        prefix: str | None,
+        caption: str | None,
+        *,
+        tex_sink: list[str] | None = None,
+    ) -> str:
+        """Render a styled display equation block with optional ``(N)`` tag and caption."""
+        id_attr = f' id="{html.escape(anchor_id, quote=True)}"' if anchor_id else ""
+        eq_spans: list[str] = []
+        for eq in equations:
+            if tex_sink is not None:
+                tex_sink.append(eq)
+            attr_tex = html.escape(eq, quote=True)
+            fb = html.escape(f"$${eq}$$")
+            eq_spans.append(f'<span class="sf-math sf-math-disp" data-sf-display="1" data-sf-tex="{attr_tex}">{fb}</span>')
+        num_html = f'<span class="sf-eq-num">({html.escape(num_str)})</span>' if num_str else ""
+        cap_html = self._formatCaptionHtml(prefix, caption, tex_sink=tex_sink) if caption else None
+        cap_el = f'<figcaption class="sf-eq-cap">{cap_html}</figcaption>' if cap_html else ""
+        return (
+            f'<figure class="sf-eq-block"{id_attr}>'
+            f'<div class="sf-eq-row"><div class="sf-eq-body">{"".join(eq_spans)}</div>{num_html}</div>'
+            f"{cap_el}</figure>"
+        )
+
+    def _renderBibliographyHtml(self, ordered: list[BibEntry], *, tex_sink: list[str] | None = None) -> str:
         """Render an ordered list of IEEE ``[N]`` reference entries with optional external URL links."""
         items: list[str] = ['<ol class="sf-bib">']
         for e in ordered:
@@ -2294,23 +2607,24 @@ class HtmlReport:
                     f'<a class="sf-bib-url" href="{safe_href}" target="_blank" '
                     f'rel="noopener noreferrer">\u2197 {safe_lbl}</a>'
                 )
+            body_html = format_html_segments(e.text, html.escape, enable_math=self.math, tex_sink=tex_sink, xhtml=False)
             items.append(
                 f'<li class="sf-bib-item"{id_attr}>'
                 f'<span class="sf-bib-num">[{e.number}]</span>'
-                f'<div class="sf-bib-body"><span>{html.escape(e.text)}</span>{url_html}</div>'
+                f'<div class="sf-bib-body"><span>{body_html}</span>{url_html}</div>'
                 "</li>"
             )
         items.append("</ol>")
         return "".join(items)
 
-    def _formatCaptionHtml(self, prefix: str | None, body: str | None) -> str | None:
-        """Build HTML markup for an optional ``Figure N:`` / ``Table N:`` caption."""
+    def _formatCaptionHtml(self, prefix: str | None, body: str | None, *, tex_sink: list[str] | None = None) -> str | None:
+        """Build HTML markup for an optional ``Figure N:`` / ``Table N:`` / ``Equation N:`` caption."""
         if prefix and body:
-            return f'<span class="sf-cap-num">{html.escape(prefix)}</span> {self._formatHtmlWithRefs(body)}'
+            return f'<span class="sf-cap-num">{html.escape(prefix)}</span> {self._formatHtmlWithRefs(body, tex_sink=tex_sink)}'
         if prefix:
             return f'<span class="sf-cap-num">{html.escape(prefix)}</span>'
         if body:
-            return self._formatHtmlWithRefs(body)
+            return self._formatHtmlWithRefs(body, tex_sink=tex_sink)
         return None
 
     def _resolvePlainTextRefs(self, text: str) -> str:
@@ -2324,6 +2638,8 @@ class HtmlReport:
             return svg
         tag_or_ref = re.compile(r"(<[^>]*>)|\{ref:([A-Za-z0-9_.:-]+)\}|\{cite:([A-Za-z0-9_.,:\s-]+)\}")
 
+        fo_depth = 0
+
         def attr_fmt(entry: RefEntry) -> str:
             """Escape reference display text inside an XML attribute."""
             return xml_escape(entry.display, {'"': "&quot;"})
@@ -2334,6 +2650,7 @@ class HtmlReport:
 
         def cite_tspan_fmt(entries: list[BibEntry]) -> str:
             """Format ``[1, 2]`` inside an inline report SVG with click-to-scroll and hover preview."""
+            el_tag = "span" if fo_depth > 0 else "tspan"
             parts: list[str] = []
             for e in entries:
                 num_txt = xml_escape(str(e.number))
@@ -2342,17 +2659,23 @@ class HtmlReport:
                 cls = "sf-ref sf-cite" if e.anchor_id else "sf-cite"
                 if self.tooltips:
                     t_attrs = _tooltip_attrs(e.tooltip_text, header=f"Reference [{e.number}]", cls=cls)
-                    parts.append(f"<tspan{href_attr}{tab_attr}{t_attrs}>{num_txt}</tspan>")
+                    parts.append(f"<{el_tag}{href_attr}{tab_attr}{t_attrs}>{num_txt}</{el_tag}>")
                 elif e.anchor_id:
-                    parts.append(f'<tspan class="{cls}"{href_attr}{tab_attr}>{num_txt}</tspan>')
+                    parts.append(f'<{el_tag} class="{cls}"{href_attr}{tab_attr}>{num_txt}</{el_tag}>')
                 else:
                     parts.append(num_txt)
             return "[" + ", ".join(parts) + "]"
 
         def sub_chunk(match: re.Match[str]) -> str:
             """Substitute ``{ref:...}`` or ``{cite:...}`` safely inside tags or element text."""
+            nonlocal fo_depth
             tag = match.group(1)
             if tag is not None:
+                low = tag.lower()
+                if low.startswith("<foreignobject") and not low.endswith("/>"):
+                    fo_depth += 1
+                elif low.startswith("</foreignobject"):
+                    fo_depth = max(0, fo_depth - 1)
                 out_tag = self._refs.resolve_string(tag, strict=True, formatter=attr_fmt) if "{ref:" in tag else tag
                 if "{cite:" in out_tag:
                     out_tag = self._refs.resolve_citations(out_tag, strict=True, formatter=cite_attr_fmt)
@@ -2362,43 +2685,127 @@ class HtmlReport:
                 entry = self._refs.labels.get(ref_key)
                 if entry is None:
                     raise KeyError(f"unknown reference label {ref_key!r}")
-                return xml_escape(entry.display)
+                disp = xml_escape(entry.display)
+                if entry.anchor_id:
+                    el_tag = "span" if fo_depth > 0 else "tspan"
+                    href_attr = f' data-sf-href="#{xml_escape(entry.anchor_id, {chr(34): "&quot;"})}"'
+                    tab_attr = f' data-sf-tab="{entry.tab_index}"' if entry.tab_index is not None else ""
+                    return f'<{el_tag} class="sf-ref"{href_attr}{tab_attr}>{disp}</{el_tag}>'
+                return disp
             return self._refs.resolve_citations(match.group(0), strict=True, formatter=cite_tspan_fmt)
 
         return tag_or_ref.sub(sub_chunk, svg)
 
-    def _prerenderPlots(self, plots: DataFramePlots) -> list[tuple[list[str], str, set[str]]]:
+    @staticmethod
+    def _resolveKpiTone(tone: str | None) -> tuple[str | None, str | None]:
+        """Resolve a KPI tone name or CSS color into ``(accent_css, subtext_css)``."""
+        if not tone:
+            return None, None
+        key = tone.strip().lower()
+        presets: dict[str, tuple[str, str | None]] = {
+            "positive": ("#16a34a", "#15803d"),
+            "good": ("#16a34a", "#15803d"),
+            "success": ("#16a34a", "#15803d"),
+            "green": ("#16a34a", "#15803d"),
+            "negative": ("#dc2626", "#b91c1c"),
+            "bad": ("#dc2626", "#b91c1c"),
+            "danger": ("#dc2626", "#b91c1c"),
+            "red": ("#dc2626", "#b91c1c"),
+            "warning": ("#d97706", "#b45309"),
+            "warn": ("#d97706", "#b45309"),
+            "amber": ("#d97706", "#b45309"),
+            "neutral": ("#64748b", None),
+            "muted": ("#64748b", None),
+            "slate": ("#64748b", None),
+            "accent": ("var(--accent)", None),
+        }
+        if key in presets:
+            return presets[key]
+        return tone.strip(), None
+
+    def _renderKpisHtml(
+        self,
+        cards: Sequence[Mapping[str, str | None]],
+        columns: int | None,
+        *,
+        tex_sink: list[str] | None = None,
+    ) -> str:
+        """Render a responsive ``.sf-kpis`` banner grid from normalized KPI card dictionaries."""
+        grid_style = (
+            f' style="grid-template-columns:repeat({int(columns)},minmax(0,1fr))"'
+            if columns is not None
+            else ""
+        )
+        parts: list[str] = [f'<div class="sf-kpis"{grid_style}>']
+        for c in cards:
+            accent_css, sub_css = self._resolveKpiTone(c.get("tone"))
+            style_vars: list[str] = []
+            if accent_css:
+                style_vars.append(f"--sf-kpi-accent:{html.escape(accent_css, quote=True)}")
+            if sub_css:
+                style_vars.append(f"--sf-kpi-sub:{html.escape(sub_css, quote=True)}")
+            card_style = f' style="{";".join(style_vars)}"' if style_vars else ""
+            val_html = self._formatHtmlWithRefs(c["value"] or "", tex_sink=tex_sink)
+            lbl_html = self._formatHtmlWithRefs(c["label"] or "", tex_sink=tex_sink)
+            sub_txt = c.get("sub")
+            sub_html = f'<div class="sf-kpi-sub">{self._formatHtmlWithRefs(sub_txt, tex_sink=tex_sink)}</div>' if sub_txt else ""
+            parts.append(
+                f'<div class="sf-kpi"{card_style}>'
+                f'<div class="sf-kpi-val">{val_html}</div>'
+                f'<div class="sf-kpi-lbl">{lbl_html}</div>'
+                f"{sub_html}</div>"
+            )
+        parts.append("</div>")
+        return "".join(parts)
+
+    def _prerenderPlots(self, plots: DataFramePlots) -> list[tuple[list[str], str, set[str], float]]:
         """Pre-render every panel of ``plots`` once before resolving document-wide citations."""
-        out: list[tuple[list[str], str, set[str]]] = []
+        out: list[tuple[list[str], str, set[str], float]] = []
         for panel in plots.panels(default_font=self.font):
             svg, used = panel.canvas._svgDocument(embed_fonts=False)
-            out.append((list(panel.labels), svg, used))
+            out.append((list(panel.labels), svg, used, float(panel.canvas.width)))
         return out
 
     def _serializePrerenderedPlots(
         self,
         plots: DataFramePlots,
-        raw_panels: list[tuple[list[str], str, set[str]]],
+        raw_panels: list[tuple[list[str], str, set[str], float]],
         id_prefix: str,
         compress: bool,
         fonts: set[str],
     ) -> dict[str, Any]:
         """Serialize pre-rendered :class:`DataFramePlots` panels with resolved references/citations."""
         panels = []
-        for p, (labels, raw_svg, used) in enumerate(raw_panels):
+        max_w = float(plots.width)
+        for p, (labels, raw_svg, used, pw) in enumerate(raw_panels):
             svg = self._resolveSvgTextRefs(raw_svg)
             fonts |= used
+            if pw > max_w:
+                max_w = pw
             panels.append({"k": labels, **svg_field(uniquify_svg_ids(svg, f"{id_prefix}p{p}"), compress)})
-        return {
-            "keys": [str(k) for k in plots.keys],
+        raw_keys = [str(k) for k in plots.keys]
+        disp_keys = plots.keyDisplayLabels
+        res: dict[str, Any] = {
+            "keys": raw_keys,
             "dropdowns": plots.dropdowns,
             "sliders": [str(k) for k in plots.sliders],
             "columns": plots.columns,
-            "plotWidth": plots.width,
+            "plotWidth": max_w,
             "panels": panels,
         }
+        if disp_keys != raw_keys:
+            res["keyLabels"] = disp_keys
+        return res
 
-    def _payload(self, compress: bool = False) -> tuple[dict[str, Any], set[str]]:
+    @staticmethod
+    def _scanSvgMath(svg: str, tex_sink: list[str]) -> None:
+        """Record any ``data-sf-tex`` attributes embedded inside inline SVG ``<foreignObject>`` blocks."""
+        if "data-sf-tex=" not in svg:
+            return
+        for m in re.finditer(r'data-sf-tex="([^"]*)"', svg):
+            tex_sink.append(html.unescape(m.group(1)))
+
+    def _payload(self, compress: bool = False, *, tex_sink: list[str] | None = None) -> tuple[dict[str, Any], set[str]]:
         """Render every tab and document block into the JSON structure consumed by the page script."""
         tabs: list[dict[str, Any]] = []
         fonts: set[str] = set()
@@ -2410,9 +2817,9 @@ class HtmlReport:
         cite_chunks: list[str] = []
         if self.description:
             cite_chunks.append(self.description)
-        tab_primary_panels: dict[int, list[tuple[list[str], str, set[str]]]] = {}
+        tab_primary_panels: dict[int, list[tuple[list[str], str, set[str], float]]] = {}
         block_svgs: dict[tuple[int, int], tuple[str, set[str]]] = {}
-        block_df_panels: dict[tuple[int, int], list[tuple[list[str], str, set[str]]]] = {}
+        block_df_panels: dict[tuple[int, int], list[tuple[list[str], str, set[str], float]]] = {}
         explicit_bib_tab: int | None = None
         has_user_sections = False
 
@@ -2422,7 +2829,10 @@ class HtmlReport:
             if tab.plots is not None:
                 p_list = self._prerenderPlots(tab.plots)
                 tab_primary_panels[t] = p_list
-                cite_chunks.extend(raw_svg for _, raw_svg, _ in p_list)
+                for _, raw_svg, _, _ in p_list:
+                    cite_chunks.append(raw_svg)
+                    if tex_sink is not None:
+                        self._scanSvgMath(raw_svg, tex_sink)
             if tab.caption_body:
                 cite_chunks.append(tab.caption_body)
             for b, blk in enumerate(tab.blocks):
@@ -2432,13 +2842,29 @@ class HtmlReport:
                     cite_chunks.append(str(blk["title"]))
                 elif bkind == "text":
                     cite_chunks.extend(blk["paragraphs"])
+                elif bkind == "kpis":
+                    for card in blk["cards"]:
+                        cite_chunks.append(card["value"] or "")
+                        cite_chunks.append(card["label"] or "")
+                        if card.get("sub"):
+                            cite_chunks.append(str(card["sub"]))
+                elif bkind == "equation":
+                    if blk["caption"]:
+                        cite_chunks.append(str(blk["caption"]))
                 elif bkind == "html_table":
+                    tbl_norm = blk["table"]
+                    if tbl_norm.headers is not None:
+                        cite_chunks.extend(str(h) for h in tbl_norm.headers)
+                    for row_cells in tbl_norm.rows:
+                        cite_chunks.extend(row_cells)
                     if blk["caption"]:
                         cite_chunks.append(str(blk["caption"]))
                 elif bkind == "svg":
                     raw_svg, used = blk["canvas"]._svgDocument(embed_fonts=False)
                     block_svgs[(t, b)] = (raw_svg, used)
                     cite_chunks.append(raw_svg)
+                    if tex_sink is not None:
+                        self._scanSvgMath(raw_svg, tex_sink)
                     if blk["title"]:
                         cite_chunks.append(str(blk["title"]))
                     if blk["caption"]:
@@ -2446,7 +2872,10 @@ class HtmlReport:
                 elif bkind == "df_plots":
                     p_list = self._prerenderPlots(blk["plots"])
                     block_df_panels[(t, b)] = p_list
-                    cite_chunks.extend(raw_svg for _, raw_svg, _ in p_list)
+                    for _, raw_svg, _, _ in p_list:
+                        cite_chunks.append(raw_svg)
+                        if tex_sink is not None:
+                            self._scanSvgMath(raw_svg, tex_sink)
                     if blk["caption"]:
                         cite_chunks.append(str(blk["caption"]))
                 elif bkind == "references" and explicit_bib_tab is None:
@@ -2454,7 +2883,20 @@ class HtmlReport:
 
         ordered_bib = self._refs.assign_citation_numbers(cite_chunks, strict=True)
         auto_append_bib = bool(ordered_bib and explicit_bib_tab is None and self.auto_references and self._tabs)
-        bib_tab_idx = explicit_bib_tab if explicit_bib_tab is not None else (len(self._tabs) - 1 if auto_append_bib else None)
+        if not auto_append_bib:
+            use_separate_bib_tab = False
+        elif self.references_tab == "auto":
+            use_separate_bib_tab = len(self._tabs) > 1
+        else:
+            use_separate_bib_tab = bool(self.references_tab)
+
+        if explicit_bib_tab is not None:
+            bib_tab_idx: int | None = explicit_bib_tab
+        elif auto_append_bib:
+            bib_tab_idx = len(self._tabs) if use_separate_bib_tab else (len(self._tabs) - 1)
+        else:
+            bib_tab_idx = None
+
         for entry in ordered_bib:
             entry.anchor_id = f"sf-bib-{entry.number}" if bib_tab_idx is not None else None
             entry.tab_index = bib_tab_idx
@@ -2462,13 +2904,16 @@ class HtmlReport:
         # Pass 2: assemble tabs with resolved {ref:...} and {cite:...} markup.
         for t, tab in enumerate(self._tabs):
             tab_desc = self._resolvePlainTextRefs(tab.description) if tab.description else tab.description
+            tab_desc_html = self._formatHtmlWithRefs(tab.description, tex_sink=tex_sink) if tab.description else None
             if tab.plots is not None:
                 tab_obj: dict[str, Any] = {
                     "name": tab.name,
                     "description": tab_desc,
                     **self._serializePrerenderedPlots(tab.plots, tab_primary_panels[t], f"t{t}", compress, fonts),
                 }
-                cap_html = self._formatCaptionHtml(tab.caption_prefix, tab.caption_body)
+                if tab_desc_html and ("sf-math" in tab_desc_html or "sf-ref" in tab_desc_html):
+                    tab_obj["description_html"] = tab_desc_html
+                cap_html = self._formatCaptionHtml(tab.caption_prefix, tab.caption_body, tex_sink=tex_sink)
                 if cap_html:
                     tab_obj["caption_html"] = cap_html
                 if tab.anchor_id:
@@ -2484,6 +2929,8 @@ class HtmlReport:
                     "plotWidth": 640,
                     "panels": [],
                 }
+                if tab_desc_html and ("sf-math" in tab_desc_html or "sf-ref" in tab_desc_html):
+                    tab_obj["description_html"] = tab_desc_html
 
             out_blocks: list[dict[str, Any]] = []
             for b, blk in enumerate(tab.blocks):
@@ -2494,21 +2941,41 @@ class HtmlReport:
                         "level": blk["level"],
                         "num": blk["num"],
                         "title": self._resolvePlainTextRefs(str(blk["title"])),
-                        "title_html": self._formatHtmlWithRefs(blk["title"]),
+                        "title_html": self._formatHtmlWithRefs(blk["title"], tex_sink=tex_sink),
                         "id": blk["id"],
                     })
                 elif bkind == "text":
-                    p_html = "".join(f"<p>{self._formatHtmlWithRefs(p)}</p>" for p in blk["paragraphs"])
+                    p_html = "".join(f"<p>{self._formatHtmlWithRefs(p, tex_sink=tex_sink)}</p>" for p in blk["paragraphs"])
                     out_blocks.append({"type": "text", "html": p_html})
+                elif bkind == "kpis":
+                    out_blocks.append({
+                        "type": "kpis",
+                        "html": self._renderKpisHtml(blk["cards"], blk["columns"], tex_sink=tex_sink),
+                    })
+                elif bkind == "equation":
+                    out_blocks.append({
+                        "type": "equation",
+                        "html": self._renderEquationHtml(
+                            blk["equations"],
+                            blk["id"],
+                            blk["num"],
+                            blk["prefix"],
+                            blk["caption"],
+                            tex_sink=tex_sink,
+                        ),
+                    })
                 elif bkind == "references":
                     if ordered_bib:
-                        out_blocks.append({"type": "references", "html": self._renderBibliographyHtml(ordered_bib)})
+                        out_blocks.append({
+                            "type": "references",
+                            "html": self._renderBibliographyHtml(ordered_bib, tex_sink=tex_sink),
+                        })
                 elif bkind == "html_table":
                     if blk["style"].font is not None:
                         tfont = resolve_font(blk["style"].font)
                         if tfont is not None:
                             fonts.add(tfont)
-                    cap_html = self._formatCaptionHtml(blk["prefix"], blk["caption"])
+                    cap_html = self._formatCaptionHtml(blk["prefix"], blk["caption"], tex_sink=tex_sink)
                     tbl_html = render_html_table(
                         blk["table"],
                         style=blk["style"],
@@ -2522,6 +2989,7 @@ class HtmlReport:
                         base_name=blk["base_name"],
                         max_height=blk["max_height"],
                         anchor_id=blk["id"],
+                        cell_formatter=lambda cell_txt: self._formatHtmlWithRefs(cell_txt, tex_sink=tex_sink),
                     )
                     out_blocks.append({"type": "html_table", **svg_field(tbl_html, compress)})
                 elif bkind == "svg":
@@ -2534,7 +3002,7 @@ class HtmlReport:
                         "width": blk["width"],
                         "base": blk["base"],
                         "title": self._resolvePlainTextRefs(str(blk["title"])),
-                        "caption_html": self._formatCaptionHtml(blk["prefix"], blk["caption"]),
+                        "caption_html": self._formatCaptionHtml(blk["prefix"], blk["caption"], tex_sink=tex_sink),
                         **svg_field(uniquify_svg_ids(svg, f"t{t}b{b}"), compress),
                     })
                 elif bkind == "df_plots":
@@ -2542,11 +3010,11 @@ class HtmlReport:
                         "type": "df_plots",
                         "name": blk["plots"].name or tab.name,
                         "id": blk["id"],
-                        "caption_html": self._formatCaptionHtml(blk["prefix"], blk["caption"]),
+                        "caption_html": self._formatCaptionHtml(blk["prefix"], blk["caption"], tex_sink=tex_sink),
                         **self._serializePrerenderedPlots(blk["plots"], block_df_panels[(t, b)], f"t{t}b{b}", compress, fonts),
                     })
 
-            if auto_append_bib and t == len(self._tabs) - 1:
+            if auto_append_bib and not use_separate_bib_tab and t == len(self._tabs) - 1:
                 sec_blk: dict[str, Any] = {
                     "type": "section",
                     "level": 1,
@@ -2558,12 +3026,52 @@ class HtmlReport:
                 if not has_user_sections:
                     sec_blk["no_toc"] = True
                 out_blocks.append(sec_blk)
-                out_blocks.append({"type": "references", "html": self._renderBibliographyHtml(ordered_bib)})
+                out_blocks.append({
+                    "type": "references",
+                    "html": self._renderBibliographyHtml(ordered_bib, tex_sink=tex_sink),
+                })
 
             if out_blocks:
                 tab_obj["blocks"] = out_blocks
 
             tabs.append(tab_obj)
+
+        if auto_append_bib and use_separate_bib_tab:
+            existing_names = {tb["name"] for tb in tabs}
+            ref_tab_name = self.references_title
+            if ref_tab_name in existing_names:
+                suffix = 2
+                while f"{self.references_title} ({suffix})" in existing_names:
+                    suffix += 1
+                ref_tab_name = f"{self.references_title} ({suffix})"
+            ref_sec_blk: dict[str, Any] = {
+                "type": "section",
+                "level": 1,
+                "num": None,
+                "title": self.references_title,
+                "title_html": html.escape(self.references_title),
+                "id": "sf-sec-references",
+            }
+            if not has_user_sections or self.toc == "auto":
+                ref_sec_blk["no_toc"] = True
+            tabs.append({
+                "name": ref_tab_name,
+                "description": None,
+                "keys": [],
+                "dropdowns": 0,
+                "sliders": [],
+                "columns": None,
+                "plotWidth": 640,
+                "panels": [],
+                "blocks": [
+                    ref_sec_blk,
+                    {
+                        "type": "references",
+                        "html": self._renderBibliographyHtml(ordered_bib, tex_sink=tex_sink),
+                    },
+                ],
+            })
+
         return {
             "title": self.title,
             "tooltips": self.tooltips,
@@ -2584,9 +3092,10 @@ class HtmlReport:
         """
         if not self._tabs:
             raise ValueError("the report is empty; call addTab, addSection, addFigure or addTable first")
-        payload, fonts = self._payload(compress)
+        tex_sink: list[str] = []
+        payload, fonts = self._payload(compress, tex_sink=tex_sink)
         title = html.escape(self.title)
-        desc = f'\n<p class="sf-desc">{self._formatHtmlWithRefs(self.description)}</p>' if self.description else ""
+        desc = f'\n<p class="sf-desc">{self._formatHtmlWithRefs(self.description, tex_sink=tex_sink)}</p>' if self.description else ""
         footer = f"\n<footer>{html.escape(self.footer)}</footer>" if self.footer else ""
         safe_toc_title = html.escape(self.toc_title)
         body = (
@@ -2609,7 +3118,16 @@ class HtmlReport:
             "</div></div>"
             f"{footer}"
         )
-        return build_html_page(self.title, _CSS, fonts, body, payload, _JS, page_font=self.font)
+        return build_html_page(
+            self.title,
+            _CSS,
+            fonts,
+            body,
+            payload,
+            _JS,
+            page_font=self.font,
+            katex_tex=tex_sink if tex_sink else None,
+        )
 
     def save(self, filename: str | os.PathLike[str], *, compress: bool = True) -> None:
         """Write :meth:`toHtml` to a UTF-8 file (parent directories must exist).

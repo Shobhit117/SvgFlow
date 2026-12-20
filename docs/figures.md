@@ -196,7 +196,13 @@ the placeholder holds the live plot, not a snapshot.
 
 On rendering, each subplot's internal SVG IDs/references receive a unique
 prefix so gradients, markers, and LaTeX glyphs from different panels coexist.
-This renaming does not rewrite Python-side IDs or objects. `fig.save()` and
+This renaming does not rewrite Python-side IDs or objects. When subplots share
+the same series across panels, call `fig.addLegend(anchor="right")` (or
+`anchor="bottom"` / `"top"`) to draw one deduplicated outside legend panel,
+recalculate the figure's dimensions automatically, and toggle series across all
+subplots simultaneously in `HtmlReport` and `Presentation` (calling
+`ax.addLegend(anchor="right" | "bottom")` on individual subplots also
+recalculates column/row offsets and figure dimensions automatically). `fig.save()` and
 `fig.export()` use the complete composition; `ax.save()` writes that individual
 plot in its own local dimensions.
 

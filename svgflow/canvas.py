@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import base64
+import math
 import os
 import re
 import tempfile
@@ -54,7 +55,13 @@ PositionBaseline: TypeAlias = Literal["hanging", "middle", "text-top"]
 TextAnchor: TypeAlias = Literal["start", "middle", "end"]
 SvgBackend: TypeAlias = Literal["inkscape", "dvisvgm", "pdf2svg"]
 MarkerType: TypeAlias = Literal["circle", "cross", "square"]
-LegendAnchor: TypeAlias = Literal["auto", "NE", "N", "NW", "W", "E", "SW", "S", "SE"]
+LegendAnchor: TypeAlias = Literal[
+    "auto", "inside", "overlay",
+    "NE", "N", "NW", "W", "E", "SW", "S", "SE",
+    "right", "outside-right",
+    "bottom", "outside-bottom",
+    "top", "outside-top",
+]
 ExportType: TypeAlias = Literal["png", "pdf"]
 GradientSpread: TypeAlias = Literal["pad", "reflect", "repeat"]
 ImageFit: TypeAlias = Literal["contain", "cover", "stretch"]
@@ -292,6 +299,74 @@ NAMED_COLORS = {'none', 'aliceblue', 'antiquewhite', 'aqua', 'aquamarine', 'azur
 def font_face_css(fonts: Iterable[str]) -> str:
     """Return ``@font-face`` rules embedding every embeddable, file-backed font in ``fonts``."""
     return encode_font_face_css(fonts)
+
+
+def _apply_tick_format(val: Any, fmt: Any) -> str:
+    """Format an axis tick or tooltip value using a format string or callable."""
+    if callable(fmt):
+        return str(fmt(val))
+    if isinstance(fmt, str):
+        if hasattr(val, "strftime") and "%" in fmt and "{" not in fmt:
+            return val.strftime(fmt)
+        return fmt.format(val) if "{" in fmt else format(val, fmt)
+    raise TypeError(f"tick format must be a format string or callable, got {type(fmt).__name__}")
+
+
+def _normalize_legend_anchor(anchor: Any) -> str | None:
+    """Normalize a legend anchor alias to a canonical anchor string (or ``None``)."""
+    if anchor is None or anchor is False:
+        return None
+    if anchor is True:
+        return "auto"
+    raw = str(anchor).strip()
+    low = raw.lower().replace("_", "-").replace(" ", "-")
+    if low in ("auto", "inside", "overlay", "on-top"):
+        return "auto"
+    if low in ("right", "outside-right"):
+        return "right"
+    if low in ("bottom", "outside-bottom"):
+        return "bottom"
+    if low in ("top", "outside-top"):
+        return "top"
+    up = raw.upper()
+    if up in ("NE", "N", "NW", "W", "E", "SW", "S", "SE"):
+        return up
+    raise ValueError(
+        f"invalid legend anchor: {anchor}. supported anchor types are: "
+        "'auto', 'NE', 'N', 'NW', 'W', 'E', 'SW', 'S', 'SE', 'right', 'bottom', 'top'"
+    )
+
+
+def _layout_legend_columns(
+    line_widths: Sequence[float],
+    text_size: float,
+    marker_scale: float,
+    ncols: int,
+    *,
+    title_width: float = 0.0,
+    has_title: bool = False,
+) -> tuple[int, int, list[float], float, float, float]:
+    """Compute multi-column legend geometry: ``(eff_ncols, nrows, col_offsets, width, height, title_h)``."""
+    n = len(line_widths)
+    c_req = max(1, min(int(ncols), max(n, 1)))
+    nrows = math.ceil(n / c_req) if n > 0 else 0
+    eff_ncols = math.ceil(n / nrows) if nrows > 0 else 1
+    swatch_w = 20.0 * float(marker_scale)
+    right_pad = 0.56 * float(text_size)
+    col_gap = 1.1 * float(text_size)
+    col_offsets: list[float] = []
+    cursor = 0.0
+    for c in range(eff_ncols):
+        col_slice = line_widths[c * nrows : (c + 1) * nrows]
+        col_w = swatch_w + max(col_slice, default=0.0)
+        col_offsets.append(cursor)
+        cursor += col_w + (col_gap if c + 1 < eff_ncols else 0.0)
+    leg_w = cursor + right_pad
+    title_h = 1.45 * float(text_size) if has_title else 0.0
+    if has_title:
+        leg_w = max(leg_w, title_width + 2.0 * max(right_pad, 5.0 * float(marker_scale)))
+    leg_h = title_h + nrows * 1.2 * float(text_size)
+    return eff_ncols, nrows, col_offsets, leg_w, leg_h, title_h
 
 
 def _format_tooltip_number(v: Any, decimals: int = 2) -> str:
@@ -604,12 +679,15 @@ class Canvas:
         """Legacy wrapper for addArrowhead using the canvas default head style."""
         self.addArrowhead(x, y, theta, color, thickness, opacity, size)
 
-    def _emitStroke(self, shape: str, color: Color, thickness: Number, opacity: Number, dashed: bool = False, fill: Color = 'none', heads: Sequence[tuple[Number, Number, Number]] = (), arrow: tuple[str, float, float] | None = None) -> None:
+    def _emitStroke(self, shape: str, color: Color, thickness: Number, opacity: Number, dashed: bool | str = False, fill: Color = 'none', heads: Sequence[tuple[Number, Number, Number]] = (), arrow: tuple[str, float, float] | None = None) -> None:
         # `shape` is an unterminated SVG element, e.g. '<path d="..."'.
         """Append a styled SVG stroke and optional heads, sharing group opacity."""
         grouped = bool(heads) and opacity < 1
         op = 1 if grouped else opacity
-        dash = ' stroke-dasharray="4"' if dashed else ''
+        if isinstance(dashed, str):
+            dash = f' stroke-dasharray="{dashed}"' if dashed else ''
+        else:
+            dash = ' stroke-dasharray="4"' if dashed else ''
         elements = [f'{shape} stroke="{color}" stroke-width="{thickness}" fill="{fill}" opacity="{op}"{dash}/>']
         if heads:
             style, scale, tip_back = arrow
@@ -1292,6 +1370,177 @@ class Canvas:
             raise KeyError(f'no gradient defined with id: {grad_id}')
         return f'url(#grad_{grad_id})'
 
+    def _tagAttrRange(self, start_idx: int, attr_str: str) -> None:
+        """Inject raw XML attribute text in-place onto ``self.contents[start_idx:]``."""
+        if not attr_str:
+            return
+        for idx in range(max(0, start_idx), len(self.contents)):
+            elem = self.contents[idx]
+            if not isinstance(elem, str):
+                continue
+            if elem.endswith("/>"):
+                self.contents[idx] = elem[:-2] + attr_str + "/>"
+            else:
+                close = elem.find(">")
+                if close > 0:
+                    self.contents[idx] = elem[:close] + attr_str + elem[close:]
+
+    def _drawMarkerShape(self, x: Number, y: Number, marker_type: MarkerType = "circle", size: Number = 1, color: Color = "red") -> None:
+        """Draw a raw canvas-space circle, cross or square marker at ``(x, y)``."""
+        if marker_type == "circle":
+            self.addCircle(x, y, 5 * size, color, "none")
+        elif marker_type == "cross":
+            if not getattr(self, "is_cross_def_included", False):
+                self.defs.append('<path id="cross" d="M-5 5 L5 -5 M5 5 L-5 -5"/>')
+                self.is_cross_def_included = True
+            self.contents.append(f'<use xlink:href="#cross" transform="translate({x:.2f} {y:.2f}) scale({size:.2f} {size:.2f})" stroke="{color}" stroke-width="2" fill="none"/>')
+        elif marker_type == "square":
+            if not getattr(self, "is_square_def_included", False):
+                self.defs.append('<rect id="square" height="9" width="9" x="-4.5" y="-4.5"/>')
+                self.is_square_def_included = True
+            self.contents.append(f'<use xlink:href="#square" transform="translate({x:.2f} {y:.2f}) scale({size:.2f} {size:.2f})" stroke="none" fill="{color}"/>')
+        else:
+            raise ValueError(f"invalid marker type {marker_type}: supported markers are: circle, cross, square")
+
+    def _drawLegendBox(
+        self,
+        items: Sequence[tuple[str, dict[str, Any]]],
+        x: float,
+        y: float,
+        *,
+        text_size: float,
+        text_color: Color,
+        marker_scale: float,
+        box_color: Color,
+        box_border_color: Color,
+        box_opacity: Number,
+        ncols: int = 1,
+        title: str | None = None,
+        id_key: str = "sid",
+        txt_attr: str = "data-sf-leg-txt",
+        sw_attr: str = "data-sf-leg-sw",
+        hits_out: list[tuple[float, float, float, float, int]] | None = None,
+    ) -> tuple[float, float]:
+        """Render a single- or multi-column legend box and return ``(legend_width, legend_height)``."""
+        lines = [it[0] for it in items]
+        line_widths = [text_width(line, text_size, self.default_font) for line in lines]
+        has_title = bool(title)
+        title_w = text_width(str(title), text_size, self.default_font, bold=True) if has_title else 0.0
+        eff_ncols, nrows, col_offsets, legend_width, legend_height, title_h = _layout_legend_columns(
+            line_widths, float(text_size), float(marker_scale), ncols, title_width=title_w, has_title=has_title
+        )
+        box_x = float(x) - 5.0 * float(marker_scale)
+        box_y = float(y)
+        self.addRectangle(
+            legend_height,
+            legend_width,
+            box_x,
+            box_y,
+            color=box_color,
+            border=box_border_color,
+            thickness=2,
+            opacity=box_opacity,
+            corner_radius=10,
+        )
+        if has_title:
+            pad_x = max(0.56 * float(text_size), 5.0 * float(marker_scale))
+            self.addText(
+                str(title),
+                box_x + pad_x,
+                box_y + 0.72 * float(text_size),
+                text_color,
+                size=text_size,
+                anchor="start",
+                baseline="middle",
+                weight="bold",
+            )
+
+        row_h = 1.2 * float(text_size)
+        for c in range(eff_ncols):
+            c_items = list(items[c * nrows : (c + 1) * nrows])
+            if not c_items:
+                continue
+            col_x = float(x) + col_offsets[c]
+            x_text = col_x + 15.0 * float(marker_scale)
+            y_text = box_y + title_h + 0.6 * float(text_size)
+            c_lines = [it[0] for it in c_items]
+            self.addText(
+                c_lines,
+                x_text,
+                y_text,
+                text_color,
+                size=text_size,
+                anchor="start",
+                fit_width=True,
+                valign="top",
+            )
+            text_idx = len(self.contents) - 1
+            text_elem = self.contents[text_idx]
+            if len(c_items) == 1:
+                sid0 = c_items[0][1].get(id_key)
+                if sid0 is not None:
+                    close = text_elem.find(">")
+                    if close > 0:
+                        self.contents[text_idx] = text_elem[:close] + f' {txt_attr}="{sid0}"' + text_elem[close:]
+            else:
+                parts = text_elem.split("<tspan ")
+                if len(parts) == len(c_items) + 1:
+                    rebuilt = [parts[0]]
+                    for i, (_, pinfo) in enumerate(c_items):
+                        lsid = pinfo.get(id_key)
+                        attr = f'{txt_attr}="{lsid}" ' if lsid is not None else ""
+                        rebuilt.append(f"<tspan {attr}" + parts[i + 1])
+                    self.contents[text_idx] = "".join(rebuilt)
+
+            col_hit_x = box_x + col_offsets[c]
+            if eff_ncols == 1:
+                col_hit_w = float(legend_width)
+            elif c + 1 < eff_ncols:
+                col_hit_w = col_offsets[c + 1] - col_offsets[c]
+            else:
+                col_hit_w = float(legend_width) - col_offsets[c]
+
+            for i, (_, plot_info) in enumerate(c_items):
+                y_item = y_text + i * row_h
+                lsid = plot_info.get(id_key)
+                before_sw = len(self.contents)
+                if plot_info["type"] == "plot":
+                    x1 = col_x + 10.0 * float(marker_scale)
+                    self.addLine(
+                        col_x,
+                        y_item,
+                        x1,
+                        y_item,
+                        color=plot_info["color"],
+                        thickness=plot_info["thickness"],
+                        dashed=plot_info["dashed"],
+                        opacity=plot_info["opacity"],
+                    )
+                    m_type = plot_info.get("marker_type")
+                    if m_type:
+                        m_sc = float(plot_info.get("marker_scale", 0.75)) * float(marker_scale)
+                        self._drawMarkerShape(
+                            col_x + 5.0 * float(marker_scale),
+                            y_item,
+                            marker_type=m_type,
+                            size=m_sc,
+                            color=plot_info["color"],
+                        )
+                elif plot_info["type"] in ("scatter", "bar"):
+                    x1 = col_x + 5.0 * float(marker_scale)
+                    self._drawMarkerShape(
+                        x1,
+                        y_item,
+                        marker_type=plot_info["marker_type"],
+                        size=marker_scale,
+                        color=plot_info["color"],
+                    )
+                if lsid is not None:
+                    self._tagAttrRange(before_sw, f' {sw_attr}="{lsid}"')
+                    if hits_out is not None:
+                        hits_out.append((col_hit_x, box_y + title_h + i * row_h, col_hit_w, row_h, int(lsid)))
+        return float(legend_width), float(legend_height)
+
     def _renderParts(self) -> tuple[list[str], list[str], set[str]]:
         # Returns (defs, contents, used_fonts). Subclasses that compose other
         # canvases (e.g. Figure) override this to splice in their children.
@@ -1640,22 +1889,25 @@ class Plot(Canvas):
     for data annotations.
     """
 
-    def __init__(self, height: Number, width: Number, origin: Point | Literal["auto"] | None = "auto", margins: Point | Literal["auto"] | None = "auto", x_range: Point = (0, 1), y_range: Point = (0, 1), *, style: PlotStyle | None = None, font: FontInput | None = None, extra_margins: Sequence[Number] = (0, 0, 0, 0), background: Color | None = None, tooltips: bool = True, executables: ExecutablePaths | None = None) -> None:
+    def __init__(self, height: Number, width: Number, origin: Point | Literal["auto"] | None = "auto", margins: Point | Literal["auto"] | None = "auto", x_range: Point = (0, 1), y_range: Point = (0, 1), *, style: PlotStyle | None = None, font: FontInput | None = None, extra_margins: Sequence[Number] = (0, 0, 0, 0), xformat: Any = None, yformat: Any = None, background: Color | None = None, tooltips: bool = True, executables: ExecutablePaths | None = None) -> None:
         """Create a plotting canvas with data-to-canvas coordinate mapping.
 
         ``origin`` is the canvas position of the bottom-left corner of the plot
         area and ``margins`` the ``(right, top)`` space left around it. Both
         default to ``"auto"``: they are sized from the fonts in ``style`` so
-        tick labels, axis labels and the title fit. ``None`` restores the
+        tick labels, axis labels and the title fit, and automatically expand
+        when manual ``addTicksX(..., rotation=...)`` or wide ``addTicksY``
+        labels are added prior to data series. ``None`` restores the
         legacy percentage-based layout (15%/15% left/bottom, 10%/10% right/top).
         ``extra_margins`` = ``(left, bottom, right, top)``
-        is added on top of the automatic margins (e.g. room for rotated tick labels).
+        is added on top of the automatic margins. ``xformat`` / ``yformat`` set
+        default format strings (e.g. ``"{:.1%}"``, ``"${:,.0f}"``) or callables
+        for :meth:`easyAxes` / :meth:`easyTicks` and hover tooltips.
         ``tooltips=True`` embeds hover metadata on plotted marks for HTML reports
         and presentations (ignored visually by standalone SVG and PDF/PNG exports).
 
-        Range endpoints must be distinct. Automatic margins are estimated at
-        construction time, not recomputed after every drawing call. Too-small
-        automatic layouts warn and fall back to percentage margins.
+        Range endpoints must be distinct. Too-small automatic layouts warn and
+        fall back to percentage margins.
         """
         resolved_style = style if style is not None else PlotStyle()
         eff_font = resolve_font(font) if font is not None else resolved_style.font
@@ -1665,7 +1917,24 @@ class Plot(Canvas):
         (self._x, self.x_) = x_range # the values on the x axis will range between [_x, x_]
         (self._y, self.y_) = y_range # the values on the y axis will range between [_y, y_]
         self._extra_margins = tuple(extra_margins)
+        self._axis_format: dict[str, Any] = {'x': xformat, 'y': yformat}
+        self._init_height: float = float(height)
+        self._init_width: float = float(width)
+        self._auto_origin: bool = False
+        self._auto_margins: bool = False
+        self._setup_calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+        self._setup_content_end: int = 0
+        self._replaying_setup: bool = False
+        self._replay_pending_bounds: dict[str, float] = {}
+        self._reserved_xlabel_band: float | None = None
+        self._reserved_ylabel_band: float | None = None
+        self._parent_figure: Figure | None = None
+        self._left_shift_x: float = 0.0
+        self._top_shift_y: float = 0.0
+        self._title_indices: list[int] = []
+        self._last_xtick_rotation: float = 0.0
         self._setLayout(origin, margins)
+        self._bottom_ink_y: float = float(self.O_y)
         self.is_cross_def_included = False
         self.is_square_def_included = False
         self.legend_items = []
@@ -1716,15 +1985,22 @@ class Plot(Canvas):
         bx1 = max(float(self.O_x), float(self.width - self.m_x))
         by1 = max(float(self.m_y), float(self.O_y))
         box_attr = f' data-sf-box="{bx0:.2f},{by0:.2f},{bx1:.2f},{by1:.2f}"' if self.tooltips else ""
-        panel_attr = f' data-sf-panel="0,0,{float(self.width):.2f},{float(self.height):.2f}"'
+        dx = float(self._left_shift_x)
+        dy = float(self._top_shift_y)
+        panel_x0_str = f"{-dx:.2f}" if abs(dx) > 1e-6 else "0"
+        panel_y0_str = f"{-dy:.2f}" if abs(dy) > 1e-6 else "0"
+        panel_x1 = float(self.width) - dx
+        panel_y1 = float(self.height) - dy
+        panel_attr = f' data-sf-panel="{panel_x0_str},{panel_y0_str},{panel_x1:.2f},{panel_y1:.2f}"'
+        tf_attr = f' transform="translate({dx:.2f} {dy:.2f})"' if (abs(dx) > 1e-6 or abs(dy) > 1e-6) else ""
         leg_rects = [
-            f'<rect class="sf-leg-hit" data-sf-leg="{sid}" x="{lx:.2f}" y="{ly:.2f}" width="{lw:.2f}" height="{lh:.2f}" rx="4" fill="#64748b" fill-opacity="0" stroke="none"/>'
+            f'<rect class="sf-leg-hit" data-sf-leg="{sid}" x="{lx:.2f}" y="{ly:.2f}" width="{lw:.2f}" height="{lh:.2f}" rx="4" fill="#64748b" fill-opacity="0" stroke="none"><title>Click to toggle series \u00b7 Double-click or Alt-click to solo</title></rect>'
             for (lx, ly, lw, lh, sid) in self._legend_hits
         ]
         has_bg = bool(self.background and self.background != "none")
         prefix = contents[:1] if has_bg else []
         body = contents[1:] if has_bg else contents
-        return defs, prefix + [f'<g class="sf-plot-scope"{box_attr}{panel_attr}>', *body, *leg_rects, "</g>"], fonts
+        return defs, prefix + [f'<g class="sf-plot-scope"{tf_attr}{box_attr}{panel_attr}>', *body, *leg_rects, "</g>"], fonts
 
     def nextColor(self) -> Color:
         """Return the next color from ``self.style.palette`` and advance the cycle.
@@ -1745,6 +2021,8 @@ class Plot(Canvas):
     def _setLayout(self, origin: Point | Literal["auto"] | None, margins: Point | Literal["auto"] | None) -> None:
         """Resolve origin/margins and warn/fall back when automatic space is insufficient."""
         width, height = self.width, self.height
+        self._auto_origin = (origin == "auto")
+        self._auto_margins = (margins == "auto")
         if origin == "auto" or margins == "auto":
             auto_left, auto_bottom, auto_right, auto_top = self._autoMargins()
         if origin is None:
@@ -1766,6 +2044,7 @@ class Plot(Canvas):
         if (origin == "auto" or margins == "auto") and (self.O_x >= width - self.m_x or self.m_y >= self.O_y):
             warnings.warn(f"the {width}x{height} canvas is too small for automatic margins with the current font sizes; falling back to percentage margins (pass origin/margins or a smaller PlotStyle)", stacklevel=3)
             self._setLayout(None if origin == "auto" else origin, None if margins == "auto" else margins)
+        self._bottom_ink_y = float(self.O_y)
 
     def _autoMargins(self) -> tuple[float, float, float, float]:
         # Estimates (left, bottom, right, top) margins that fit tick labels,
@@ -1775,16 +2054,22 @@ class Plot(Canvas):
         s = self.style
         font = self.default_font
         tick_out = s.tick_length / 2
-        def label_width(v: Number) -> float:
-            """Measure a two-decimal numeric tick label using the plot default font."""
+        def label_width(v: Number, axis: str = "y") -> float:
+            """Measure an endpoint tick label using any active axis formatter or 2-decimal default."""
+            fmt = self._axis_format.get(axis)
+            if fmt is not None:
+                try:
+                    return text_width(_apply_tick_format(v, fmt), s.tick_size, font)
+                except Exception:
+                    pass
             return text_width(f'{v:.2f}', s.tick_size, font)
-        ytick_w = max(label_width(self._y), label_width(self.y_))
+        ytick_w = max(label_width(self._y, "y"), label_width(self.y_, "y"))
         left = s.outer_pad + s.label_size + s.label_pad * s.label_size + ytick_w + s.tick_pad * s.tick_size + tick_out
         bottom = s.outer_pad + s.label_size + s.label_pad * s.label_size + s.tick_size + s.tick_pad * s.tick_size + tick_out
         # Directed axes (easyAxes defaults: thickness 2) run past the plot area
         # by axis_gap + head length; keep that inside the canvas too.
         overhang = self._axisOverhang(True, 2)
-        right = max(s.outer_pad + max(label_width(self.x_) / 2, s.outer_pad), overhang + s.outer_pad / 2)
+        right = max(s.outer_pad + max(label_width(self.x_, "x") / 2, s.outer_pad), overhang + s.outer_pad / 2)
         top = max(s.outer_pad + s.line_height * s.title_size + s.title_pad * s.title_size, overhang + s.outer_pad / 2)
         extra_left, extra_bottom, extra_right, extra_top = getattr(self, '_extra_margins', (0, 0, 0, 0))
         return left + extra_left, bottom + extra_bottom, right + extra_right, top + extra_top
@@ -1840,12 +2125,15 @@ class Plot(Canvas):
         self._tick_labels[axis].append((fv, text))
 
     def _formatAxisValue(self, axis: str, value: Number) -> str:
-        """Format a data value along ``axis``, preferring a matching custom tick label."""
+        """Format a data value along ``axis``, preferring a matching custom tick label or axis formatter."""
         fv = float(value)
         tol = 1e-9 * max(1.0, abs(fv))
         for tv, text in reversed(self._tick_labels[axis]):
             if abs(tv - fv) <= tol:
                 return text
+        fmt = self._axis_format.get(axis)
+        if fmt is not None:
+            return _apply_tick_format(self._unwrapNum(value), fmt)
         return _format_tooltip_number(fv)
 
     def _tagLast(
@@ -2003,20 +2291,7 @@ class Plot(Canvas):
         raw_x, raw_y = x, y
         if on_canvas:
             (x, y) = self.mapToCanvas(x, y)
-        if marker_type == 'circle':
-            self.addCircle(x, y, 5 * size, color, 'none')
-        elif marker_type == 'cross':
-            if not self.is_cross_def_included:
-                self.defs.append('<path id="cross" d="M-5 5 L5 -5 M5 5 L-5 -5"/>')
-                self.is_cross_def_included = True
-            self.contents.append(f'<use xlink:href="#cross" transform="translate({x:.2f} {y:.2f}) scale({size:.2f} {size:.2f})" stroke="{color}" stroke-width="2" fill="none"/>')
-        elif marker_type == 'square':
-            if not self.is_square_def_included:
-                self.defs.append('<rect id="square" height="9" width="9" x="-4.5" y="-4.5"/>')
-                self.is_square_def_included = True
-            self.contents.append(f'<use xlink:href="#square" transform="translate({x:.2f} {y:.2f}) scale({size:.2f} {size:.2f})" stroke="none" fill="{color}"/>')
-        else:
-            raise ValueError(f"invalid marker type {marker_type}: supported markers are: circle, cross, square")
+        self._drawMarkerShape(x, y, marker_type, size, color)
         if on_canvas:
             self._recordObstacleCircle(x, y, 5.0 * float(size))
 
@@ -2036,6 +2311,389 @@ class Plot(Canvas):
         gap = self.style.axis_gap
         return gap + self._arrowLength(thickness, arrow_size, arrow_style) if directed else gap
 
+    def _textBounds(
+        self,
+        text: Any,
+        x: Number,
+        y: Number,
+        size: Number,
+        *,
+        rotation: Number = 0,
+        anchor: TextAnchor = "middle",
+        baseline: TextBaseline = "middle",
+    ) -> tuple[float, float, float, float]:
+        """Return ``(x_min, y_min, x_max, y_max)`` in plot-local coordinates for a rendered text block."""
+        w, h = self._blockSize(text, size)
+        if anchor == "start":
+            lx0, lx1 = 0.0, w
+        elif anchor == "end":
+            lx0, lx1 = -w, 0.0
+        else:
+            lx0, lx1 = -w / 2.0, w / 2.0
+        if baseline == "hanging":
+            ly0, ly1 = 0.0, h
+        elif baseline in ("text-top", "auto"):
+            ly0, ly1 = -h, 0.0
+        else:
+            ly0, ly1 = -h / 2.0, h / 2.0
+        theta = math.radians(float(rotation))
+        ct, st = math.cos(theta), math.sin(theta)
+        fx, fy = float(x), float(y)
+        xs = [fx + lx * ct - ly * st for lx in (lx0, lx1) for ly in (ly0, ly1)]
+        ys = [fy + lx * st + ly * ct for lx in (lx0, lx1) for ly in (ly0, ly1)]
+        return (min(xs), min(ys), max(xs), max(ys))
+
+    def _ensureCanvasBounds(
+        self,
+        *,
+        x_min: float | None = None,
+        x_max: float | None = None,
+        y_min: float | None = None,
+        y_max: float | None = None,
+    ) -> None:
+        """Expand canvas shifts/dimensions when post-data labels, ticks or colorbars exceed auto bounds."""
+        if self._replaying_setup or not (self._auto_origin or self._auto_margins):
+            return
+        pad = float(self.style.outer_pad)
+        guard = min(2.0, pad)
+        grew = False
+
+        vis_x0 = -float(self._left_shift_x)
+        if self._auto_origin and x_min is not None and float(x_min) < vis_x0 + guard - 0.25:
+            dx = round((vis_x0 + pad) - float(x_min), 2)
+            if dx > 0.25:
+                self._left_shift_x += dx
+                self.width = round(float(self.width) + dx, 2)
+                self.m_x = float(self.m_x) + dx
+                grew = True
+
+        vis_x1 = float(self.width) - float(self._left_shift_x)
+        if self._auto_margins and x_max is not None and float(x_max) > vis_x1 - guard + 0.25:
+            dw = round(float(x_max) - (vis_x1 - pad), 2)
+            if dw > 0.25:
+                self.width = round(float(self.width) + dw, 2)
+                self.m_x = float(self.m_x) + dw
+                grew = True
+
+        vis_y0 = -float(self._top_shift_y)
+        if self._auto_margins and y_min is not None and float(y_min) < vis_y0 + guard - 0.25:
+            dy = round((vis_y0 + pad) - float(y_min), 2)
+            if dy > 0.25:
+                self._top_shift_y += dy
+                self.height = round(float(self.height) + dy, 2)
+                grew = True
+
+        vis_y1 = float(self.height) - float(self._top_shift_y)
+        if self._auto_origin and y_max is not None and float(y_max) > vis_y1 - guard + 0.25:
+            dh = round(float(y_max) - (vis_y1 - pad), 2)
+            if dh > 0.25:
+                self.height = round(float(self.height) + dh, 2)
+                grew = True
+
+        if grew and self._parent_figure is not None:
+            self._parent_figure._syncSubplotGrowth()
+
+    def _canAdjustAutoLayout(self) -> bool:
+        """Return True when auto margins can still expand safely before any data elements are drawn."""
+        return (
+            (self._auto_origin or self._auto_margins)
+            and not self._replaying_setup
+            and len(self.contents) == self._setup_content_end
+        )
+
+    def _requestOrExpandLayout(
+        self,
+        *,
+        needed_left: float | None = None,
+        needed_bottom: float | None = None,
+        needed_right: float | None = None,
+        needed_top: float | None = None,
+    ) -> None:
+        """Expand layout margins immediately or queue expanded bounds during setup replay."""
+        if self._replaying_setup:
+            for key, val in (
+                ("left", needed_left),
+                ("bottom", needed_bottom),
+                ("right", needed_right),
+                ("top", needed_top),
+            ):
+                if val is not None:
+                    prev = self._replay_pending_bounds.get(key)
+                    self._replay_pending_bounds[key] = float(val) if prev is None else max(prev, float(val))
+        elif self._canAdjustAutoLayout():
+            self._expandAutoLayout(
+                needed_left=needed_left,
+                needed_bottom=needed_bottom,
+                needed_right=needed_right,
+                needed_top=needed_top,
+            )
+
+    def _applyLayoutBounds(
+        self,
+        *,
+        needed_left: float | None = None,
+        needed_bottom: float | None = None,
+        needed_right: float | None = None,
+        needed_top: float | None = None,
+    ) -> tuple[bool, bool]:
+        """Update ``O_x``/``O_y``/``m_x``/``m_y`` (and ``width``/``height`` if ``min_box`` requires)."""
+        old_Ox, old_Oy = float(self.O_x), float(self.O_y)
+        old_mx, old_my = float(self.m_x), float(self.m_y)
+        old_w, old_h = float(self.width), float(self.height)
+
+        new_Ox = max(old_Ox, float(needed_left)) if (self._auto_origin and needed_left is not None) else old_Ox
+        cur_bottom = old_h - old_Oy
+        new_bottom = max(cur_bottom, float(needed_bottom)) if (self._auto_origin and needed_bottom is not None) else cur_bottom
+        new_mx = max(old_mx, float(needed_right)) if (self._auto_margins and needed_right is not None) else old_mx
+        new_my = max(old_my, float(needed_top)) if (self._auto_margins and needed_top is not None) else old_my
+
+        min_box_w = min(110.0, 0.35 * self._init_width)
+        min_box_h = min(85.0, 0.35 * self._init_height)
+        new_w = old_w
+        new_h = old_h
+
+        if new_Ox + min_box_w + new_mx > new_w + 0.25 and (self._auto_origin or self._auto_margins):
+            new_w = round(new_Ox + min_box_w + new_mx, 2)
+
+        if self._auto_origin:
+            if new_my + min_box_h + new_bottom > new_h + 0.25:
+                new_h = round(new_my + min_box_h + new_bottom, 2)
+            new_Oy = new_h - new_bottom
+        else:
+            new_Oy = old_Oy
+            if self._auto_margins and new_my + min_box_h > new_Oy + 0.25:
+                new_my = max(old_my, new_Oy - min_box_h)
+
+        changed = (
+            abs(new_Ox - old_Ox) > 0.25
+            or abs(new_Oy - old_Oy) > 0.25
+            or abs(new_mx - old_mx) > 0.25
+            or abs(new_my - old_my) > 0.25
+            or abs(new_w - old_w) > 0.25
+            or abs(new_h - old_h) > 0.25
+        )
+        if not changed:
+            return (False, False)
+        dim_grew = (abs(new_w - old_w) > 0.25) or (abs(new_h - old_h) > 0.25)
+        self.width = new_w
+        self.height = new_h
+        self.O_x = new_Ox
+        self.O_y = new_Oy
+        self.m_x = new_mx
+        self.m_y = new_my
+        return (True, dim_grew)
+
+    def _expandAutoLayout(
+        self,
+        *,
+        needed_left: float | None = None,
+        needed_bottom: float | None = None,
+        needed_right: float | None = None,
+        needed_top: float | None = None,
+    ) -> None:
+        """Expand auto ``O_x``/``O_y``/``m_x``/``m_y`` if setup elements need more room, replaying setup calls."""
+        changed, any_dim_grew = self._applyLayoutBounds(
+            needed_left=needed_left,
+            needed_bottom=needed_bottom,
+            needed_right=needed_right,
+            needed_top=needed_top,
+        )
+        if not changed:
+            return
+
+        self._bottom_ink_y = float(self.O_y)
+        if self._setup_calls:
+            order_rank = {"axes": 0, "ticks_x": 1, "ticks_y": 2, "axis_labels": 3, "title": 4}
+            ordered_calls = sorted(self._setup_calls, key=lambda c: order_rank.get(c[0], 5))
+            for _pass in range(2):
+                del self.contents[: self._setup_content_end]
+                self._title_indices.clear()
+                self._tick_extent = {'x': None, 'y': None}
+                self._tick_labels = {'x': [], 'y': []}
+                self._bottom_ink_y = float(self.O_y)
+                self._replay_pending_bounds = {}
+                saved_easy = self._in_easy_ticks
+                self._replaying_setup = True
+                try:
+                    for kind, args, kwargs in ordered_calls:
+                        self._in_easy_ticks = kwargs.pop("_easy_flag", False)
+                        try:
+                            if kind == "axes":
+                                self.addAxes(*args, **kwargs)
+                            elif kind == "ticks_x":
+                                self.addTicksX(*args, **kwargs)
+                            elif kind == "ticks_y":
+                                self.addTicksY(*args, **kwargs)
+                            elif kind == "axis_labels":
+                                self.addAxisLabels(*args, **kwargs)
+                            elif kind == "title":
+                                self.addTitle(*args, **kwargs)
+                        finally:
+                            kwargs["_easy_flag"] = self._in_easy_ticks
+                finally:
+                    self._in_easy_ticks = saved_easy
+                    self._replaying_setup = False
+                self._setup_content_end = len(self.contents)
+                pend = self._replay_pending_bounds
+                self._replay_pending_bounds = {}
+                if not pend:
+                    break
+                p_changed, p_grew = self._applyLayoutBounds(
+                    needed_left=pend.get("left"),
+                    needed_bottom=pend.get("bottom"),
+                    needed_right=pend.get("right"),
+                    needed_top=pend.get("top"),
+                )
+                any_dim_grew = any_dim_grew or p_grew
+                if not p_changed:
+                    break
+        if any_dim_grew and self._parent_figure is not None:
+            self._parent_figure._syncSubplotGrowth()
+
+    def _measureXTicksForAngle(
+        self,
+        measured: Sequence[tuple[float, float, float]],
+        offset: float,
+        deg: float,
+        text_anchor: TextAnchor | None,
+    ) -> tuple[float, float, float]:
+        """Return ``(probe_extent, needed_left, needed_right)`` for x-ticks at angle ``deg``."""
+        s = self.style
+        theta = math.radians(deg)
+        sin_t, cos_t = math.sin(theta), abs(math.cos(theta))
+        sin_abs = abs(sin_t)
+        probe_extent = float(offset)
+        reaches: list[tuple[float, float, float]] = []
+        span_x = float(self.x_) - float(self._x)
+        for x_val, w, h in measured:
+            if sin_abs < 1e-9:
+                anc = text_anchor or "middle"
+                probe_extent = max(probe_extent, float(offset + h))
+                left_reach = w / 2.0 if anc == "middle" else (w if anc == "end" else 0.0)
+                right_reach = w / 2.0 if anc == "middle" else (w if anc == "start" else 0.0)
+            else:
+                anc = text_anchor or ("end" if sin_t < 0 else "start")
+                probe_extent = max(probe_extent, float(offset + w * sin_abs + h * cos_t))
+                if anc == "end":
+                    left_reach = w * cos_t + 0.5 * h * sin_abs
+                    right_reach = 0.5 * h * sin_abs
+                elif anc == "start":
+                    left_reach = 0.5 * h * sin_abs
+                    right_reach = w * cos_t + 0.5 * h * sin_abs
+                else:
+                    left_reach = right_reach = 0.5 * (w * cos_t + h * sin_abs)
+            if abs(span_x) > 1e-12 and (w > 0 or h > 0):
+                alpha = (x_val - float(self._x)) / span_x
+                reaches.append((alpha, left_reach, right_reach))
+
+        needed_left = float(self.O_x)
+        needed_right = float(self.m_x)
+        op = float(s.outer_pad)
+        cur_w = float(self.width)
+        for _ in range(2):
+            for alpha, l_reach, r_reach in reaches:
+                if self._auto_origin and 0.0 <= alpha < 0.98 and l_reach > 0:
+                    req_Ox = (l_reach + op - alpha * (cur_w - needed_right)) / (1.0 - alpha)
+                    needed_left = max(needed_left, req_Ox)
+                if self._auto_margins and 0.02 < alpha <= 1.0 and r_reach > 0:
+                    req_mx = (r_reach + op - (1.0 - alpha) * (cur_w - needed_left)) / alpha
+                    needed_right = max(needed_right, req_mx)
+        return (probe_extent, needed_left, needed_right)
+
+    def _resolveTickRotationX(
+        self,
+        labels_list: Sequence[tuple[Number, Any]],
+        size: float,
+        offset: float,
+        text_anchor: TextAnchor | None,
+    ) -> float:
+        """Choose the shallowest non-overlapping x-tick rotation angle using font metrics."""
+        measured: list[tuple[float, float, float]] = []
+        for xv, lbl in labels_list:
+            if lbl is None or str(lbl).strip() == "":
+                continue
+            w, h = self._blockSize(lbl, size)
+            if w > 0:
+                measured.append((float(xv), w, h))
+        if len(measured) < 2:
+            return 0.0
+
+        span_x = float(self.x_) - float(self._x)
+        if abs(span_x) <= 1e-12:
+            return 0.0
+
+        sign = 1.0 if text_anchor == "start" else -1.0
+        candidates = (0.0, 30.0 * sign, 40.0 * sign, 45.0 * sign, 60.0 * sign, 75.0 * sign, 90.0 * sign)
+        can_expand = self._in_setup_or_replay()
+        min_box_w = min(110.0, 0.35 * self._init_width)
+        gap_u = max(4.0, 0.30 * size)
+        gap_v = max(2.5, 0.20 * size)
+
+        best_deg = 0.0
+        best_overlap = float("inf")
+        for deg in candidates:
+            if can_expand:
+                _, n_left, n_right = self._measureXTicksForAngle(measured, offset, deg, text_anchor)
+                eff_w = max(float(self.width), n_left + min_box_w + n_right) if (self._auto_origin or self._auto_margins) else float(self.width)
+                eff_Ox = n_left if self._auto_origin else float(self.O_x)
+                eff_right = eff_w - (n_right if self._auto_margins else float(self.m_x))
+            else:
+                eff_Ox = float(self.O_x)
+                eff_right = float(self.width) - float(self.m_x)
+
+            theta = math.radians(deg)
+            ct, st = math.cos(theta), math.sin(theta)
+            cos_abs, sin_abs = abs(ct), abs(st)
+
+            boxes: list[tuple[float, float, float, float, float]] = []
+            for xv, w, h in measured:
+                alpha = (xv - float(self._x)) / span_x
+                x_tick = eff_Ox * (1.0 - alpha) + eff_right * alpha
+                if sin_abs < 1e-9:
+                    anc = text_anchor or "middle"
+                    y_center = offset + 0.5 * h
+                else:
+                    anc = text_anchor or ("end" if st < 0 else "start")
+                    y_center = offset + cos_abs * 0.5 * h
+                u_anc = x_tick * ct + y_center * st
+                v_anc = -x_tick * st + y_center * ct
+                if anc == "middle":
+                    u0, u1 = u_anc - 0.5 * w, u_anc + 0.5 * w
+                elif anc == "end":
+                    u0, u1 = u_anc - w, u_anc
+                else:
+                    u0, u1 = u_anc, u_anc + w
+                v0, v1 = v_anc - 0.5 * h, v_anc + 0.5 * h
+                boxes.append((x_tick, u0, u1, v0, v1))
+
+            boxes.sort(key=lambda b: b[0])
+            overlap_area = 0.0
+            n_b = len(boxes)
+            for i in range(n_b):
+                _, u0_i, u1_i, v0_i, v1_i = boxes[i]
+                hi_j = min(n_b, i + 12)
+                for j in range(i + 1, hi_j):
+                    _, u0_j, u1_j, v0_j, v1_j = boxes[j]
+                    ov_u = min(u1_i, u1_j) - max(u0_i, u0_j) + gap_u
+                    if ov_u > 0.0:
+                        ov_v = min(v1_i, v1_j) - max(v0_i, v0_j) + gap_v
+                        if ov_v > 0.0:
+                            overlap_area += ov_u * ov_v
+
+            if overlap_area <= 0.0:
+                return deg
+            if overlap_area < best_overlap:
+                best_overlap = overlap_area
+                best_deg = deg
+
+        return best_deg
+
+    def _in_setup_or_replay(self) -> bool:
+        """Return True when layout margins can still adjust within setup or replay."""
+        return (self._auto_origin or self._auto_margins) and (
+            self._replaying_setup or len(self.contents) == self._setup_content_end
+        )
+
     def addAxes(self, color: Color | None = None, thickness: Number = 1, directed: bool = False, *, arrow_size: Number = 1, arrow_style: ArrowStyle | None = None) -> None:
         """Draw axes along the bottom and left plot boundaries.
 
@@ -2048,42 +2706,81 @@ class Plot(Canvas):
         end before the arrowhead starts. Both axes cross by half a tick notch
         at the origin.
         """
-        color = self.style.ink_color if color is None else color
+        can_record = self._canAdjustAutoLayout()
+        eff_color = self.style.ink_color if color is None else color
         overhang = self._axisOverhang(directed, thickness, arrow_size, arrow_style)
         tail = self.style.tick_length / 2
         x_end = self.width - self.m_x + overhang
         y_end = self.m_y - overhang
         if x_end > self.width + 0.5 or y_end < -0.5:
             warnings.warn(f"axis arrowheads extend past the canvas edge; increase the right/top margins by about {max(x_end - self.width, -y_end):.0f} or reduce style.axis_gap", stacklevel=2)
-        self.addLine(x1 = self.O_x, x2 = self.O_x, y1 = self.O_y + tail, y2 = y_end, color = color, thickness = thickness, directed=directed, arrow_size=arrow_size, arrow_style=arrow_style)
-        self.addLine(y1 = self.O_y, y2 = self.O_y, x1 = self.O_x - tail, x2 = x_end, color = color, thickness = thickness, directed=directed, arrow_size=arrow_size, arrow_style=arrow_style)
+        self.addLine(x1 = self.O_x, x2 = self.O_x, y1 = self.O_y + tail, y2 = y_end, color = eff_color, thickness = thickness, directed=directed, arrow_size=arrow_size, arrow_style=arrow_style)
+        self.addLine(y1 = self.O_y, y2 = self.O_y, x1 = self.O_x - tail, x2 = x_end, color = eff_color, thickness = thickness, directed=directed, arrow_size=arrow_size, arrow_style=arrow_style)
+        self._bottom_ink_y = max(self._bottom_ink_y, float(self.O_y + tail))
+        if can_record:
+            self._setup_calls.append(("axes", (color, thickness, directed), {"arrow_size": arrow_size, "arrow_style": arrow_style, "_easy_flag": self._in_easy_ticks}))
+            self._setup_content_end = len(self.contents)
 
-    def addTicksX(self, labels: Iterable[tuple[Number, Any]], color: Color | None = None, notch_thickness: Number = 2, notch_length: Number | None = None, rotation: Number = 0, text_anchor: TextAnchor | None = None, text_size: Number | None = None, grid: bool = True, *, pad: Number | None = None) -> None:
+    def addTicksX(self, labels: Iterable[tuple[Number, Any]], color: Color | None = None, notch_thickness: Number = 2, notch_length: Number | None = None, rotation: Number | Literal["auto"] = "auto", text_anchor: TextAnchor | None = None, text_size: Number | None = None, grid: bool = True, *, pad: Number | None = None) -> None:
         """Add x-axis tick labels and optional vertical grid lines.
 
         Labels are placed ``pad`` below the outer end of the notch (default:
-        ``style.tick_pad`` x font size). Rotated labels are anchored at their
-        end (negative rotation) or start (positive rotation) so they hang off
-        the tick without overlapping the axis. ``text_size``/``notch_length``/``color``
-        default to the plot's :class:`PlotStyle`.
+        ``style.tick_pad`` x font size). ``rotation`` defaults to ``"auto"``,
+        which keeps labels horizontal (``0`` degrees) when they fit cleanly and
+        automatically tilts them (``-30``..``-90`` degrees) when font metrics
+        detect overlap. Pass an explicit angle (e.g. ``0`` or ``-45``) to pin
+        rotation manually. Rotated labels are anchored at their end (negative
+        rotation) or start (positive rotation) so they hang off the tick without
+        overlapping the axis. ``text_size``/``notch_length``/``color`` default
+        to the plot's :class:`PlotStyle`.
 
         ``labels`` is an iterable of ``(data_value, display_text)`` pairs.
         Explicit ``pad`` uses user units. The minimum-range tick has a label
-        but no notch/grid line. Draw ticks before :meth:`addAxisLabels`.
+        but no notch/grid line.
         """
-        color = self.style.ink_color if color is None else color
-        size = self.style.tick_size if text_size is None else text_size
-        notch_length = self.style.tick_length if notch_length is None else notch_length
-        pad = self.style.tick_pad * size if pad is None else pad
-        offset = notch_length / 2 + pad
-        theta = np.deg2rad(rotation)
-        sin_t, cos_t = np.sin(theta), abs(np.cos(theta))
+        labels_list = list(labels)
+        s = self.style
+        eff_color = s.ink_color if color is None else color
+        size = float(s.tick_size if text_size is None else text_size)
+        eff_notch = float(s.tick_length if notch_length is None else notch_length)
+        eff_pad = float(s.tick_pad * size if pad is None else pad)
+        offset = eff_notch / 2.0 + eff_pad
+
+        if isinstance(rotation, str):
+            if rotation.strip().lower() != "auto":
+                raise ValueError(f"invalid rotation {rotation!r}: pass a numeric angle in degrees or 'auto'")
+            eff_rot = self._resolveTickRotationX(labels_list, size, offset, text_anchor)
+        else:
+            eff_rot = float(rotation)
+        self._last_xtick_rotation = eff_rot
+
+        theta = np.deg2rad(eff_rot)
+        sin_t, cos_t = float(np.sin(theta)), float(abs(np.cos(theta)))
+        sin_abs = abs(sin_t)
+
+        can_adjust = self._canAdjustAutoLayout()
+        if (can_adjust or self._replaying_setup) and labels_list:
+            measured_all = [(float(xv), *self._blockSize(lbl, size)) for xv, lbl in labels_list]
+            probe_extent, needed_left, needed_right = self._measureXTicksForAngle(measured_all, offset, eff_rot, text_anchor)
+            extra_bottom = getattr(self, "_extra_margins", (0, 0, 0, 0))[1]
+            xlabel_band = self._reserved_xlabel_band if self._reserved_xlabel_band is not None else float(s.label_size + s.label_pad * s.label_size)
+            needed_bottom = float(s.outer_pad + xlabel_band + probe_extent + extra_bottom)
+            self._requestOrExpandLayout(needed_left=needed_left, needed_bottom=needed_bottom, needed_right=needed_right)
+            if isinstance(rotation, str) and not self._replaying_setup:
+                eff_rot = self._resolveTickRotationX(labels_list, size, offset, text_anchor)
+                self._last_xtick_rotation = eff_rot
+                theta = np.deg2rad(eff_rot)
+                sin_t, cos_t = float(np.sin(theta)), float(abs(np.cos(theta)))
+                sin_abs = abs(sin_t)
+
         extent = offset
-        for x, label in labels:
+        min_bx, max_bx = float("inf"), float("-inf")
+        min_by, max_by = float("inf"), float("-inf")
+        for x, label in labels_list:
             self._recordTickLabel('x', x, label)
             (x_tick, y_tick) = self.mapToCanvas(x, self._y)
             w, h = self._blockSize(label, size)
-            if abs(sin_t) < 1e-9:
+            if sin_abs < 1e-9:
                 anchor, baseline, y_text = (text_anchor or "middle"), "hanging", y_tick + offset
                 extent = max(extent, offset + h)
             else:
@@ -2091,13 +2788,23 @@ class Plot(Canvas):
                 # shift down so the corner nearest the axis sits at `offset`.
                 anchor = text_anchor or ("end" if sin_t < 0 else "start")
                 baseline, y_text = "middle", y_tick + offset + cos_t * h / 2
-                extent = max(extent, offset + w * abs(sin_t) + h * cos_t)
-            self.addText(label, x = x_tick, y = y_text, color = color, rotation = rotation, baseline = baseline, anchor = anchor, size = size)
+                extent = max(extent, offset + w * sin_abs + h * cos_t)
+            self.addText(label, x = x_tick, y = y_text, color = eff_color, rotation = eff_rot, baseline = baseline, anchor = anchor, size = size)
+            if w > 0 or h > 0:
+                bx0, by0, bx1, by1 = self._textBounds(label, x_tick, y_text, size, rotation=eff_rot, anchor=anchor, baseline=baseline)
+                min_bx, max_bx = min(min_bx, bx0), max(max_bx, bx1)
+                min_by, max_by = min(min_by, by0), max(max_by, by1)
             if abs(float(x) - float(self._x)) > 1e-9 * max(1.0, abs(float(self.x_) - float(self._x))):
-                self.addLine(x1 = x_tick, x2 = x_tick, y1 = y_tick - notch_length / 2, y2 = y_tick + notch_length / 2, color = color, thickness = notch_thickness)
+                self.addLine(x1 = x_tick, x2 = x_tick, y1 = y_tick - eff_notch / 2, y2 = y_tick + eff_notch / 2, color = eff_color, thickness = notch_thickness)
                 if grid:
-                    self.addLine(x1 = x_tick, x2 = x_tick, y1 = self.O_y, y2 = self.m_y, color = self.style.grid_color, thickness = 1, dashed = True, opacity = 0.45)
+                    self.addLine(x1 = x_tick, x2 = x_tick, y1 = self.O_y, y2 = self.m_y, color = s.grid_color, thickness = 1, dashed = True, opacity = 0.45)
         self._recordTickExtent('x', extent)
+        self._bottom_ink_y = max(self._bottom_ink_y, float(self.O_y + extent))
+        if can_adjust:
+            self._setup_calls.append(("ticks_x", (labels_list, color, notch_thickness, notch_length, rotation, text_anchor, text_size, grid), {"pad": pad, "_easy_flag": self._in_easy_ticks}))
+            self._setup_content_end = len(self.contents)
+        elif not self._replaying_setup and min_bx < max_bx:
+            self._ensureCanvasBounds(x_min=min_bx, x_max=max_bx, y_min=min_by, y_max=max_by)
 
     def addTicksY(self, labels: Iterable[tuple[Number, Any]], color: Color | None = None, notch_thickness: Number = 2, notch_length: Number | None = None, rotation: Number = 0, text_baseline: TextBaseline = "middle", text_size: Number | None = None, grid: bool = True, *, pad: Number | None = None) -> None:
         """Add y-axis tick labels and optional horizontal grid lines.
@@ -2109,32 +2816,81 @@ class Plot(Canvas):
 
         ``labels`` is an iterable of ``(data_value, display_text)`` pairs.
         Explicit ``pad`` uses user units. The minimum-range tick has a label
-        but no notch/grid line. Draw ticks before :meth:`addAxisLabels`.
+        but no notch/grid line.
         """
-        color = self.style.ink_color if color is None else color
-        size = self.style.tick_size if text_size is None else text_size
-        notch_length = self.style.tick_length if notch_length is None else notch_length
-        pad = self.style.tick_pad * size if pad is None else pad
-        offset = notch_length / 2 + pad
+        labels_list = list(labels)
+        s = self.style
+        eff_color = s.ink_color if color is None else color
+        size = s.tick_size if text_size is None else text_size
+        eff_notch = s.tick_length if notch_length is None else notch_length
+        eff_pad = s.tick_pad * size if pad is None else pad
+        offset = eff_notch / 2 + eff_pad
         theta = np.deg2rad(rotation)
-        sin_t, cos_t = abs(np.sin(theta)), abs(np.cos(theta))
+        sin_t, cos_t = float(abs(np.sin(theta))), float(abs(np.cos(theta)))
+
+        can_adjust = self._canAdjustAutoLayout()
+        if (can_adjust or self._replaying_setup) and labels_list:
+            probe_extent = float(offset)
+            needed_top = float(self.m_y)
+            needed_bottom = float(self.height) - float(self.O_y)
+            span_y = float(self.y_) - float(self._y)
+            for y_val, lbl in labels_list:
+                w, h = self._blockSize(lbl, size)
+                box_w = w if sin_t < 1e-9 else (w * cos_t + h * sin_t)
+                box_h = h if sin_t < 1e-9 else (w * sin_t + h * cos_t)
+                probe_extent = max(probe_extent, float(offset + box_w))
+                if abs(span_y) > 1e-12 and (w > 0 or h > 0):
+                    beta = (float(y_val) - float(self._y)) / span_y
+                    if sin_t < 1e-9:
+                        top_r = 0.0 if text_baseline == "hanging" else (box_h if text_baseline in ("text-top", "auto") else 0.5 * box_h)
+                        bot_r = box_h if text_baseline == "hanging" else (0.0 if text_baseline in ("text-top", "auto") else 0.5 * box_h)
+                    else:
+                        top_r = bot_r = 0.5 * box_h
+                    if self._auto_margins and 0.02 < beta <= 1.0 and top_r > 0:
+                        req_my = (top_r + float(s.outer_pad) - (1.0 - beta) * float(self.O_y)) / beta
+                        needed_top = max(needed_top, req_my)
+                    if self._auto_origin and 0.0 <= beta < 0.98 and bot_r > 0:
+                        req_bot = (bot_r + float(s.outer_pad) - beta * (float(self.height) - float(self.m_y))) / (1.0 - beta)
+                        needed_bottom = max(needed_bottom, req_bot)
+            extra_left = getattr(self, "_extra_margins", (0, 0, 0, 0))[0]
+            ylabel_band = self._reserved_ylabel_band if self._reserved_ylabel_band is not None else float(s.label_size + s.label_pad * s.label_size)
+            needed_left = float(s.outer_pad + ylabel_band + probe_extent + extra_left)
+            self._requestOrExpandLayout(needed_left=needed_left, needed_top=needed_top, needed_bottom=needed_bottom)
+
         extent = offset
-        for y, label in labels:
+        min_bx, max_bx = float("inf"), float("-inf")
+        min_by, max_by = float("inf"), float("-inf")
+        for y, label in labels_list:
             self._recordTickLabel('y', y, label)
             (x_tick, y_tick) = self.mapToCanvas(self._x, y)
             w, h = self._blockSize(label, size)
             if sin_t < 1e-9:
-                self.addText(label, y = y_tick, x = x_tick - offset, color = color, rotation = rotation, baseline = text_baseline, anchor = "end", size = size)
+                tx_pos = x_tick - offset
+                t_base: TextBaseline = text_baseline
+                t_anc: TextAnchor = "end"
+                self.addText(label, y = y_tick, x = tx_pos, color = eff_color, rotation = rotation, baseline = t_base, anchor = t_anc, size = size)
                 extent = max(extent, offset + w)
             else:
                 box_w = w * cos_t + h * sin_t
-                self.addText(label, y = y_tick, x = x_tick - offset - box_w / 2, color = color, rotation = rotation, baseline = "middle", anchor = "middle", size = size)
+                tx_pos = x_tick - offset - box_w / 2
+                t_base = "middle"
+                t_anc = "middle"
+                self.addText(label, y = y_tick, x = tx_pos, color = eff_color, rotation = rotation, baseline = t_base, anchor = t_anc, size = size)
                 extent = max(extent, offset + box_w)
+            if w > 0 or h > 0:
+                bx0, by0, bx1, by1 = self._textBounds(label, tx_pos, y_tick, size, rotation=rotation, anchor=t_anc, baseline=t_base)
+                min_bx, max_bx = min(min_bx, bx0), max(max_bx, bx1)
+                min_by, max_by = min(min_by, by0), max(max_by, by1)
             if abs(float(y) - float(self._y)) > 1e-9 * max(1.0, abs(float(self.y_) - float(self._y))):
-                self.addLine(y1 = y_tick, y2 = y_tick, x1 = x_tick - notch_length / 2, x2 = x_tick + notch_length / 2, color = color, thickness = notch_thickness)
+                self.addLine(y1 = y_tick, y2 = y_tick, x1 = x_tick - eff_notch / 2, x2 = x_tick + eff_notch / 2, color = eff_color, thickness = notch_thickness)
                 if grid:
-                    self.addLine(y1 = y_tick, y2 = y_tick, x1 = self.O_x, x2 = self.width - self.m_x, color = self.style.grid_color, thickness = 1, dashed = True, opacity = 0.45)
+                    self.addLine(y1 = y_tick, y2 = y_tick, x1 = self.O_x, x2 = self.width - self.m_x, color = s.grid_color, thickness = 1, dashed = True, opacity = 0.45)
         self._recordTickExtent('y', extent)
+        if can_adjust:
+            self._setup_calls.append(("ticks_y", (labels_list, color, notch_thickness, notch_length, rotation, text_baseline, text_size, grid), {"pad": pad, "_easy_flag": self._in_easy_ticks}))
+            self._setup_content_end = len(self.contents)
+        elif not self._replaying_setup and min_bx < max_bx:
+            self._ensureCanvasBounds(x_min=min_bx, x_max=max_bx, y_min=min_by, y_max=max_by)
 
     def addBar(self, x: Number, y: Number, bar_width: Number, _y: Number = 0, bar_color: Color = "orange", opacity: Number = 1, border: Color = "none", thickness: Number = 1, corner_radius: Number = 0, *, tooltip: bool | str | tuple[str | None, str | None] | None = None) -> None:
         """Draw a vertical bar centered at data x, between data ``_y`` and ``y``.
@@ -2192,67 +2948,186 @@ class Plot(Canvas):
             self._tagLast(str(tooltip), color=bar_color)
 
     def addAxisLabels(self, xlabel: str | None = None, ylabel: str | None = None, xsize: Number | None = None, ysize: Number | None = None, color: Color | None = None, xpad: Number | None = None, ypad: Number | None = None, xrot: Number = 0, yrot: Number = 0, xlatex: bool = False, ylatex: bool = False) -> None:
-        """Add optional x- and y-axis labels.
+        """Add optional x- and y-axis labels with automatic font-metric margin sizing.
 
         By default labels are placed just outside the tick labels already
-        drawn on that axis (plus ``style.label_pad`` x font size), so call this
-        after ``addTicksX``/``addTicksY``/``easyTicks``. ``xpad`` overrides the
-        distance from the x axis to the top of the x label; ``ypad`` overrides
-        the distance from the y axis to the centre line of the y label.
-        ``color`` defaults to ``style.ink_color``.
+        drawn on that axis (plus ``style.label_pad`` x font size). Empty strings
+        (``""``) are treated the same as ``None`` (omitted without warnings).
+        When automatic margins are active, single- or multi-line axis labels
+        automatically wrap if wider than the canvas and expand canvas margins
+        (or bounds) so they never clip. ``xpad`` overrides the distance from
+        the x axis to the top of the x label; ``ypad`` overrides the distance
+        from the y axis to the centre line of the y label. ``color`` defaults
+        to ``style.ink_color``.
         """
-        color = self.style.ink_color if color is None else color
-        xsize = self.style.label_size if xsize is None else xsize
-        ysize = self.style.label_size if ysize is None else ysize
+        orig_args = (xlabel, ylabel, xsize, ysize, color, xpad, ypad, xrot, yrot, xlatex, ylatex)
+        s = self.style
+        eff_color = s.ink_color if color is None else color
+        eff_xsize = float(s.label_size if xsize is None else xsize)
+        eff_ysize = float(s.label_size if ysize is None else ysize)
+        has_x = xlabel is not None and str(xlabel) != ""
+        has_y = ylabel is not None and str(ylabel) != ""
+        if not has_x and not has_y:
+            return
 
-        if xlabel is not None:
-            if xpad is None:
-                xpad = self.tickExtent('x') + self.style.label_pad * xsize
-            x_mid, y_axis = self.mapToCanvas((self._x + self.x_)/2, self._y)
-            y = y_axis + xpad
-            if not xlatex and y + self._blockSize(xlabel, xsize)[1] > self.height + 0.5:
-                warnings.warn(f"x axis label {xlabel!r} extends below the canvas; increase the bottom margin (e.g. extra_margins=(0, 30, 0, 0) with auto margins, or an explicit origin) or reduce font sizes", stacklevel=2)
+        can_adjust = self._canAdjustAutoLayout()
+        op = float(s.outer_pad)
+
+        eff_xlabel = str(xlabel) if has_x else ""
+        if has_x and not xlatex and (self._auto_origin or self._auto_margins):
+            max_xw = max(120.0, float(self.width) - 2.0 * op)
+            x_lines = self._textLines(eff_xlabel, eff_xsize, self.default_font, False, False, None)
+            if any(text_width(ln, eff_xsize, self.default_font) > max_xw for ln in x_lines):
+                eff_xlabel = "\n".join(wrap_text(eff_xlabel, eff_xsize, max_xw, self.default_font))
+
+        eff_ylabel = str(ylabel) if has_y else ""
+        y_ang = math.radians(float(yrot) - 90.0)
+        if has_y and not ylatex and (self._auto_origin or self._auto_margins) and abs(math.sin(y_ang)) > 0.5:
+            max_yh = max(100.0, float(self.height) - 2.0 * op)
+            y_lines = self._textLines(eff_ylabel, eff_ysize, self.default_font, False, False, None)
+            if any(text_width(ln, eff_ysize, self.default_font) > max_yh for ln in y_lines):
+                eff_ylabel = "\n".join(wrap_text(eff_ylabel, eff_ysize, max_yh, self.default_font))
+
+        req_bottom: float | None = None
+        req_left: float | None = None
+        if has_x and not xlatex:
+            xw, xh = self._blockSize(eff_xlabel, eff_xsize)
+            xr_rad = math.radians(float(xrot))
+            x_box_h = xh if abs(math.sin(xr_rad)) < 1e-9 else (xw * abs(math.sin(xr_rad)) + xh * abs(math.cos(xr_rad)))
+            self._reserved_xlabel_band = float(s.label_pad * eff_xsize + x_box_h)
+            eff_xpad_probe = float(self.tickExtent('x') + s.label_pad * eff_xsize) if xpad is None else float(xpad)
+            extra_bottom = getattr(self, "_extra_margins", (0, 0, 0, 0))[1]
+            req_bottom = float(op + eff_xpad_probe + x_box_h + extra_bottom)
+        if has_y and not ylatex:
+            yw, yh = self._blockSize(eff_ylabel, eff_ysize)
+            y_half_x = 0.5 * (yw * abs(math.cos(y_ang)) + yh * abs(math.sin(y_ang)))
+            self._reserved_ylabel_band = float(s.label_pad * eff_ysize + 2.0 * y_half_x)
+            eff_ypad_probe = float(self.tickExtent('y') + s.label_pad * eff_ysize + y_half_x) if ypad is None else float(ypad)
+            extra_left = getattr(self, "_extra_margins", (0, 0, 0, 0))[0]
+            req_left = float(op + eff_ypad_probe + y_half_x + extra_left)
+
+        if (can_adjust or self._replaying_setup) and (req_bottom is not None or req_left is not None):
+            self._requestOrExpandLayout(needed_left=req_left, needed_bottom=req_bottom)
+
+        min_bx, max_bx = float("inf"), float("-inf")
+        min_by, max_by = float("inf"), float("-inf")
+
+        if has_x:
+            eff_xpad = (self.tickExtent('x') + s.label_pad * eff_xsize) if xpad is None else xpad
+            x_mid, y_axis = self.mapToCanvas((self._x + self.x_) / 2, self._y)
+            y = float(y_axis + eff_xpad)
             if xlatex:
-                self.addLaTeX(xlabel, x_mid, y, baseline="hanging", anchor="middle", scale=(xsize/16), rot=xrot, color=color)
+                self.addLaTeX(eff_xlabel, x_mid, y, baseline="hanging", anchor="middle", scale=(eff_xsize / 16), rot=xrot, color=eff_color)
+                lbl_h = eff_xsize
             else:
-                self.addText(xlabel, x_mid, y, color=color, rotation=xrot, baseline="hanging", anchor="middle", size=xsize)
+                xw, lbl_h = self._blockSize(eff_xlabel, eff_xsize)
+                xr_rad = math.radians(float(xrot))
+                x_half_w = 0.5 * (xw * abs(math.cos(xr_rad)) + lbl_h * abs(math.sin(xr_rad)))
+                x_draw = float(x_mid)
+                if self._auto_origin or self._auto_margins:
+                    vis_x0 = -float(self._left_shift_x)
+                    vis_x1 = float(self.width) - float(self._left_shift_x)
+                    if 2.0 * x_half_w <= (vis_x1 - vis_x0) - 2.0 * op:
+                        x_draw = min(max(x_draw, vis_x0 + op + x_half_w), vis_x1 - op - x_half_w)
+                if not self._auto_origin and y + lbl_h > self.height + 0.5:
+                    warnings.warn(f"x axis label {xlabel!r} extends below the canvas; increase the bottom margin (e.g. extra_margins=(0, 30, 0, 0) with auto margins, or an explicit origin) or reduce font sizes", stacklevel=2)
+                self.addText(eff_xlabel, x_draw, y, color=eff_color, rotation=xrot, baseline="hanging", anchor="middle", size=eff_xsize)
+                bx0, by0, bx1, by1 = self._textBounds(eff_xlabel, x_draw, y, eff_xsize, rotation=xrot, anchor="middle", baseline="hanging")
+                min_bx, max_bx = min(min_bx, bx0), max(max_bx, bx1)
+                min_by, max_by = min(min_by, by0), max(max_by, by1)
+            self._bottom_ink_y = max(self._bottom_ink_y, float(y + lbl_h))
 
-        if ylabel is not None:
-            x_axis, y_mid = self.mapToCanvas(self._x, (self._y + self.y_)/2)
-            edge = self.tickExtent('y') + self.style.label_pad * ysize  # axis -> near edge of the label
+        if has_y:
+            x_axis, y_mid = self.mapToCanvas(self._x, (self._y + self.y_) / 2)
+            edge = self.tickExtent('y') + s.label_pad * eff_ysize  # axis -> near edge of the label
             if ylatex:
                 if ypad is None:
                     # "text-top" pins the bottom of the rendered box (which faces the axis after the -90 deg rotation).
-                    self.addLaTeX(ylabel, x_axis - edge, y_mid, baseline="text-top", anchor="middle", scale=(ysize/16), rot=(yrot-90), color=color)
+                    self.addLaTeX(eff_ylabel, x_axis - edge, y_mid, baseline="text-top", anchor="middle", scale=(eff_ysize / 16), rot=(yrot - 90), color=eff_color)
                 else:
-                    self.addLaTeX(ylabel, x_axis - ypad, y_mid, baseline="middle", anchor="middle", scale=(ysize/16), rot=(yrot-90), color=color)
+                    self.addLaTeX(eff_ylabel, x_axis - ypad, y_mid, baseline="middle", anchor="middle", scale=(eff_ysize / 16), rot=(yrot - 90), color=eff_color)
             else:
-                if ypad is None:
-                    _, h = self._blockSize(ylabel, ysize)
-                    ypad = edge + h / 2
-                    if x_axis - ypad - h / 2 < -0.5:
-                        warnings.warn(f"y axis label {ylabel!r} extends past the left edge of the canvas; increase the left margin (e.g. extra_margins=(30, 0, 0, 0) with auto margins, or an explicit origin) or reduce font sizes", stacklevel=2)
-                self.addText(ylabel, x_axis - ypad, y_mid, color=color, rotation=(yrot-90), baseline="middle", anchor="middle", size=ysize)
+                yw, yh = self._blockSize(eff_ylabel, eff_ysize)
+                y_half_x = 0.5 * (yw * abs(math.cos(y_ang)) + yh * abs(math.sin(y_ang)))
+                y_half_y = 0.5 * (yw * abs(math.sin(y_ang)) + yh * abs(math.cos(y_ang)))
+                eff_ypad = (edge + y_half_x) if ypad is None else float(ypad)
+                if ypad is None and not self._auto_origin and x_axis - eff_ypad - y_half_x < -0.5:
+                    warnings.warn(f"y axis label {ylabel!r} extends past the left edge of the canvas; increase the left margin (e.g. extra_margins=(30, 0, 0, 0) with auto margins, or an explicit origin) or reduce font sizes", stacklevel=2)
+                y_draw = float(y_mid)
+                if self._auto_origin or self._auto_margins:
+                    vis_y0 = -float(self._top_shift_y)
+                    vis_y1 = float(self.height) - float(self._top_shift_y)
+                    if 2.0 * y_half_y <= (vis_y1 - vis_y0) - 2.0 * op:
+                        y_draw = min(max(y_draw, vis_y0 + op + y_half_y), vis_y1 - op - y_half_y)
+                self.addText(eff_ylabel, x_axis - eff_ypad, y_draw, color=eff_color, rotation=(yrot - 90), baseline="middle", anchor="middle", size=eff_ysize)
+                bx0, by0, bx1, by1 = self._textBounds(eff_ylabel, x_axis - eff_ypad, y_draw, eff_ysize, rotation=(yrot - 90), anchor="middle", baseline="middle")
+                min_bx, max_bx = min(min_bx, bx0), max(max_bx, bx1)
+                min_by, max_by = min(min_by, by0), max(max_by, by1)
+
+        if can_adjust:
+            self._setup_calls.append(("axis_labels", orig_args, {"_easy_flag": self._in_easy_ticks}))
+            self._setup_content_end = len(self.contents)
+        elif not self._replaying_setup and min_bx < max_bx:
+            self._ensureCanvasBounds(x_min=min_bx, x_max=max_bx, y_min=min_by, y_max=max_by)
 
     def addTitle(self, title: str, size: Number | None = None, color: Color | None = None, pad: Number | None = None, latex: bool = False) -> None:
         """Add a title ``pad`` above the plot area (default: ``style.title_pad`` x size)."""
-        color = self.style.ink_color if color is None else color
-        size = self.style.title_size if size is None else size
-        pad = self.style.title_pad * size if pad is None else pad
-        x_mid, y_top = self.mapToCanvas((self._x + self.x_)/2, self.y_)
-        y = y_top - pad
-        if latex:
-            self.addLaTeX(title, x_mid, y, scale=size/16, baseline="text-top", color=color)
-        else:
-            self.addText(title, x_mid, y, color=color, size=size, baseline="auto", anchor="middle")
+        if title is None or str(title) == "":
+            return
+        orig_args = (title, size, color, pad, latex)
+        s = self.style
+        eff_color = s.ink_color if color is None else color
+        eff_size = float(s.title_size if size is None else size)
+        eff_pad = float(s.title_pad * eff_size if pad is None else pad)
+        op = float(s.outer_pad)
+        can_adjust = self._canAdjustAutoLayout()
 
-    def addPlot(self, x: Iterable[Number], y: Iterable[Number], color: Color | None = None, thickness: Number = 1, interp: bool = False, opacity: Number = 1, dashed: bool = False, label: str | None = None, *, step: Literal["post", "pre", "mid"] | None = None, tooltip: TooltipSpec = None) -> None:
+        eff_title = str(title)
+        if not latex and (self._auto_origin or self._auto_margins):
+            max_tw = max(120.0, float(self.width) - 2.0 * op)
+            t_lines = self._textLines(eff_title, eff_size, self.default_font, False, False, None)
+            if any(text_width(ln, eff_size, self.default_font) > max_tw for ln in t_lines):
+                eff_title = "\n".join(wrap_text(eff_title, eff_size, max_tw, self.default_font))
+
+        if not latex and (can_adjust or self._replaying_setup):
+            _, th = self._blockSize(eff_title, eff_size)
+            extra_top = getattr(self, "_extra_margins", (0, 0, 0, 0))[3]
+            needed_top = float(op + th + eff_pad + extra_top)
+            self._requestOrExpandLayout(needed_top=needed_top)
+
+        x_mid, y_top = self.mapToCanvas((self._x + self.x_) / 2, self.y_)
+        x_draw = float(x_mid)
+        if not latex and (self._auto_origin or self._auto_margins):
+            tw, _ = self._blockSize(eff_title, eff_size)
+            vis_x0 = -float(self._left_shift_x)
+            vis_x1 = float(self.width) - float(self._left_shift_x)
+            if tw <= (vis_x1 - vis_x0) - 2.0 * op:
+                x_draw = min(max(x_draw, vis_x0 + op + 0.5 * tw), vis_x1 - op - 0.5 * tw)
+
+        y = float(y_top - eff_pad)
+        before = len(self.contents)
+        if latex:
+            self.addLaTeX(eff_title, x_draw, y, scale=eff_size / 16, baseline="text-top", color=eff_color)
+        else:
+            self.addText(eff_title, x_draw, y, color=eff_color, size=eff_size, baseline="auto", anchor="middle")
+        self._title_indices.extend(range(before, len(self.contents)))
+
+        if can_adjust:
+            self._setup_calls.append(("title", orig_args, {"_easy_flag": self._in_easy_ticks}))
+            self._setup_content_end = len(self.contents)
+        elif not latex and not self._replaying_setup:
+            bx0, by0, bx1, by1 = self._textBounds(eff_title, x_draw, y, eff_size, anchor="middle", baseline="auto")
+            self._ensureCanvasBounds(x_min=bx0, x_max=bx1, y_min=by0, y_max=by1)
+
+    def addPlot(self, x: Iterable[Number], y: Iterable[Number], color: Color | None = None, thickness: Number = 1, interp: bool = False, opacity: Number = 1, dashed: bool | str = False, label: str | None = None, *, step: Literal["post", "pre", "mid"] | None = None, marker: MarkerType | bool | None = None, marker_scale: Number = 0.85, tooltip: TooltipSpec = None) -> None:
         """Draw paired data with straight segments, steps or an interpolating spline.
 
         ``interp=True`` fits a cubic spline and may overshoot. ``step`` may be
         ``"post"`` (hold y then step at next x), ``"pre"`` (step immediately at
         each x) or ``"mid"`` (step halfway between adjacent x values), and
-        cannot be combined with ``interp=True``. At least two pairs are
+        cannot be combined with ``interp=True``. Pass ``marker="circle" | "square" | "cross"``
+        (or ``marker=True``) to draw vertex markers sharing the same series ID
+        and combined line+marker legend swatch. At least two pairs are
         required. Iterables are consumed with ``zip``: extra values in a longer
         input are ignored. Data is neither clipped nor autoscaled. A non-None
         ``label`` registers an entry for :meth:`addLegend`.
@@ -2266,6 +3141,9 @@ class Plot(Canvas):
             raise ValueError("step cannot be combined with interp=True")
         if step not in (None, "post", "pre", "mid"):
             raise ValueError(f"invalid step mode {step!r}: supported modes are 'post', 'pre', 'mid'")
+        m_type: MarkerType | None = "circle" if marker is True else (None if not marker else marker)
+        if m_type is not None and m_type not in ("circle", "cross", "square"):
+            raise ValueError(f"invalid marker type {m_type!r}: supported markers are: circle, cross, square")
         tip_spec = self._materializeTooltipSeq(tooltip)
         color = self.nextColor() if color is None else color
         orig_pairs = list(zip(x, y))
@@ -2317,7 +3195,22 @@ class Plot(Canvas):
                 self._recordObstacleSeg(px0, py0, px1, py1, hw)
         self._tagAttrLast(f' data-sf-s="{sid}"', count=len(self.contents) - before_stroke)
 
-        if tip_spec is not False and (tip_spec is not None or self.tooltips):
+        if m_type is not None:
+            prev_sid = self._active_series_id
+            prev_lm = self._line_markers
+            self._active_series_id = sid
+            self._line_markers = True
+            try:
+                for i, ((ox, oy), (xi, yi)) in enumerate(zip(orig_pairs, raw_pairs)):
+                    hdr, body = self._resolvePointTooltip(tip_spec, i, ox, oy, label=label)
+                    before_m = len(self.contents)
+                    self.putMarker(xi, yi, m_type, marker_scale, color, tooltip=(hdr, body) if body else False)
+                    if not body:
+                        self._tagAttrLast(f' data-sf-s="{sid}"', count=len(self.contents) - before_m)
+            finally:
+                self._active_series_id = prev_sid
+                self._line_markers = prev_lm
+        elif tip_spec is not False and (tip_spec is not None or self.tooltips):
             hit_r = max(4.5, min(7.0, float(thickness) * 1.2 + 2.5))
             hit_fill = self.style.ink_color if color == "none" else color
             for i, ((ox, oy), (xi, yi)) in enumerate(zip(orig_pairs, raw_pairs)):
@@ -2328,7 +3221,11 @@ class Plot(Canvas):
                     self.contents.append(f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{hit_r:.2f}" fill="{hit_fill}" fill-opacity="0" stroke="none"{attrs}/>')
 
         if label is not None:
-            self.legend_items.append((label, {'type': 'plot', 'color': color, 'thickness': thickness, 'opacity': opacity, 'dashed': dashed, 'sid': sid}))
+            leg_entry: dict[str, Any] = {'type': 'plot', 'color': color, 'thickness': thickness, 'opacity': opacity, 'dashed': dashed, 'sid': sid}
+            if m_type is not None:
+                leg_entry['marker_type'] = m_type
+                leg_entry['marker_scale'] = float(marker_scale)
+            self.legend_items.append((label, leg_entry))
     
     def addScatterPlot(self, x: Iterable[Number], y: Iterable[Number], color: Color | None = None, marker_type: MarkerType = "circle", marker_scale: Number = 1, label: str | None = None, *, tooltip: TooltipSpec = None) -> None:
         """Draw circle/cross/square markers at paired data coordinates.
@@ -2502,6 +3399,55 @@ class Plot(Canvas):
         if label is not None:
             self.legend_items.append((label, {'type': 'plot', 'color': color, 'thickness': thickness, 'opacity': opacity, 'dashed': dashed, 'sid': sid}))
 
+    def addAbLine(self, slope: Number = 1.0, intercept: Number = 0.0, *, color: Color | None = None, thickness: Number = 1.5, dashed: bool | str = True, opacity: Number = 0.75, label: str | None = None, tooltip: bool | str | None = None) -> None:
+        """Draw a data-space line ``y = slope * x + intercept`` clipped to ``x_range`` and ``y_range``.
+
+        Defaults to ``slope=1, intercept=0`` (the ``y = x`` calibration diagonal).
+        ``color`` defaults to ``style.ink_color``. A non-None ``label`` registers
+        an entry in :meth:`addLegend`.
+        """
+        color = self.style.ink_color if color is None else color
+        m = float(slope)
+        b = float(intercept)
+        x_lo, x_hi = min(float(self._x), float(self.x_)), max(float(self._x), float(self.x_))
+        y_lo, y_hi = min(float(self._y), float(self.y_)), max(float(self._y), float(self.y_))
+        pts: tuple[tuple[float, float], tuple[float, float]] | None = None
+        if abs(m) < 1e-12:
+            if y_lo - 1e-12 <= b <= y_hi + 1e-12:
+                pts = ((float(self._x), b), (float(self.x_), b))
+        else:
+            xa = (y_lo - b) / m
+            xb = (y_hi - b) / m
+            c0 = max(x_lo, min(xa, xb))
+            c1 = min(x_hi, max(xa, xb))
+            if c0 <= c1 + 1e-12 * max(1.0, x_hi - x_lo):
+                if float(self._x) > float(self.x_):
+                    c0, c1 = c1, c0
+                pts = ((c0, m * c0 + b), (c1, m * c1 + b))
+
+        sid = self._nextSeriesId()
+        if pts is not None:
+            (cx0, cy0) = self.mapToCanvas(*pts[0])
+            (cx1, cy1) = self.mapToCanvas(*pts[1])
+            self.addLine(cx0, cy0, cx1, cy1, color=color, thickness=thickness, dashed=dashed, opacity=opacity)
+            self._recordObstacleSeg(cx0, cy0, cx1, cy1, float(thickness) / 2.0)
+            if not (tooltip is False or (tooltip is None and not self.tooltips)):
+                if tooltip is None or tooltip is True:
+                    if abs(m - 1.0) <= 1e-12 and abs(b) <= 1e-12:
+                        eq_txt = "y = x"
+                    elif abs(b) <= 1e-12:
+                        eq_txt = f"y = {_format_tooltip_number(m)}x"
+                    else:
+                        sgn = "+" if b >= 0 else "-"
+                        eq_txt = f"y = {_format_tooltip_number(m)}x {sgn} {_format_tooltip_number(abs(b))}"
+                    self._tagLast(eq_txt, header=label, color=color, series_id=sid)
+                else:
+                    self._tagLast(str(tooltip).format(slope=m, intercept=b, label=label or ""), header=label, color=color, series_id=sid)
+            else:
+                self._tagAttrLast(f' data-sf-s="{sid}"')
+        if label is not None:
+            self.legend_items.append((label, {'type': 'plot', 'color': color, 'thickness': thickness, 'opacity': opacity, 'dashed': dashed, 'sid': sid}))
+
     @staticmethod
     def _normalizeErrors(err: Any, count: int) -> tuple[list[float], list[float]] | None:
         """Normalize a scalar, 1D sequence or (low, high) pair into lower/upper error lists."""
@@ -2586,7 +3532,7 @@ class Plot(Canvas):
                 hdr, body = resolved_tips[i]
                 self._tagLast(body, header=hdr, color=color, count=len(self.contents) - before)
 
-    def addBoxPlot(self, data: Sequence[Sequence[Number] | dict[str, Any]], positions: Sequence[Number] | None = None, *, box_width: Number = 28, color: Color | Sequence[Color] | None = None, border: Color = "#1e293b", thickness: Number = 1.5, opacity: Number = 0.78, median_color: Color | None = None, whisker_scale: Number = 1.5, cap_width: Number | None = None, show_outliers: bool = True, show_means: bool = False, labels: Sequence[str] | None = None, grid: bool = False, label: str | None = None, tooltip: TooltipSpec = None) -> None:
+    def addBoxPlot(self, data: Sequence[Sequence[Number] | dict[str, Any]], positions: Sequence[Number] | None = None, *, box_width: Number = 28, color: Color | Sequence[Color] | None = None, border: Color = "#1e293b", thickness: Number = 1.5, opacity: Number = 0.78, median_color: Color | None = None, whisker_scale: Number = 1.5, cap_width: Number | None = None, show_outliers: bool = True, show_means: bool = False, labels: Sequence[str] | None = None, x_rotation: Number | Literal["auto"] = "auto", grid: bool = False, label: str | None = None, tooltip: TooltipSpec = None) -> None:
         """Draw box-and-whisker distributions at ``positions`` along the x axis.
 
         Each entry in ``data`` is either a 1D sample sequence (from which the
@@ -2630,6 +3576,11 @@ class Plot(Canvas):
             if not palette_seq:
                 raise ValueError("color sequence for addBoxPlot must not be empty")
             box_colors = [palette_seq[i % len(palette_seq)] for i in range(n)]
+
+        ticks_drawn = False
+        if labels is not None and self._canAdjustAutoLayout():
+            self.addTicksX(list(zip(pos_list, labels)), rotation=x_rotation, grid=grid)
+            ticks_drawn = True
 
         cap_w = box_width * 0.5 if cap_width is None else cap_width
         med_col = border if median_color is None else median_color
@@ -2728,8 +3679,8 @@ class Plot(Canvas):
 
         self._tagAttrLast(f' data-sf-s="{sid}"', count=len(self.contents) - before_all_boxes)
 
-        if labels is not None:
-            self.addTicksX(list(zip(pos_list, labels)), grid=grid)
+        if labels is not None and not ticks_drawn:
+            self.addTicksX(list(zip(pos_list, labels)), rotation=x_rotation, grid=grid)
 
         if label is not None:
             self.legend_items.append((label, {'type': 'bar', 'marker_type': 'square', 'marker_scale': 1, 'color': box_colors[0], 'sid': sid}))
@@ -2880,10 +3831,13 @@ class Plot(Canvas):
                 (x1, cy) = self.mapToCanvas(start, y_val)
                 (x2, _) = self.mapToCanvas(end, y_val)
                 bar_w = abs(x2 - x1)
-                if bar_w >= text_width(str(note), annot_size, self.default_font) + 10:
+                note_w = text_width(str(note), annot_size, self.default_font)
+                if bar_w >= note_w + 10:
                     self.addText(str(note), 0.5 * (x1 + x2), cy, color="white", size=annot_size, baseline="middle", anchor="middle", style="bold")
                 else:
-                    self.addText(str(note), max(x1, x2) + 6, cy, color=text_color, size=annot_size, baseline="middle", anchor="start")
+                    nx = max(x1, x2) + 6
+                    self.addText(str(note), nx, cy, color=text_color, size=annot_size, baseline="middle", anchor="start")
+                    self._ensureCanvasBounds(x_max=float(nx + note_w))
                 self._tagLast(t_body, header=t_hdr, color=t_color)
 
         self._tagAttrLast(f' data-sf-s="{sid}"', count=len(self.contents) - before_gantt_bars)
@@ -2910,10 +3864,15 @@ class Plot(Canvas):
         if not ticks:
             ticks = [(vmin, _format_tooltip_number(vmin)), (vmax, _format_tooltip_number(vmax))]
         max_lbl_w = max((text_width(lbl, s.tick_size, self.default_font) for _, lbl in ticks), default=0.0)
-        lbl_extra = (s.label_size * (1.0 + s.label_pad)) if label else 0.0
-        needed_right = bpad + bw + 5.0 + s.tick_pad * s.tick_size + max_lbl_w + lbl_extra + s.outer_pad
-        if reserve_margin and needed_right > self.m_x and self.O_x + 40.0 < self.width - needed_right:
-            self.m_x = needed_right
+        lbl_h = self._blockSize(label, s.label_size)[1] if label else 0.0
+        lbl_extra = (lbl_h + s.label_pad * s.label_size) if label else 0.0
+        extra_right = getattr(self, "_extra_margins", (0, 0, 0, 0))[2]
+        needed_right = bpad + bw + 5.0 + s.tick_pad * s.tick_size + max_lbl_w + lbl_extra + s.outer_pad + extra_right
+        if reserve_margin:
+            if self._canAdjustAutoLayout():
+                self._expandAutoLayout(needed_right=needed_right)
+            elif needed_right > self.m_x and self.O_x + 40.0 < self.width - needed_right:
+                self.m_x = needed_right
 
         x0 = float(self.width - self.m_x) + bpad
         y_top = min(float(self.m_y), float(self.O_y))
@@ -2934,6 +3893,9 @@ class Plot(Canvas):
         tick_x0 = x0 + bw
         tick_x1 = tick_x0 + 4.5
         txt_x = tick_x1 + s.tick_pad * s.tick_size
+        right_ink = txt_x + max_lbl_w
+        min_ty = y_top
+        max_ty = y_bot
         for tval, tlbl in ticks:
             frac = 0.5 if abs(span) < 1e-12 else (tval - vmin) / span
             if frac < -1e-6 or frac > 1.0 + 1e-6:
@@ -2941,9 +3903,11 @@ class Plot(Canvas):
             ty = y_bot - max(0.0, min(1.0, frac)) * bh
             self.addLine(tick_x0, ty, tick_x1, ty, color=s.ink_color, thickness=1.2)
             self.addText(tlbl, txt_x, ty, color=s.ink_color, size=s.tick_size, anchor="start", baseline="middle")
+            min_ty = min(min_ty, ty - 0.5 * float(s.tick_size))
+            max_ty = max(max_ty, ty + 0.5 * float(s.tick_size))
 
         if label:
-            lx = txt_x + max_lbl_w + s.label_pad * s.label_size + 0.5 * s.label_size
+            lx = txt_x + max_lbl_w + s.label_pad * s.label_size + 0.5 * lbl_h
             self.addText(
                 label,
                 lx,
@@ -2954,6 +3918,11 @@ class Plot(Canvas):
                 anchor="middle",
                 baseline="middle",
             )
+            bx0, by0, bx1, by1 = self._textBounds(label, lx, y_top + bh / 2.0, s.label_size, rotation=-90, anchor="middle", baseline="middle")
+            right_ink = max(right_ink, bx1)
+            min_ty = min(min_ty, by0)
+            max_ty = max(max_ty, by1)
+        self._ensureCanvasBounds(x_max=right_ink, y_min=min_ty, y_max=max_ty)
 
     def addHeatmap(
         self,
@@ -2961,6 +3930,7 @@ class Plot(Canvas):
         *,
         x_labels: Sequence[Any] | None = None,
         y_labels: Sequence[Any] | None = None,
+        x_rotation: Number | Literal["auto"] = "auto",
         x_edges: Sequence[Number] | None = None,
         y_edges: Sequence[Number] | None = None,
         cmap: ColormapName | Sequence[Color] = "viridis",
@@ -3022,26 +3992,29 @@ class Plot(Canvas):
         hi = float(np.max(finite)) if (vmax is None and finite.size) else float(1.0 if vmax is None else vmax)
         span = hi - lo
 
-        was_empty = len(self.contents) == 0
         if colorbar:
             # Reserve right margin before mapping cells/ticks so everything aligns cleanly.
             s = self.style
             probe_ticks = self._niceTicks(lo, hi, 5) or [(lo, _format_tooltip_number(lo)), (hi, _format_tooltip_number(hi))]
             max_lbl_w = max((text_width(lbl, s.tick_size, self.default_font) for _, lbl in probe_ticks), default=0.0)
-            lbl_extra = (s.label_size * (1.0 + s.label_pad)) if colorbar_label else 0.0
-            needed_right = float(colorbar_pad) + float(colorbar_width) + 5.0 + s.tick_pad * s.tick_size + max_lbl_w + lbl_extra + s.outer_pad
-            if was_empty and needed_right > self.m_x and self.O_x + 40.0 < self.width - needed_right:
+            lbl_h = self._blockSize(colorbar_label, s.label_size)[1] if colorbar_label else 0.0
+            lbl_extra = (lbl_h + s.label_pad * s.label_size) if colorbar_label else 0.0
+            extra_right = getattr(self, "_extra_margins", (0, 0, 0, 0))[2]
+            needed_right = float(colorbar_pad) + float(colorbar_width) + 5.0 + s.tick_pad * s.tick_size + max_lbl_w + lbl_extra + s.outer_pad + extra_right
+            if self._canAdjustAutoLayout():
+                self._expandAutoLayout(needed_right=needed_right)
+            elif len(self.contents) == 0 and needed_right > self.m_x and self.O_x + 40.0 < self.width - needed_right:
                 self.m_x = needed_right
 
-        if x_labels is not None:
-            x_centers = [(0.5 * (xe[j] + xe[j + 1]), str(x_labels[j])) for j in range(ncols)]
-            self.addTicksX(x_centers, grid=False)
         if y_labels is not None:
             y_centers = []
             for i in range(nrows):
                 band_idx = (nrows - 1 - i) if origin == "upper" else i
                 y_centers.append((0.5 * (ye[band_idx] + ye[band_idx + 1]), str(y_labels[i])))
             self.addTicksY(y_centers, grid=False)
+        if x_labels is not None:
+            x_centers = [(0.5 * (xe[j] + xe[j + 1]), str(x_labels[j])) for j in range(ncols)]
+            self.addTicksX(x_centers, rotation=x_rotation, grid=False)
 
         tip_spec = tooltip
         flat_tips: list[Any] | None = None
@@ -3240,13 +4213,17 @@ class Plot(Canvas):
                 pt_colors = [str(v) for v in c_seq]
                 base_col = pt_colors[0]
 
-        if colorbar and stops is not None and len(self.contents) == 0:
+        if colorbar and stops is not None:
             s_st = self.style
             probe_ticks = self._niceTicks(c_lo, c_hi, 5) or [(c_lo, _format_tooltip_number(c_lo)), (c_hi, _format_tooltip_number(c_hi))]
             max_lbl_w = max((text_width(lbl, s_st.tick_size, self.default_font) for _, lbl in probe_ticks), default=0.0)
-            lbl_extra = (s_st.label_size * (1.0 + s_st.label_pad)) if colorbar_label else 0.0
-            needed_right = 14.0 + 14.0 + 5.0 + s_st.tick_pad * s_st.tick_size + max_lbl_w + lbl_extra + s_st.outer_pad
-            if needed_right > self.m_x and self.O_x + 40.0 < self.width - needed_right:
+            lbl_h = self._blockSize(colorbar_label, s_st.label_size)[1] if colorbar_label else 0.0
+            lbl_extra = (lbl_h + s_st.label_pad * s_st.label_size) if colorbar_label else 0.0
+            extra_right = getattr(self, "_extra_margins", (0, 0, 0, 0))[2]
+            needed_right = 14.0 + 14.0 + 5.0 + s_st.tick_pad * s_st.tick_size + max_lbl_w + lbl_extra + s_st.outer_pad + extra_right
+            if self._canAdjustAutoLayout():
+                self._expandAutoLayout(needed_right=needed_right)
+            elif len(self.contents) == 0 and needed_right > self.m_x and self.O_x + 40.0 < self.width - needed_right:
                 self.m_x = needed_right
 
         s_floats = [float(v) for v in ss]
@@ -3536,89 +4513,204 @@ class Plot(Canvas):
         self._last_legend_anchor = resolved
         return pos
 
-    def addLegend(self, anchor: LegendAnchor | None = 'auto', text_size: Number | None = None, text_color: Color | None = None, marker_scale: Number = 1, box_color: Color | None = None, box_border_color: Color | None = None, box_opacity: Number = 0.92, position: Point | None = None) -> None:
-        """Draw a legend from previously labeled line, scatter and bar series.
+    def addLegend(
+        self,
+        anchor: LegendAnchor | None = 'auto',
+        text_size: Number | None = None,
+        text_color: Color | None = None,
+        marker_scale: Number = 1,
+        box_color: Color | None = None,
+        box_border_color: Color | None = None,
+        box_opacity: Number = 0.92,
+        position: Point | None = None,
+        *,
+        columns: int | None = None,
+        title: str | None = None,
+        pad: Number = 12,
+    ) -> None:
+        """Draw a legend inside the plot or in an outside ``"right"`` / ``"bottom"`` / ``"top"`` panel.
 
-        At least one labeled series is required. Entries are sorted by type
-        (bar, plot, scatter), preserving order within each type. ``anchor``
-        defaults to ``"auto"``, which evaluates the eight compass candidates
-        (``"NE"``, ``"NW"``, ``"SE"``, ``"SW"``, ``"N"``, ``"S"``, ``"E"``,
-        ``"W"``) against plotted lines, markers, bars, bands, bubbles, boxes
-        and heatmap cells, picking an unobstructed location (preferring
-        ``"NE"`` when clear) or minimizing overlap when every corner is busy.
-        Pass any explicit compass string to pin the location, or
-        ``position=(x, y)`` to override ``anchor`` with a canvas-space reference
-        near the box's top-left (the box begins ``5*marker_scale`` units left of
-        ``x``; supply ``position`` if ``anchor=None``). ``text_color``,
-        ``box_color`` and ``box_border_color`` default to ``style.ink_color``,
-        ``style.legend_bg`` and ``style.legend_border``. Draw last so all series
-        are registered and the legend sits above the data.
+        Entries are sorted stably by type (bar, plot, scatter). ``anchor`` accepts:
+
+        * ``"auto"`` (default, or ``"inside"`` / ``"overlay"``): collision-avoiding
+          placement overlaid inside the plot rectangle across the 8 compass candidates.
+        * ``"NE"``, ``"NW"``, ``"SE"``, ``"SW"``, ``"N"``, ``"S"``, ``"E"``, ``"W"``:
+          pinned compass position overlaid inside the plot rectangle.
+        * ``"right"`` (or ``"outside-right"``): dedicated panel to the right of the
+          plot; expands ``self.width`` (and ``self.height`` if taller than the canvas)
+          while keeping data-to-canvas coordinates invariant.
+        * ``"bottom"`` (or ``"outside-bottom"``): horizontal multi-column panel
+          below the x-axis; expands ``self.height`` automatically.
+        * ``"top"`` (or ``"outside-top"``): horizontal multi-column panel above
+          the plot area (below any plot title); expands ``self.height`` automatically.
+        * ``position=(x, y)`` (or ``anchor=None`` with ``position``): explicit
+          canvas coordinates near the box's top-left.
+
+        ``columns`` sets the column count (``None`` = ``1`` for overlaid legends,
+        auto-wrapped horizontally for ``"bottom"`` / ``"top"``, and ``1``—wrapping
+        to ``2``–``3`` only when taller than the plot—for ``"right"``). When this
+        plot belongs to a :class:`Figure`, growing ``width`` or ``height`` via an
+        outside legend recalculates the parent figure's dimensions automatically.
         """
-        text_size = self.style.tick_size if text_size is None else text_size
-        text_color = self.style.ink_color if text_color is None else text_color
-        box_color = self.style.legend_bg if box_color is None else box_color
-        box_border_color = self.style.legend_border if box_border_color is None else box_border_color
-        self.legend_items.sort(key=lambda x: x[1]['type'])
-        lines = [x[0] for x in self.legend_items]
+        if not self.legend_items:
+            return
+        if columns is not None and int(columns) < 1:
+            raise ValueError("columns must be a positive integer")
+        s = self.style
+        t_size = float(s.tick_size if text_size is None else text_size)
+        t_color = s.ink_color if text_color is None else text_color
+        b_color = s.legend_bg if box_color is None else box_color
+        b_border = s.legend_border if box_border_color is None else box_border_color
+        m_scale = float(marker_scale)
+        p_gap = float(pad)
 
-        line_widths = [text_width(line, text_size, self.default_font) for line in lines]
-        legend_width = max(line_widths) + 0.56 * text_size + 20 * marker_scale
-        legend_height = len(lines) * 1.2 * text_size
-        
-        if (anchor == None) or (position is not None):
-            (x, y) = position
+        self.legend_items.sort(key=lambda it: it[1]['type'])
+        lines = [it[0] for it in self.legend_items]
+        n_items = len(lines)
+        line_widths = [text_width(line, t_size, self.default_font) for line in lines]
+        has_title = bool(title)
+        title_w = text_width(str(title), t_size, self.default_font, bold=True) if has_title else 0.0
+
+        norm_anchor = None if position is not None else _normalize_legend_anchor(anchor)
+        if position is None and anchor is None:
+            raise ValueError("pass position=(x, y) when anchor=None")
+
+        def measure_cols(c: int) -> tuple[int, float, float]:
+            eff_c, _, _, lw, lh, _ = _layout_legend_columns(
+                line_widths, t_size, m_scale, c, title_width=title_w, has_title=has_title
+            )
+            return eff_c, lw, lh
+
+        if position is not None:
+            ncols = 1 if columns is None else int(columns)
+            x, y = float(position[0]), float(position[1])
             self._last_legend_anchor = None
+        elif norm_anchor == "right":
+            dx_sh = float(self._left_shift_x)
+            dy_sh = float(self._top_shift_y)
+            vis_x1 = float(self.width) - dx_sh
+            vis_y0 = -dy_sh
+            vis_y1 = float(self.height) - dy_sh
+            avail_h = max(float(self.height) - 2.0 * float(s.outer_pad), 1.2 * t_size)
+            if columns is not None:
+                ncols = int(columns)
+            else:
+                ncols = 1
+                while ncols < min(3, n_items) and measure_cols(ncols)[2] > avail_h:
+                    ncols += 1
+            _, leg_w, leg_h = measure_cols(ncols)
+            box_x = vis_x1 - float(s.outer_pad) + p_gap
+            x = box_x + 5.0 * m_scale
+            y_pref = float(self.m_y)
+            if y_pref >= vis_y0 + float(s.outer_pad) and y_pref + leg_h + float(s.outer_pad) <= vis_y1:
+                y = y_pref
+            else:
+                y = max(vis_y0 + float(s.outer_pad), vis_y1 - float(s.outer_pad) - leg_h)
+            req_vis_x1 = round(box_x + leg_w + float(s.outer_pad), 2)
+            dw = round(max(0.0, req_vis_x1 - vis_x1), 2)
+            if dw > 0:
+                self.width = round(float(self.width) + dw, 2)
+                self.m_x = float(self.m_x) + dw  # keep (width - m_x) and mapToCanvas invariant
+            req_vis_y1 = round(y + leg_h + float(s.outer_pad), 2)
+            if req_vis_y1 > vis_y1:
+                self.height = round(float(self.height) + (req_vis_y1 - vis_y1), 2)
+            self._last_legend_anchor = "right"
+        elif norm_anchor == "bottom":
+            dx_sh = float(self._left_shift_x)
+            dy_sh = float(self._top_shift_y)
+            vis_x0 = -dx_sh
+            vis_x1 = float(self.width) - dx_sh
+            vis_y1 = float(self.height) - dy_sh
+            plot_right = float(self.width) - float(self.m_x)
+            avail_w = max(float(self.width) - 2.0 * float(s.outer_pad), 80.0)
+            if columns is not None:
+                ncols = int(columns)
+            else:
+                ncols = 1
+                for cand_c in range(min(n_items, 8), 0, -1):
+                    if measure_cols(cand_c)[1] <= avail_w:
+                        ncols = cand_c
+                        break
+            _, leg_w, leg_h = measure_cols(ncols)
+            center_x = 0.5 * (float(self.O_x) + plot_right)
+            box_x = max(vis_x0 + float(s.outer_pad), center_x - leg_w / 2.0)
+            if box_x + leg_w + float(s.outer_pad) > vis_x1:
+                box_x = max(vis_x0 + float(s.outer_pad), vis_x1 - float(s.outer_pad) - leg_w)
+            x = box_x + 5.0 * m_scale
+            bottom_ref = max(float(self._bottom_ink_y), float(self.O_y) + float(self.tickExtent('x')))
+            y = bottom_ref + p_gap
+            req_vis_x1 = round(box_x + leg_w + float(s.outer_pad), 2)
+            if req_vis_x1 > vis_x1:
+                dw = round(req_vis_x1 - vis_x1, 2)
+                self.width = round(float(self.width) + dw, 2)
+                self.m_x = float(self.m_x) + dw
+            req_vis_y1 = round(y + leg_h + float(s.outer_pad), 2)
+            if req_vis_y1 > vis_y1:
+                self.height = round(float(self.height) + (req_vis_y1 - vis_y1), 2)
+            self._bottom_ink_y = max(self._bottom_ink_y, float(y + leg_h))
+            self._last_legend_anchor = "bottom"
+        elif norm_anchor == "top":
+            dx_sh = float(self._left_shift_x)
+            prev_top_sh = float(self._top_shift_y)
+            vis_x0 = -dx_sh
+            vis_x1 = float(self.width) - dx_sh
+            plot_right = float(self.width) - float(self.m_x)
+            avail_w = max(float(self.width) - 2.0 * float(s.outer_pad), 80.0)
+            if columns is not None:
+                ncols = int(columns)
+            else:
+                ncols = 1
+                for cand_c in range(min(n_items, 8), 0, -1):
+                    if measure_cols(cand_c)[1] <= avail_w:
+                        ncols = cand_c
+                        break
+            _, leg_w, leg_h = measure_cols(ncols)
+            dy = leg_h + p_gap
+            for t_idx in self._title_indices:
+                if 0 <= t_idx < len(self.contents) and isinstance(self.contents[t_idx], str):
+                    self.contents[t_idx] = f'<g transform="translate(0.00 {-dy:.2f})">{self.contents[t_idx]}</g>'
+            self._top_shift_y += dy
+            self.height = round(float(self.height) + dy, 2)
+            center_x = 0.5 * (float(self.O_x) + plot_right)
+            box_x = max(vis_x0 + float(s.outer_pad), center_x - leg_w / 2.0)
+            if box_x + leg_w + float(s.outer_pad) > vis_x1:
+                box_x = max(vis_x0 + float(s.outer_pad), vis_x1 - float(s.outer_pad) - leg_w)
+            req_vis_x1 = round(box_x + leg_w + float(s.outer_pad), 2)
+            if req_vis_x1 > vis_x1:
+                dw = round(req_vis_x1 - vis_x1, 2)
+                self.width = round(float(self.width) + dw, 2)
+                self.m_x = float(self.m_x) + dw
+            x = box_x + 5.0 * m_scale
+            if self._title_indices:
+                screen_y = max(float(s.outer_pad), float(self.m_y) + prev_top_sh - 0.35 * float(s.title_size))
+            else:
+                screen_y = float(s.outer_pad)
+            y = screen_y - self._top_shift_y
+            self._last_legend_anchor = "top"
         else:
-            x, y = self._computeLegendPosition(legend_width, legend_height, anchor, marker_scale=marker_scale)
-        x_text = x + 15 * marker_scale
-        y_text = y + 0.6 * text_size
-        self.addRectangle(legend_height, legend_width, x - 5 * marker_scale, y, color=box_color, border=box_border_color, thickness=2, opacity=box_opacity, corner_radius=10)
-        
-        # valign="top" keeps the first line centred on y_text and grows downward,
-        # matching the per-item marker positions computed below.
-        self.addText(
-            lines,
-            x_text,
-            y_text,
-            text_color,
-            size=text_size,
-            anchor="start",
-            fit_width=True,
-            valign="top",
-        )
-        text_idx = len(self.contents) - 1
-        text_elem = self.contents[text_idx]
-        if len(self.legend_items) == 1:
-            sid0 = self.legend_items[0][1].get('sid')
-            if sid0 is not None:
-                close = text_elem.find(">")
-                if close > 0:
-                    self.contents[text_idx] = text_elem[:close] + f' data-sf-leg-txt="{sid0}"' + text_elem[close:]
-        else:
-            parts = text_elem.split("<tspan ")
-            if len(parts) == len(self.legend_items) + 1:
-                rebuilt = [parts[0]]
-                for i, (_, pinfo) in enumerate(self.legend_items):
-                    lsid = pinfo.get('sid')
-                    attr = f'data-sf-leg-txt="{lsid}" ' if lsid is not None else ''
-                    rebuilt.append(f"<tspan {attr}" + parts[i + 1])
-                self.contents[text_idx] = "".join(rebuilt)
+            ncols = 1 if columns is None else int(columns)
+            _, leg_w, leg_h = measure_cols(ncols)
+            x, y = self._computeLegendPosition(leg_w, leg_h, norm_anchor, marker_scale=m_scale)  # type: ignore[arg-type]
 
-        row_h = 1.2 * float(text_size)
-        box_x = float(x - 5 * marker_scale)
-        for i, (_, plot_info) in enumerate(self.legend_items):
-            y_item = y_text + i * 1.2 * text_size
-            lsid = plot_info.get('sid')
-            before_sw = len(self.contents)
-            if plot_info['type'] == 'plot':
-                x1 = x + 10 * marker_scale
-                self.addLine(x, y_item, x1, y_item, color=plot_info['color'], thickness=plot_info['thickness'], dashed=plot_info['dashed'], opacity=plot_info['opacity'])
-            elif (plot_info['type'] == 'scatter') or (plot_info['type']=='bar'):
-                x1 = x + 5 * marker_scale
-                self.putMarker(x1, y_item, marker_type=plot_info['marker_type'], size=marker_scale, color=plot_info['color'], on_canvas=False)
-            if lsid is not None:
-                self._tagAttrLast(f' data-sf-leg-sw="{lsid}"', count=len(self.contents) - before_sw)
-                self._legend_hits.append((box_x, float(y) + i * row_h, float(legend_width), row_h, int(lsid)))
+        self._drawLegendBox(
+            self.legend_items,
+            float(x),
+            float(y),
+            text_size=t_size,
+            text_color=t_color,
+            marker_scale=m_scale,
+            box_color=b_color,
+            box_border_color=b_border,
+            box_opacity=box_opacity,
+            ncols=ncols,
+            title=title,
+            id_key="sid",
+            txt_attr="data-sf-leg-txt",
+            sw_attr="data-sf-leg-sw",
+            hits_out=self._legend_hits,
+        )
+        if self._parent_figure is not None and norm_anchor in ("right", "bottom", "top"):
+            self._parent_figure._syncSubplotGrowth()
     
     @staticmethod
     def _niceTicks(lo: Number, hi: Number, target_count: int) -> list[tuple[float, str]]:
@@ -3674,20 +4766,28 @@ class Plot(Canvas):
             result.append((float(v), lbl))
         return result
 
-    def easyTicks(self, color: Color | None = None, ticks_per_unit: Number = 0.01, notch_thickness: Number = 2, notch_length: Number | None = None, rot_x: Number = 0, rot_y: Number = 0, text_size: Number | None = None, grid: bool = False, *, nice: bool = True) -> None:
+    def easyTicks(self, color: Color | None = None, ticks_per_unit: Number = 0.01, notch_thickness: Number = 2, notch_length: Number | None = None, rot_x: Number | Literal["auto"] = "auto", rot_y: Number = 0, text_size: Number | None = None, grid: bool = False, *, nice: bool = True, xformat: Any = None, yformat: Any = None) -> None:
         """Draw automatically spaced ticks along both axes.
 
         ``ticks_per_unit`` is ticks per CANVAS unit, clamped to ``[0.005, 0.05]``.
         When ``nice=True`` (default), tick intervals are rounded to convenient
         ``1``, ``2``, ``2.5`` or ``5 x 10^k`` steps with compact labels (no
         trailing ``.00`` clutter). Pass ``nice=False`` for legacy ``linspace``
-        ticks formatted to two decimal places. For categories or custom
-        formatting use :meth:`addTicksX` and :meth:`addTicksY`.
+        ticks formatted to two decimal places. Pass ``xformat`` / ``yformat``
+        (e.g. ``"{:.0%}"``, ``"${:,.0f}"``, or a callable) to format tick labels
+        and hover tooltips directly.
         """
+        if xformat is not None:
+            self._axis_format['x'] = xformat
+        if yformat is not None:
+            self._axis_format['y'] = yformat
+        eff_xfmt = self._axis_format.get('x')
+        eff_yfmt = self._axis_format.get('y')
+
         (x1, y1) = self.mapToCanvas(self._x, self._y)
         (x2, y2) = self.mapToCanvas(self.x_, self.y_)
-        X = x2 - x1
-        Y = y1 - y2
+        X = abs(x2 - x1)
+        Y = abs(y1 - y2)
         ticks_per_unit = max(min(ticks_per_unit, 0.05), 0.005)
         num_x_ticks = int(round(X * ticks_per_unit))
         num_y_ticks = int(round(Y * ticks_per_unit))
@@ -3699,32 +4799,73 @@ class Plot(Canvas):
                     x_labels = self._niceTicks(self._x, self.x_, num_x_ticks)
                 else:
                     x_ticks = np.linspace(self._x, self.x_, num=num_x_ticks)
-                    x_labels = [(x, f'{x:.2f}') for x in x_ticks]
+                    x_labels = [(float(x), f'{x:.2f}') for x in x_ticks]
+                if eff_xfmt is not None:
+                    x_labels = [(vx, _apply_tick_format(vx, eff_xfmt)) for vx, _ in x_labels]
                 self.addTicksX(x_labels, color, notch_thickness, notch_length, rot_x, None, text_size, grid)
             if num_y_ticks > 0:
                 if nice:
                     y_labels = self._niceTicks(self._y, self.y_, num_y_ticks)
                 else:
                     y_ticks = np.linspace(self._y, self.y_, num=num_y_ticks)
-                    y_labels = [(y, f'{y:.2f}') for y in y_ticks]
+                    y_labels = [(float(y), f'{y:.2f}') for y in y_ticks]
+                if eff_yfmt is not None:
+                    y_labels = [(vy, _apply_tick_format(vy, eff_yfmt)) for vy, _ in y_labels]
                 self.addTicksY(y_labels, color, notch_thickness, notch_length, rot_y, "middle", text_size, grid)
         finally:
             self._in_easy_ticks = False
     
-    def easyAxes(self, color: Color | None = None, thickness: Number = 2, directed: bool = True, ticks_per_unit: Number = 0.01, notch_length: Number | None = None, rot_x: Number = 0, rot_y: Number = 0, text_size: Number | None = None, grid: bool = False, *, nice: bool = True, arrow_size: Number = 1, arrow_style: ArrowStyle | None = None) -> None:
-        """Draw axes and automatically chosen ticks."""
+    def easyAxes(self, color: Color | None = None, thickness: Number = 2, directed: bool = True, ticks_per_unit: Number = 0.01, notch_length: Number | None = None, rot_x: Number | Literal["auto"] = "auto", rot_y: Number = 0, text_size: Number | None = None, grid: bool = False, *, nice: bool = True, xformat: Any = None, yformat: Any = None, arrow_size: Number = 1, arrow_style: ArrowStyle | None = None) -> None:
+        """Draw axes and automatically chosen (optionally formatted) ticks."""
         self.addAxes(color, thickness, directed, arrow_size=arrow_size, arrow_style=arrow_style)
-        self.easyTicks(color, ticks_per_unit, thickness, notch_length, rot_x, rot_y, text_size, grid, nice=nice)
+        self.easyTicks(color, ticks_per_unit, thickness, notch_length, rot_x, rot_y, text_size, grid, nice=nice, xformat=xformat, yformat=yformat)
 
 class _SubplotSlot:
     # Placeholder stored in Figure.contents marking where (in z-order) a
     # child canvas (Plot, Flow, Canvas, ...) is rendered.
-    """Retain a live child canvas and its transform within figure drawing order."""
-    __slots__ = ("plot", "x", "y", "index", "scale")
+    """Retain a live child canvas, cell span metadata, and dynamic transform within figure drawing order."""
+    __slots__ = (
+        "plot", "x", "y", "index", "scale", "base_scale",
+        "row", "col", "rowspan", "colspan",
+        "cell_x", "cell_y", "cell_w", "cell_h",
+        "offset_x", "offset_y", "fit_cell", "caption_spec",
+    )
 
-    def __init__(self, plot: Canvas, x: float, y: float, index: int, scale: float = 1.0) -> None:
-        """Store a child canvas, figure-space offset, creation index and scale factor."""
-        self.plot, self.x, self.y, self.index, self.scale = plot, x, y, index, scale
+    def __init__(
+        self,
+        plot: Canvas,
+        x: float,
+        y: float,
+        index: int,
+        scale: float = 1.0,
+        *,
+        cells: Sequence[tuple[int, int]] = (),
+        cell_box: tuple[float, float, float, float] | None = None,
+        fit_cell: bool = False,
+        caption_spec: tuple[Any, ...] | None = None,
+    ) -> None:
+        """Store a child canvas, figure-space offset, cell span, scale factor and optional caption spec."""
+        self.plot, self.x, self.y, self.index, self.scale = plot, float(x), float(y), index, float(scale)
+        self.base_scale = float(scale)
+        if cells:
+            rows = [r for r, _ in cells]
+            cols = [c for _, c in cells]
+            self.row, self.col = min(rows), min(cols)
+            self.rowspan = max(rows) - self.row + 1
+            self.colspan = max(cols) - self.col + 1
+        else:
+            self.row = self.col = 0
+            self.rowspan = self.colspan = 1
+        if cell_box is not None:
+            self.cell_x, self.cell_y, self.cell_w, self.cell_h = (float(v) for v in cell_box)
+        else:
+            self.cell_x, self.cell_y = float(x), float(y)
+            self.cell_w = float(plot.width) * float(scale)
+            self.cell_h = float(plot.height) * float(scale)
+        self.offset_x = float(x) - self.cell_x
+        self.offset_y = float(y) - self.cell_y
+        self.fit_cell = bool(fit_cell)
+        self.caption_spec = caption_spec
 
 
 class Figure(Canvas):
@@ -3768,7 +4909,8 @@ class Figure(Canvas):
         top = padding
         if title is not None:
             size = round(1.25 * self.style.title_size, 2) if title_size is None else title_size
-            _, h = self.addText(title, width / 2, top, size=size, baseline="hanging", valign="top")
+            max_tw = max(120.0, float(width) - 2.0 * float(padding))
+            _, h = self.addText(title, width / 2, top, size=size, baseline="hanging", valign="top", max_width=max_tw)
             top += h + self.style.title_pad * size
         self._initGrid(top, rows, cols, wspace, hspace, padding, width_ratios, height_ratios)
 
@@ -3802,6 +4944,17 @@ class Figure(Canvas):
         self._row_y = [top + sum(row_h[:i]) + hspace * i for i in range(rows)]
         self._col_w, self._row_h = col_w, row_h
         self.wspace, self.hspace, self.padding = wspace, hspace, padding
+        self._base_fig_width = float(self.width)
+        self._base_fig_height = float(self.height)
+        self._base_col_x = [float(v) for v in self._col_x]
+        self._base_row_y = [float(v) for v in self._row_y]
+        self._fig_extra_w = 0.0
+        self._fig_extra_h = 0.0
+        self._fig_top_shift_y = 0.0
+        self._pending_caption: tuple[Any, ...] | None = None
+        self._pending_cell_box: tuple[float, float, float, float] | None = None
+        self._fig_legend_hits: list[tuple[float, float, float, float, int]] = []
+        self._fig_legend_sid_map: dict[tuple[int, int], int] = {}
 
     def cellBox(self, row: int, col: int, rowspan: int = 1, colspan: int = 1) -> tuple[float, float, float, float]:
         """Return ``(x, y, width, height)`` of a (possibly spanning) grid cell in figure coordinates."""
@@ -3823,13 +4976,243 @@ class Figure(Canvas):
             raise ValueError(f"grid cell(s) {taken} are already used by another subplot")
         return x, y, w, h, cells
 
-    def _attachPanel(self, panel: Canvas, x: float, y: float, cells: Sequence[tuple[int, int]], scale: float = 1.0) -> None:
+    def _attachPanel(self, panel: Canvas, x: float, y: float, cells: Sequence[tuple[int, int]], scale: float = 1.0, *, fit_cell: bool = False) -> None:
         """Register ``panel`` in a new slot occupying ``cells`` and append it to ``contents``."""
-        slot = _SubplotSlot(panel, x, y, len(self._slots), scale)
+        cbox = self._pending_cell_box
+        cspec = self._pending_caption
+        self._pending_cell_box = None
+        self._pending_caption = None
+        slot = _SubplotSlot(
+            panel,
+            x,
+            y,
+            len(self._slots),
+            scale,
+            cells=cells,
+            cell_box=cbox,
+            fit_cell=fit_cell,
+            caption_spec=cspec,
+        )
+        if isinstance(panel, Plot):
+            panel._parent_figure = self
         for cell in cells:
             self._occupied[cell] = slot.index
         self._slots.append(slot)
         self.contents.append(slot)
+
+    def _syncSubplotGrowth(self) -> None:
+        """Recalculate column/row offsets and figure dimensions when any child subplot grows."""
+        if not self._slots:
+            return
+        if hasattr(self, "slide_style"):
+            # Presentation slides keep fixed slide dimensions; scale expanded subplots to fit their cell.
+            for slot in self._slots:
+                pw, ph = float(slot.plot.width), float(slot.plot.height)
+                if pw * slot.base_scale > slot.cell_w + 0.5 or ph * slot.base_scale > slot.cell_h + 0.5:
+                    s_fit = min(slot.cell_w / max(pw, 1.0), slot.cell_h / max(ph, 1.0))
+                    slot.scale = s_fit
+                    slot.x = slot.cell_x + (slot.cell_w - pw * s_fit) / 2.0
+                    slot.y = slot.cell_y + (slot.cell_h - ph * s_fit) / 2.0
+            return
+
+        col_extra = [0.0] * self.cols
+        row_extra = [0.0] * self.rows
+        for slot in self._slots:
+            if not slot.fit_cell and slot.colspan == 1:
+                dw = max(0.0, float(slot.plot.width) * slot.base_scale - slot.cell_w)
+                col_extra[slot.col] = max(col_extra[slot.col], dw)
+            if not slot.fit_cell and slot.rowspan == 1:
+                dh = max(0.0, float(slot.plot.height) * slot.base_scale - slot.cell_h)
+                row_extra[slot.row] = max(row_extra[slot.row], dh)
+        for slot in self._slots:
+            if not slot.fit_cell and slot.colspan > 1:
+                cur_w = slot.cell_w + sum(col_extra[slot.col : slot.col + slot.colspan])
+                rem_w = max(0.0, float(slot.plot.width) * slot.base_scale - cur_w)
+                if rem_w > 0:
+                    share_w = rem_w / slot.colspan
+                    for c in range(slot.col, slot.col + slot.colspan):
+                        col_extra[c] += share_w
+            if not slot.fit_cell and slot.rowspan > 1:
+                cur_h = slot.cell_h + sum(row_extra[slot.row : slot.row + slot.rowspan])
+                rem_h = max(0.0, float(slot.plot.height) * slot.base_scale - cur_h)
+                if rem_h > 0:
+                    share_h = rem_h / slot.rowspan
+                    for r in range(slot.row, slot.row + slot.rowspan):
+                        row_extra[r] += share_h
+
+        self._col_x = [self._base_col_x[c] + sum(col_extra[:c]) for c in range(self.cols)]
+        self._row_y = [self._base_row_y[r] + self._fig_top_shift_y + sum(row_extra[:r]) for r in range(self.rows)]
+        for slot in self._slots:
+            slot.x = self._col_x[slot.col] + slot.offset_x
+            slot.y = self._row_y[slot.row] + slot.offset_y
+
+        self.width = round(self._base_fig_width + sum(col_extra) + self._fig_extra_w, 2)
+        self.height = round(self._base_fig_height + self._fig_top_shift_y + sum(row_extra) + self._fig_extra_h, 2)
+
+    def addLegend(
+        self,
+        anchor: Literal["right", "outside-right", "bottom", "outside-bottom", "top", "outside-top"] | None = "right",
+        text_size: Number | None = None,
+        text_color: Color | None = None,
+        marker_scale: Number = 1,
+        box_color: Color | None = None,
+        box_border_color: Color | None = None,
+        box_opacity: Number = 0.92,
+        position: Point | None = None,
+        *,
+        columns: int | None = None,
+        title: str | None = None,
+        pad: Number = 14,
+    ) -> None:
+        """Add one shared legend for all subplots in an outside ``"right"`` / ``"bottom"`` / ``"top"`` panel.
+
+        Deduplicates series entries by label across all :class:`Plot` panels in
+        this figure, recalculates the figure's ``width`` and/or ``height``, and
+        wires interactive click-to-toggle / hover-highlight / solo across every
+        subplot simultaneously in :class:`HtmlReport` and :class:`Presentation`.
+        """
+        self._syncSubplotGrowth()
+        if columns is not None and int(columns) < 1:
+            raise ValueError("columns must be a positive integer")
+        raw_entries: list[tuple[int, str, dict[str, Any]]] = []
+        for slot in self._slots:
+            if isinstance(slot.plot, Plot):
+                for lbl, pinfo in slot.plot.legend_items:
+                    raw_entries.append((slot.index, lbl, pinfo))
+        if not raw_entries:
+            return
+        raw_entries.sort(key=lambda t: t[2]['type'])
+
+        unique_items: list[tuple[str, dict[str, Any]]] = []
+        label_to_fid: dict[str, int] = {}
+        for slot_idx, lbl, pinfo in raw_entries:
+            if lbl not in label_to_fid:
+                fid = len(unique_items)
+                label_to_fid[lbl] = fid
+                info_copy = dict(pinfo)
+                info_copy['fleg_id'] = fid
+                unique_items.append((lbl, info_copy))
+            else:
+                fid = label_to_fid[lbl]
+            if 'sid' in pinfo and pinfo['sid'] is not None:
+                self._fig_legend_sid_map[(slot_idx, int(pinfo['sid']))] = fid
+
+        s = self.style
+        t_size = float(s.tick_size if text_size is None else text_size)
+        t_color = s.ink_color if text_color is None else text_color
+        b_color = s.legend_bg if box_color is None else box_color
+        b_border = s.legend_border if box_border_color is None else box_border_color
+        m_scale = float(marker_scale)
+        p_gap = float(pad)
+        outer_p = float(self.padding)
+
+        lines = [it[0] for it in unique_items]
+        n_items = len(lines)
+        line_widths = [text_width(line, t_size, self.default_font) for line in lines]
+        has_title = bool(title)
+        title_w = text_width(str(title), t_size, self.default_font, bold=True) if has_title else 0.0
+
+        def measure_cols(c: int) -> tuple[int, float, float]:
+            eff_c, _, _, lw, lh, _ = _layout_legend_columns(
+                line_widths, t_size, m_scale, c, title_width=title_w, has_title=has_title
+            )
+            return eff_c, lw, lh
+
+        norm_anchor = None if position is not None else _normalize_legend_anchor(anchor)
+        if position is None and anchor is None:
+            raise ValueError("pass position=(x, y) when anchor=None")
+        if norm_anchor not in (None, "right", "bottom", "top"):
+            raise ValueError(
+                f"Figure.addLegend supports outside anchors 'right', 'bottom', 'top' (or explicit position=), got {anchor!r}"
+            )
+
+        grid_top = float(self._row_y[0]) if self._row_y else outer_p
+        if position is not None:
+            ncols = 1 if columns is None else int(columns)
+            x, y = float(position[0]), float(position[1])
+        elif norm_anchor == "right":
+            avail_h = max(float(self.height) - grid_top - outer_p, 1.2 * t_size)
+            if columns is not None:
+                ncols = int(columns)
+            else:
+                ncols = 1
+                while ncols < min(3, n_items) and measure_cols(ncols)[2] > avail_h:
+                    ncols += 1
+            _, leg_w, leg_h = measure_cols(ncols)
+            box_x = float(self.width) - outer_p + p_gap
+            x = box_x + 5.0 * m_scale
+            grid_h_span = max(float(self.height) - grid_top - outer_p, leg_h)
+            if leg_h <= grid_h_span:
+                y = grid_top + max(0.0, (grid_h_span - leg_h) / 2.0)
+            else:
+                y = max(outer_p, float(self.height) - outer_p - leg_h)
+            new_w = round(box_x + leg_w + outer_p, 2)
+            self._fig_extra_w += max(0.0, new_w - float(self.width))
+            self.width = new_w
+            req_h = round(y + leg_h + outer_p, 2)
+            if req_h > float(self.height):
+                self._fig_extra_h += req_h - float(self.height)
+                self.height = req_h
+        elif norm_anchor == "bottom":
+            avail_w = max(float(self.width) - 2.0 * outer_p, 80.0)
+            if columns is not None:
+                ncols = int(columns)
+            else:
+                ncols = 1
+                for cand_c in range(min(n_items, 8), 0, -1):
+                    if measure_cols(cand_c)[1] <= avail_w:
+                        ncols = cand_c
+                        break
+            _, leg_w, leg_h = measure_cols(ncols)
+            box_x = max(outer_p, (float(self.width) - leg_w) / 2.0)
+            x = box_x + 5.0 * m_scale
+            y = float(self.height) - outer_p + p_gap
+            req_w = round(box_x + leg_w + outer_p, 2)
+            if req_w > float(self.width):
+                self._fig_extra_w += req_w - float(self.width)
+                self.width = req_w
+            new_h = round(y + leg_h + outer_p, 2)
+            self._fig_extra_h += max(0.0, new_h - float(self.height))
+            self.height = new_h
+        else:  # "top"
+            avail_w = max(float(self.width) - 2.0 * outer_p, 80.0)
+            if columns is not None:
+                ncols = int(columns)
+            else:
+                ncols = 1
+                for cand_c in range(min(n_items, 8), 0, -1):
+                    if measure_cols(cand_c)[1] <= avail_w:
+                        ncols = cand_c
+                        break
+            _, leg_w, leg_h = measure_cols(ncols)
+            box_x = max(outer_p, (float(self.width) - leg_w) / 2.0)
+            x = box_x + 5.0 * m_scale
+            y = grid_top
+            dy = leg_h + p_gap
+            self._fig_top_shift_y += dy
+            req_w = round(box_x + leg_w + outer_p, 2)
+            if req_w > float(self.width):
+                self._fig_extra_w += req_w - float(self.width)
+                self.width = req_w
+            self._syncSubplotGrowth()
+
+        self._drawLegendBox(
+            unique_items,
+            float(x),
+            float(y),
+            text_size=t_size,
+            text_color=t_color,
+            marker_scale=m_scale,
+            box_color=b_color,
+            box_border_color=b_border,
+            box_opacity=box_opacity,
+            ncols=ncols,
+            title=title,
+            id_key="fleg_id",
+            txt_attr="data-sf-fleg-txt",
+            sw_attr="data-sf-fleg-sw",
+            hits_out=self._fig_legend_hits,
+        )
 
     def _refBook(self) -> RefBook:
         """Return the active numbering/reference registry for this figure or its parent deck."""
@@ -3882,10 +5265,12 @@ class Figure(Canvas):
         numbered: bool | None,
         kind: Literal["figure", "table"] = "figure",
     ) -> tuple[float, float, float, float, list[tuple[int, int]]]:
-        """Claim grid cell(s), reserve and draw a bottom caption when requested, and return inner box."""
+        """Claim grid cell(s), reserve space for a bottom caption when requested, and return inner box."""
         x, y, w, h, cells = self._claimCells(row, col, rowspan, colspan)
         prefix, body = self._allocateItemCaption(kind, caption, label, numbered)
         if not prefix and not body:
+            self._pending_caption = None
+            self._pending_cell_box = (float(x), float(y), float(w), float(h))
             return x, y, w, h, cells
         csize, ccol = self._captionStyle()
         font = self.default_font or DEFAULT_FONT
@@ -3895,14 +5280,15 @@ class Figure(Canvas):
         gap = 0.45 * csize
         cap_h = len(lines) * 1.25 * csize + gap
         box_h = max(h - cap_h, 20.0)
-        self.contents.extend(_svg_caption_lines(lines, prefix, body, x + w / 2.0, y + box_h + gap, csize, ccol, font))
+        self._pending_caption = (lines, prefix, body, csize, ccol, font, gap)
+        self._pending_cell_box = (float(x), float(y), float(w), float(box_h))
         return x, y, w, box_h, cells
 
     def ref(self, label: str) -> str:
         """Return resolved reference text (e.g. ``'Figure 1'``) or a forward ``'{ref:label}'`` token."""
         return self._refBook().ref_token_or_text(label)
 
-    def subplot(self, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, x_range: Point = (0, 1), y_range: Point = (0, 1), origin: Point | Literal["auto"] | None = "auto", margins: Point | Literal["auto"] | None = "auto", style: PlotStyle | None = None, font: FontInput | None = None, extra_margins: Sequence[Number] = (0, 0, 0, 0), tooltips: bool | None = None, caption: str | None = None, label: str | None = None, numbered: bool | None = None) -> Plot:
+    def subplot(self, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, x_range: Point = (0, 1), y_range: Point = (0, 1), origin: Point | Literal["auto"] | None = "auto", margins: Point | Literal["auto"] | None = "auto", style: PlotStyle | None = None, font: FontInput | None = None, extra_margins: Sequence[Number] = (0, 0, 0, 0), xformat: Any = None, yformat: Any = None, tooltips: bool | None = None, caption: str | None = None, label: str | None = None, numbered: bool | None = None) -> Plot:
         """Create a :class:`Plot` occupying the given grid cell(s) and return it.
 
         ``row``/``col`` are zero-based. ``origin``/``margins`` are in the
@@ -3920,7 +5306,7 @@ class Figure(Canvas):
         use_tips = getattr(self, "tooltips", True) if tooltips is None else tooltips
         sub_style = style if style is not None else self.style
         sub_font = resolve_font(font) if font is not None else (sub_style.font if sub_style.font is not None else self.default_font)
-        plot = Plot(h, w, None, None, x_range, y_range, style=sub_style, font=sub_font, extra_margins=extra_margins, tooltips=use_tips, executables=self.executables)
+        plot = Plot(h, w, None, None, x_range, y_range, style=sub_style, font=sub_font, extra_margins=extra_margins, xformat=xformat, yformat=yformat, tooltips=use_tips, executables=self.executables)
         plot.arrow_style = self.arrow_style
         plot._setLayout(origin, margins)  # re-run now that the figure's font is set
         self._attachPanel(plot, x, y, cells)
@@ -3973,7 +5359,7 @@ class Figure(Canvas):
         scale = min(w / canvas.width, h / canvas.height) if fit else 1.0
         ox = x + (w - canvas.width * scale) / 2
         oy = y + (h - canvas.height * scale) / 2
-        self._attachPanel(canvas, ox, oy, cells, scale=scale)
+        self._attachPanel(canvas, ox, oy, cells, scale=scale, fit_cell=fit)
         return canvas
 
     def subplots(self, *, x_range: Point = (0, 1), y_range: Point = (0, 1), style: PlotStyle | None = None) -> list[list[Plot]]:
@@ -4004,24 +5390,43 @@ class Figure(Canvas):
         are data coordinates; otherwise they are the panel's local canvas
         coordinates. A canvas belonging to another figure raises ``KeyError``.
         """
+        self._syncSubplotGrowth()
         slot = self._slotOf(plot)
         if data and isinstance(plot, Plot):
             (x, y) = plot.mapToCanvas(x, y)
+        if isinstance(plot, Plot):
+            x = float(x) + float(plot._left_shift_x)
+            y = float(y) + float(plot._top_shift_y)
         return (slot.x + x * slot.scale, slot.y + y * slot.scale)
 
     def _renderParts(self) -> tuple[list[str], list[str], set[str]]:
         """Collect definitions, drawing markup and used fonts for final serialization."""
+        self._syncSubplotGrowth()
         bg = [f'<rect width="{self.width}" height="{self.height}" fill="{self.background}" stroke="none"/>'] if self.background and self.background != "none" else []
-        defs, contents, fonts = list(self.defs), bg, set(self.used_fonts)
+        defs, body_items, fonts = list(self.defs), [], set(self.used_fonts)
         separator = '\n<!--svgflow:defs-end-->\n'
+        has_fig_leg = bool(self._fig_legend_hits)
         for item in self.contents:
             if not isinstance(item, _SubplotSlot):
-                contents.append(item)
+                body_items.append(item)
                 continue
+            if item.caption_spec is not None:
+                lines, prefix, body, csize, ccol, cfont, gap = item.caption_spec
+                eff_w = max(float(item.plot.width) * item.scale, item.cell_w)
+                eff_h = max(float(item.plot.height) * item.scale, item.cell_h)
+                cap_cx = item.x - item.offset_x + eff_w / 2.0
+                cap_y = item.y - item.offset_y + eff_h + gap
+                body_items.extend(_svg_caption_lines(lines, prefix, body, cap_cx, cap_y, csize, ccol, cfont))
             sub_defs, sub_contents, sub_fonts = item.plot._renderParts()
             block = '\n'.join(sub_defs) + separator + '\n'.join(sub_contents)
             block = uniquify_svg_ids(block, f'sp{item.index}')
             sub_defs_txt, sub_contents_txt = block.split(separator)
+            if has_fig_leg and self._fig_legend_sid_map:
+                def _tag_fig_sid(m: re.Match[str]) -> str:
+                    lsid = int(m.group(1))
+                    fid = self._fig_legend_sid_map.get((item.index, lsid))
+                    return f'{m.group(0)} data-sf-fs="{fid}"' if fid is not None else m.group(0)
+                sub_contents_txt = re.sub(r'data-sf-s="(\d+)"', _tag_fig_sid, sub_contents_txt)
             if sub_defs_txt:
                 defs.append(sub_defs_txt)
             transform = (
@@ -4029,8 +5434,16 @@ class Figure(Canvas):
                 if abs(item.scale - 1.0) < 1e-9
                 else f'translate({item.x:.2f} {item.y:.2f}) scale({item.scale:.4f})'
             )
-            contents.append(f'<g transform="{transform}">\n{sub_contents_txt}\n</g>')
+            body_items.append(f'<g transform="{transform}">\n{sub_contents_txt}\n</g>')
             fonts |= sub_fonts
+        if has_fig_leg:
+            fleg_rects = [
+                f'<rect class="sf-leg-hit" data-sf-fleg="{fid}" x="{lx:.2f}" y="{ly:.2f}" width="{lw:.2f}" height="{lh:.2f}" rx="4" fill="#64748b" fill-opacity="0" stroke="none"><title>Click to toggle series \u00b7 Double-click or Alt-click to solo</title></rect>'
+                for (lx, ly, lw, lh, fid) in self._fig_legend_hits
+            ]
+            contents = bg + ['<g class="sf-fig-scope">', *body_items, *fleg_rects, '</g>']
+        else:
+            contents = bg + body_items
         contents = self._resolveSvgRefs(contents)
         return defs, contents, fonts
 
@@ -4051,31 +5464,40 @@ class Figure(Canvas):
             txt = "[" + ", ".join(str(e.number) for e in entries) + "]"
             return xml_escape(txt, {'"': "&quot;"})
 
-        def cite_tspan_fmt(entries: list[BibEntry]) -> str:
-            """Format ``[1, 2]`` inside SVG ``<text>`` with optional slide jump and hover tooltip."""
-            parts: list[str] = []
-            for e in entries:
-                num_txt = xml_escape(str(e.number))
-                can_jump = e.slide_index is not None and e.slide_index != slide_idx
-                goto_attr = f' data-sf-goto="{e.slide_index}"' if can_jump else ""
-                cls = "sf-ref sf-cite" if can_jump else "sf-cite"
-                if tips_on:
-                    t_attrs = _tooltip_attrs(e.tooltip_text, header=f"Reference [{e.number}]", cls=cls)
-                    parts.append(f"<tspan{goto_attr}{t_attrs}>{num_txt}</tspan>")
-                elif can_jump:
-                    parts.append(f'<tspan class="{cls}"{goto_attr}>{num_txt}</tspan>')
-                else:
-                    parts.append(num_txt)
-            return "[" + ", ".join(parts) + "]"
+        in_fo = False
+
+        def cite_fmt_for(span_tag: str) -> Any:
+            def _fmt(entries: list[BibEntry]) -> str:
+                parts: list[str] = []
+                for e in entries:
+                    num_txt = xml_escape(str(e.number))
+                    can_jump = e.slide_index is not None and e.slide_index != slide_idx
+                    goto_attr = f' data-sf-goto="{e.slide_index}"' if can_jump else ""
+                    cls = "sf-ref sf-cite" if can_jump else "sf-cite"
+                    if tips_on:
+                        t_attrs = _tooltip_attrs(e.tooltip_text, header=f"Reference [{e.number}]", cls=cls)
+                        parts.append(f"<{span_tag}{goto_attr}{t_attrs}>{num_txt}</{span_tag}>")
+                    elif can_jump:
+                        parts.append(f'<{span_tag} class="{cls}"{goto_attr}>{num_txt}</{span_tag}>')
+                    else:
+                        parts.append(num_txt)
+                return "[" + ", ".join(parts) + "]"
+            return _fmt
 
         def sub_chunk(match: re.Match[str]) -> str:
             """Replace ``{ref:...}`` or ``{cite:...}`` inside an XML tag or in text content."""
+            nonlocal in_fo
             tag = match.group(1)
             if tag is not None:
+                if tag.startswith("<foreignObject"):
+                    in_fo = True
+                elif tag.startswith("</foreignObject"):
+                    in_fo = False
                 out_tag = book.resolve_string(tag, strict=True, formatter=attr_fmt) if "{ref:" in tag else tag
                 if "{cite:" in out_tag:
                     out_tag = book.resolve_citations(out_tag, strict=cite_strict, formatter=cite_attr_fmt)
                 return out_tag
+            span_tag = "span" if in_fo else "tspan"
             ref_key = match.group(2)
             if ref_key is not None:
                 entry = book.labels.get(ref_key)
@@ -4083,12 +5505,13 @@ class Figure(Canvas):
                     raise KeyError(f"unknown reference label {ref_key!r}")
                 disp = xml_escape(entry.display)
                 if entry.slide_index is not None and entry.slide_index != slide_idx:
-                    return f'<tspan class="sf-ref" data-sf-goto="{entry.slide_index}">{disp}</tspan>'
+                    return f'<{span_tag} class="sf-ref" data-sf-goto="{entry.slide_index}">{disp}</{span_tag}>'
                 return disp
-            return book.resolve_citations(match.group(0), strict=cite_strict, formatter=cite_tspan_fmt)
+            return book.resolve_citations(match.group(0), strict=cite_strict, formatter=cite_fmt_for(span_tag))
 
         out: list[str] = []
         for frag in contents:
+            in_fo = False
             has_tok = ("{ref:" in frag) or ("{cite:" in frag)
             out.append(tag_or_ref.sub(sub_chunk, frag) if has_tok else frag)
         return out

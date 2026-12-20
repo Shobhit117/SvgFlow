@@ -1,0 +1,10 @@
+{
+  "version": "0.19.1",
+  "tag": "v0.19.1",
+  "license": "MIT",
+  "repository": "https://github.com/KaTeX/KaTeX",
+  "source": "github-release",
+  "tarball_url": "https://github.com/KaTeX/KaTeX/releases/download/v0.19.1/katex.tar.gz",
+  "tarball_sha256": "751e29ffb0c5bc184f08692a0aa905ff86a59ced07f635a27e72a7b7bc53036c",
+  "woff2_fonts": "20"
+}

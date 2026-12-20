@@ -11,7 +11,9 @@ thumbnail overview grid and browser print-to-PDF support.
 from __future__ import annotations
 
 from contextlib import contextmanager
+import html
 import os
+import re
 from subprocess import CalledProcessError, run
 import tempfile
 from typing import Any, Iterable, Iterator, Literal, Mapping, Sequence, TypeAlias
@@ -22,6 +24,11 @@ from .external_figures import ExecutablePaths, tex2svg, uniquify_svg_ids
 from .html_report import build_html_page, svg_field
 from .images import image_data_uri
 from .inkscape_fonts import inkscape_font_env
+from .katex_bundle import (
+    format_html_segments,
+    has_math_tokens,
+    strip_outer_math_delimiters,
+)
 from .numbering import (
     BibEntry,
     CaptionPosition,
@@ -473,6 +480,7 @@ class Slide(Figure):
         notes: str | Sequence[str] | None = None,
         tooltips: bool = True,
         numbering: NumberingMode = "flat",
+        math: bool = True,
         executables: ExecutablePaths | None = None,
     ) -> None:
         """Create a slide with an optional header band and a ``rows`` x ``cols`` content grid."""
@@ -486,6 +494,7 @@ class Slide(Figure):
         self.slide_style = s
         self.style = s.plot_style
         self.tooltips = bool(tooltips)
+        self.math = bool(math)
         self._refs = RefBook(numbering)
         self._deck: Presentation | None = None
         self._show_slide_number: bool | None = show_slide_number
@@ -496,34 +505,29 @@ class Slide(Figure):
         top = float(pad)
         max_w = max(width - 2 * pad, 40)
         if title:
-            _, th = self.addText(
+            _, th = self._addTextOrMathHeading(
                 title,
-                pad,
+                float(pad),
                 top,
+                float(max_w),
                 color=s.title_color,
-                size=s.title_size,
-                weight="bold",
-                anchor="start",
-                baseline="hanging",
-                valign="top",
+                size=float(s.title_size),
+                bold=True,
                 line_height=1.18,
-                max_width=max_w,
             )
             top += th
         if subtitle:
             if title:
                 top += 0.22 * s.subtitle_size
-            _, sh = self.addText(
+            _, sh = self._addTextOrMathHeading(
                 subtitle,
-                pad,
+                float(pad),
                 top,
+                float(max_w),
                 color=s.subtitle_color,
-                size=s.subtitle_size,
-                anchor="start",
-                baseline="hanging",
-                valign="top",
+                size=float(s.subtitle_size),
+                bold=False,
                 line_height=1.25,
-                max_width=max_w,
             )
             top += sh
         if title or subtitle:
@@ -629,6 +633,61 @@ class Slide(Figure):
             numbered=numbered,
         )
 
+    def _xhtmlFontFamily(self, font: str | None = None) -> str:
+        """Return an XML-attribute-safe CSS font-family string and mark the font used."""
+        fname = font or self.default_font or DEFAULT_FONT
+        self.used_fonts.add(fname)
+        return xml_escape(get_font(fname).css_family().replace('"', "'"), {'"': "&quot;"})
+
+    def _addTextOrMathHeading(
+        self,
+        text: Any,
+        x: float,
+        y: float,
+        max_w: float,
+        *,
+        color: Color,
+        size: float,
+        bold: bool = False,
+        line_height: float = 1.2,
+        font: str | None = None,
+        align: Literal["left", "center", "right"] = "left",
+    ) -> tuple[float, float]:
+        """Render a heading line/block via pure SVG ``addText`` or XHTML ``<foreignObject>`` when it has KaTeX math."""
+        eff_font = font or self.default_font or DEFAULT_FONT
+        txt_str = str(text)
+        if not self.math or not has_math_tokens(txt_str):
+            anc: Literal["start", "middle", "end"] = "start" if align == "left" else ("middle" if align == "center" else "end")
+            tx = x if align == "left" else (x + max_w / 2.0 if align == "center" else x + max_w)
+            return self.addText(
+                text,
+                tx,
+                y,
+                color=color,
+                size=size,
+                weight="bold" if bold else None,
+                anchor=anc,
+                baseline="hanging",
+                valign="top",
+                font=eff_font,
+                line_height=line_height,
+                max_width=max_w,
+            )
+        lines = self._textLines(txt_str, size, eff_font, bold, False, max_w)
+        bh = max(1, len(lines)) * line_height * size
+        fo_h = bh + 0.35 * size
+        fam = self._xhtmlFontFamily(eff_font)
+        wt = "700" if bold else "400"
+        inner = format_html_segments(txt_str, xml_escape, enable_math=True, xhtml=True)
+        self.contents.append(
+            f'<foreignObject x="{x:.2f}" y="{y:.2f}" width="{max_w:.2f}" height="{fo_h:.2f}">'
+            f'<div xmlns="http://www.w3.org/1999/xhtml" class="sf-fo-hdr" '
+            f'style="font-family:{fam};font-size:{size:.2f}px;font-weight:{wt};line-height:{line_height};'
+            f'color:{xml_escape(str(color))};text-align:{align};margin:0;padding:0;">{inner}</div>'
+            "</foreignObject>"
+        )
+        return max_w, bh
+
     def _prepareTextCell(
         self,
         row: int,
@@ -658,19 +717,16 @@ class Slide(Figure):
         iw = max(w - 2 * inner_pad, 20.0)
         ih = max(h - 2 * inner_pad, 20.0)
         if title:
-            _, th = self.addText(
+            _, th = self._addTextOrMathHeading(
                 title,
                 ix,
                 iy,
+                iw,
                 color=s.title_color,
-                size=s.heading_size,
-                weight="bold",
-                anchor="start",
-                baseline="hanging",
-                valign="top",
-                font=font,
+                size=float(s.heading_size),
+                bold=True,
                 line_height=1.2,
-                max_width=iw,
+                font=font,
             )
             gap = 0.55 * s.heading_size
             iy += th + gap
@@ -721,6 +777,65 @@ class Slide(Figure):
             if item_gap is None:
                 return 0.48 * sz
             return float(item_gap) * (sz / req_size) if req_size > 0 else float(item_gap)
+
+        def entries_have_math(entries: Sequence[Any]) -> bool:
+            for entry in entries:
+                if isinstance(entry, tuple) and len(entry) == 2 and isinstance(entry[1], (list, tuple)):
+                    lbl, ch = entry
+                else:
+                    lbl, ch = entry, ()
+                if has_math_tokens(str(lbl)) or (ch and entries_have_math(ch)):
+                    return True
+            return False
+
+        if self.math and items and entries_have_math(items):
+            fam = self._xhtmlFontFamily(eff_font)
+            fg_esc = xml_escape(str(fg))
+            bcol_esc = xml_escape(str(bcol))
+            gap_em = (0.48 if item_gap is None else float(item_gap) / max(req_size, 1.0))
+
+            def build_xhtml_bullets(entries: Sequence[Any], depth: int) -> str:
+                rel_scale = 0.9 ** min(depth, 2)
+                indent_em = 1.35 if depth > 0 else 0.0
+                dot_em = 0.34 if depth == 0 else 0.28
+                dot_style = (
+                    f"background:{bcol_esc};"
+                    if depth == 0
+                    else f"background:transparent;border:1.6px solid {bcol_esc};"
+                )
+                rows_xhtml: list[str] = []
+                for entry in entries:
+                    if isinstance(entry, tuple) and len(entry) == 2 and isinstance(entry[1], (list, tuple)):
+                        lbl, ch = entry
+                    else:
+                        lbl, ch = entry, ()
+                    mb = 0.55 * gap_em if ch else gap_em
+                    body_xhtml = format_html_segments(str(lbl), xml_escape, enable_math=True, xhtml=True)
+                    rows_xhtml.append(
+                        f'<div style="display:flex;align-items:baseline;gap:0.55em;font-size:{rel_scale:.3f}em;margin-bottom:{mb:.3f}em;">'
+                        f'<span style="flex:0 0 auto;display:inline-block;width:{dot_em:.2f}em;height:{dot_em:.2f}em;'
+                        f'border-radius:50%;transform:translateY(-0.18em);{dot_style}"></span>'
+                        f'<div style="flex:1;min-width:0;white-space:pre-line;">{body_xhtml}</div>'
+                        "</div>"
+                    )
+                    if ch:
+                        rows_xhtml.append(
+                            f'<div style="margin-left:{indent_em:.2f}em;">{build_xhtml_bullets(ch, depth + 1)}</div>'
+                        )
+                return "".join(rows_xhtml)
+
+            fit_attrs = (
+                f' data-sf-autofit="{float(min_size):.2f}" data-sf-basesz="{req_size:.2f}" data-sf-maxh="{ih:.2f}"'
+                if auto_fit
+                else ""
+            )
+            self.contents.append(
+                f'<foreignObject x="{ix:.2f}" y="{iy:.2f}" width="{iw:.2f}" height="{ih:.2f}">'
+                f'<div xmlns="http://www.w3.org/1999/xhtml" class="sf-fo-bullets"{fit_attrs} '
+                f'style="font-family:{fam};font-size:{req_size:.2f}px;line-height:{lh};color:{fg_esc};width:100%;margin:0;padding:0;">'
+                f"{build_xhtml_bullets(items, 0)}</div></foreignObject>"
+            )
+            return iy + ih
 
         def measure_list(entries: Sequence[Any], sz: float, depth: int) -> tuple[float, float]:
             """Return ``(total_advance_with_trailing_gap, last_gap)`` at base font size ``sz``."""
@@ -845,6 +960,32 @@ class Slide(Figure):
             parts = p.split("\n\n") if "\n\n" in p else [p]
             expanded.extend(parts)
 
+        if self.math and any(has_math_tokens(p) for p in expanded):
+            fam = self._xhtmlFontFamily(eff_font)
+            fg_esc = xml_escape(str(fg))
+            wt = xml_escape(str(weight)) if weight is not None else "400"
+            just = "center" if valign == "center" else ("flex-end" if valign == "bottom" else "flex-start")
+            p_tags: list[str] = []
+            for p_idx, p_str in enumerate(expanded):
+                mb = "0" if p_idx + 1 == len(expanded) else "0.55em"
+                p_xhtml = format_html_segments(p_str, xml_escape, enable_math=True, xhtml=True)
+                p_tags.append(f'<p style="margin:0 0 {mb} 0;white-space:pre-line;">{p_xhtml}</p>')
+            fit_attrs = (
+                f' data-sf-autofit="{float(min_size):.2f}" data-sf-basesz="{req_size:.2f}" data-sf-maxh="{ih:.2f}"'
+                if auto_fit
+                else ""
+            )
+            self.contents.append(
+                f'<foreignObject x="{ix:.2f}" y="{iy:.2f}" width="{iw:.2f}" height="{ih:.2f}">'
+                f'<div xmlns="http://www.w3.org/1999/xhtml" '
+                f'style="display:flex;flex-direction:column;justify-content:{just};width:100%;height:100%;">'
+                f'<div class="sf-fo-textbox"{fit_attrs} '
+                f'style="font-family:{fam};font-size:{req_size:.2f}px;font-weight:{wt};line-height:{lh};'
+                f'color:{fg_esc};text-align:{align};width:100%;">{"".join(p_tags)}</div>'
+                "</div></foreignObject>"
+            )
+            return iw, ih
+
         def layout_at(sz: float) -> tuple[list[list[str]], float, float]:
             """Wrap ``expanded`` paragraphs at ``sz`` and return ``(blocks, gap, total_h)``."""
             blocks = [self._textLines(p, sz, eff_font, bold, False, iw) for p in expanded]
@@ -919,7 +1060,7 @@ class Slide(Figure):
         box_color: Color | None = None,
         border: Color | None = None,
         pad: Number | None = None,
-        backend: SvgBackend = "inkscape",
+        backend: SvgBackend | Literal["katex"] = "inkscape",
     ) -> tuple[float, float, float, float]:
         """Render one or more LaTeX equations inside grid cell(s) and return ``(x, y, width, height)``.
 
@@ -941,6 +1082,29 @@ class Slide(Figure):
         equations = [tex] if isinstance(tex, str) else [str(eq) for eq in tex if str(eq).strip()]
         if not equations or (len(equations) == 1 and not equations[0].strip()):
             raise ValueError("tex must contain at least one non-empty LaTeX expression")
+        if backend == "katex":
+            eq_size = None if scale is None else round(float(scale) * 14.0, 2)
+            return self.addEquation(
+                equations,
+                row=row,
+                col=col,
+                rowspan=rowspan,
+                colspan=colspan,
+                title=title,
+                caption=caption,
+                caption_size=caption_size,
+                label=label,
+                numbered=numbered,
+                size=eq_size,
+                align=align,
+                valign=valign,
+                auto_fit=auto_fit,
+                color=color,
+                card=card,
+                box_color=box_color,
+                border=border,
+                pad=pad,
+            )
 
         s = self.slide_style
         ix, iy, iw, ih = self._prepareTextCell(row, col, rowspan, colspan, title, card, box_color, border, pad)
@@ -1028,6 +1192,122 @@ class Slide(Figure):
                 )
             )
         return block_x, start_y, block_w, block_h
+
+    def addEquation(
+        self,
+        tex: str | Sequence[str],
+        row: int = 0,
+        col: int = 0,
+        rowspan: int = 1,
+        colspan: int = 1,
+        *,
+        title: str | None = None,
+        caption: str | None = None,
+        caption_size: Number | None = None,
+        label: str | None = None,
+        numbered: bool | None = None,
+        size: Number | None = None,
+        align: Literal["left", "center", "right"] = "center",
+        valign: Literal["top", "center", "bottom"] = "center",
+        auto_fit: bool = True,
+        color: Color | None = None,
+        card: bool = False,
+        box_color: Color | None = None,
+        border: Color | None = None,
+        pad: Number | None = None,
+    ) -> tuple[float, float, float, float]:
+        """Render one or more browser-typeset KaTeX display equations inside slide cell(s) (no external TeX tools required).
+
+        ``tex`` accepts a single LaTeX math string (with or without outer ``$$`` /
+        ``\\[...\\]`` delimiters) or a sequence of stacked equation strings.
+        When ``caption``, ``label`` or ``numbered=True`` is supplied, ``Equation N``
+        numbering and ``{ref:label}`` cross-references work automatically.
+        Returns ``(x, y, width, height)`` of the equation box in slide coordinates.
+        """
+        if align not in ("left", "center", "right"):
+            raise ValueError(f"invalid align {align!r}; choose 'left', 'center' or 'right'")
+        if valign not in ("top", "center", "bottom"):
+            raise ValueError(f"invalid valign {valign!r}; choose 'top', 'center' or 'bottom'")
+        raw_eqs = [tex] if isinstance(tex, str) else [str(eq) for eq in tex if str(eq).strip()]
+        equations = [strip_outer_math_delimiters(eq) for eq in raw_eqs if strip_outer_math_delimiters(eq)]
+        if not equations:
+            raise ValueError("tex must contain at least one non-empty LaTeX expression")
+
+        s = self.slide_style
+        ix, iy, iw, ih = self._prepareTextCell(row, col, rowspan, colspan, title, card, box_color, border, pad)
+        num_str, prefix, body = self._refBook().allocate(
+            "equation",
+            caption,
+            label=label,
+            numbered=numbered,
+            slide_index=self._slideIndex(),
+        )
+        csize = float(0.75 * float(s.body_size) if caption_size is None else caption_size)
+        font = self.default_font or DEFAULT_FONT
+        cap_lines: list[str] = []
+        cap_h = 0.0
+        if prefix and body:
+            full_cap = f"{prefix} {body}".strip()
+            cap_lines = _wrap_cell(full_cap, max(iw, 20.0), csize, font, False)
+            cap_h = len(cap_lines) * 1.25 * csize + 0.5 * csize
+        elif body:
+            cap_lines = _wrap_cell(body, max(iw, 20.0), csize, font, False)
+            cap_h = len(cap_lines) * 1.25 * csize + 0.5 * csize
+        box_h = max(ih - cap_h, 10.0)
+
+        fg = s.text_color if color is None else color
+        eq_fsize = float(round(1.18 * float(s.body_size), 2) if size is None else size)
+        fam = self._xhtmlFontFamily(font)
+        v_just = "flex-start" if valign == "top" else ("flex-end" if valign == "bottom" else "center")
+        h_align = "flex-start" if align == "left" else ("flex-end" if align == "right" else "center")
+        origin_x = "left" if align == "left" else ("right" if align == "right" else "center")
+        origin_y = "top" if valign == "top" else ("bottom" if valign == "bottom" else "center")
+
+        eq_items: list[str] = []
+        for eq in equations:
+            attr_tex = xml_escape(eq, {'"': "&quot;"})
+            fb = xml_escape(f"$${eq}$$")
+            eq_items.append(
+                f'<span class="sf-math sf-fo-math-disp" data-sf-display="1" data-sf-tex="{attr_tex}">{fb}</span>'
+            )
+        tag_xhtml = (
+            f'<span style="flex:0 0 auto;margin-left:16px;font-size:{0.82 * eq_fsize:.2f}px;'
+            f'font-weight:600;color:{xml_escape(str(s.muted_color))};">({xml_escape(num_str)})</span>'
+            if (num_str and not cap_lines)
+            else ""
+        )
+        fit_attrs = (
+            f' data-sf-autofit="10" data-sf-fitmode="scale" data-sf-fitorigin="{origin_x} {origin_y}" '
+            f'data-sf-maxw="{iw:.2f}" data-sf-maxh="{box_h:.2f}"'
+            if auto_fit
+            else ""
+        )
+        self.contents.append(
+            f'<foreignObject x="{ix:.2f}" y="{iy:.2f}" width="{iw:.2f}" height="{box_h:.2f}">'
+            f'<div xmlns="http://www.w3.org/1999/xhtml" '
+            f'style="display:flex;align-items:{v_just};justify-content:{h_align};width:100%;height:100%;overflow:hidden;">'
+            f'<div class="sf-fo-eq"{fit_attrs} '
+            f'style="display:inline-flex;align-items:center;font-family:{fam};font-size:{eq_fsize:.2f}px;'
+            f'color:{xml_escape(str(fg))};text-align:{align};">'
+            f'<div style="display:flex;flex-direction:column;gap:8px;">{"".join(eq_items)}</div>{tag_xhtml}'
+            "</div></div></foreignObject>"
+        )
+
+        if cap_lines:
+            self.used_fonts.add(font)
+            self.contents.extend(
+                _svg_caption_lines(
+                    cap_lines,
+                    prefix,
+                    body,
+                    ix + iw / 2.0,
+                    iy + box_h + 0.5 * csize,
+                    csize,
+                    s.muted_color,
+                    font,
+                )
+            )
+        return ix, iy, iw, box_h
 
     def addImageBox(
         self,
@@ -1259,8 +1539,9 @@ body { display: flex; flex-direction: column; }
 .sf-frame svg .sf-toc-item { cursor: pointer; }
 .sf-frame svg .sf-toc-item:hover rect.sf-toc-hit { fill: var(--accent); fill-opacity: .12; }
 .sf-frame svg .sf-ref { cursor: pointer; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
-.sf-frame svg .sf-ref:hover { fill-opacity: .78; }
-.sf-frame svg .sf-cite { fill: var(--accent); cursor: pointer; }
+.sf-frame svg .sf-ref:hover { fill-opacity: .78; opacity: .78; }
+.sf-frame svg .sf-cite { fill: var(--accent); color: var(--accent); cursor: pointer; }
+.sf-frame svg foreignObject .sf-ref { color: var(--accent); font-weight: 550; }
 .sf-frame svg a .sf-bib-link:hover { text-decoration: underline; fill-opacity: .8; }
 .sf-caption { display: none; }
 
@@ -1596,7 +1877,12 @@ _DECK_JS = r"""
     pUi.notesTitle.textContent = s.t || ("Slide " + (cur + 1));
 
     var noteText = s.n || "";
-    pUi.notesBody.textContent = noteText || "No speaker notes for this slide.";
+    if (s.nh) {
+      pUi.notesBody.innerHTML = s.nh;
+      SF.renderMath(pUi.notesBody);
+    } else {
+      pUi.notesBody.textContent = noteText || "No speaker notes for this slide.";
+    }
     pUi.notesBody.classList.toggle("sfp-notes-empty", !noteText);
 
     pUi.curWrap.style.setProperty("--w", String(s.w));
@@ -1605,6 +1891,7 @@ _DECK_JS = r"""
     withSlideSvg(syncIdx, function (svg) {
       if (!pUi || cur !== syncIdx) return;
       pUi.curSvgBox.innerHTML = svg;
+      SF.renderMath(pUi.curSvgBox);
     });
 
     if (cur + 1 < total) {
@@ -1618,6 +1905,7 @@ _DECK_JS = r"""
       withSlideSvg(nxtIdx, function (svg) {
         if (!pUi || cur + 1 !== nxtIdx) return;
         pUi.nextThumb.innerHTML = svg;
+        SF.renderMath(pUi.nextThumb);
       });
     } else {
       pUi.nextThumb.hidden = true;
@@ -1658,6 +1946,10 @@ _DECK_JS = r"""
     var srcFonts = document.getElementById("sf-fonts");
     if (srcFonts && srcFonts.textContent.trim()) {
       d.head.appendChild(pel("style", null, srcFonts.textContent));
+    }
+    var srcKatex = document.getElementById("sf-katex-css");
+    if (srcKatex && srcKatex.textContent.trim()) {
+      d.head.appendChild(pel("style", null, srcKatex.textContent));
     }
 
     var top = pel("header", "sfp-top");
@@ -2008,7 +2300,7 @@ _DECK_JS = r"""
   for (var k = 0; k < total; k++) order.push((Math.min(first, total - 1) + k) % total);
   order.forEach(function (idx) {
     var frame = cards[idx]._frame;
-    SF.withSvgs([slides[idx]], function (svgs) { frame.innerHTML = svgs[0]; }, function (err) {
+    SF.withSvgs([slides[idx]], function (svgs) { frame.innerHTML = svgs[0]; SF.renderMath(frame); }, function (err) {
       frame.textContent = "Could not load slide: " + (err && err.message || err);
     });
   });
@@ -2155,9 +2447,10 @@ class Presentation:
         references: Mapping[str, Any] | Iterable[Any] | None = None,
         auto_references: bool = True,
         references_title: str = "References",
+        math: bool = True,
         executables: ExecutablePaths | None = None,
     ) -> None:
-        """Create an empty deck with shared slide dimensions, theme, numbering mode and optional references."""
+        """Create an empty deck with shared slide dimensions, theme, numbering mode, references and math."""
         if height is None or width is None:
             if aspect not in ASPECT_SIZES:
                 raise ValueError(f"unknown aspect {aspect!r}; choose one of {tuple(ASPECT_SIZES)} or pass height and width")
@@ -2177,6 +2470,7 @@ class Presentation:
         self.numbering = normalize_numbering_mode(numbering)
         self.auto_references = bool(auto_references)
         self.references_title = str(references_title)
+        self.math = bool(math)
         self._refs = RefBook(self.numbering)
         self.executables = executables
         self._slides: list[tuple[str | None, Canvas]] = []
@@ -2303,6 +2597,7 @@ class Presentation:
             notes=notes,
             tooltips=self.tooltips,
             numbering=self.numbering,
+            math=self.math,
             executables=self.executables,
         )
         slide._deck = self
@@ -2362,6 +2657,7 @@ class Presentation:
             notes=notes,
             tooltips=self.tooltips,
             numbering=self.numbering,
+            math=self.math,
             executables=self.executables,
         )
         slide._deck = self
@@ -2475,6 +2771,7 @@ class Presentation:
             notes=notes,
             tooltips=self.tooltips,
             numbering=self.numbering,
+            math=self.math,
             executables=self.executables,
         )
         slide._deck = self
@@ -2659,6 +2956,7 @@ class Presentation:
             notes=notes,
             tooltips=self.tooltips,
             numbering=self.numbering,
+            math=self.math,
             executables=self.executables,
         )
         slide._deck = self
@@ -2797,6 +3095,7 @@ class Presentation:
             notes=notes,
             tooltips=self.tooltips if tooltips is None else tooltips,
             numbering=self.numbering,
+            math=self.math,
             executables=self.executables,
         )
         slide._deck = self
@@ -2997,6 +3296,7 @@ class Presentation:
                     footer=footer,
                     tooltips=self.tooltips,
                     numbering=self.numbering,
+                    math=self.math,
                     executables=self.executables,
                 )
                 sl._deck = self
@@ -3049,6 +3349,7 @@ class Presentation:
                 footer=foot,
                 tooltips=self.tooltips,
                 numbering=self.numbering,
+                math=self.math,
                 executables=self.executables,
             )
             first_auto._deck = self
@@ -3076,6 +3377,7 @@ class Presentation:
                     footer=foot,
                     tooltips=self.tooltips,
                     numbering=self.numbering,
+                    math=self.math,
                     executables=self.executables,
                 )
                 first_paged._deck = self
@@ -3145,7 +3447,7 @@ class Presentation:
             if self._bib_spec is not None:
                 self._bib_spec.slide.title = saved_bib_title
 
-    def _payload(self, compress: bool = False) -> tuple[dict[str, Any], set[str]]:
+    def _payload(self, compress: bool = False, *, tex_sink: list[str] | None = None) -> tuple[dict[str, Any], set[str]]:
         """Serialize every slide to ID-uniquified inline SVG and collect used fonts."""
         slides, fonts = [], set()
         if self.style.font is not None:
@@ -3154,6 +3456,9 @@ class Presentation:
             for i, (label, canvas) in enumerate(render_slides):
                 svg, used = canvas._svgDocument(embed_fonts=False)
                 fonts |= used
+                if tex_sink is not None and "data-sf-tex=" in svg:
+                    for m in re.finditer(r'data-sf-tex="([^"]*)"', svg):
+                        tex_sink.append(html.unescape(m.group(1)))
                 entry: dict[str, Any] = {
                     "t": label or getattr(canvas, "title", None) or "",
                     "w": canvas.width,
@@ -3163,6 +3468,14 @@ class Presentation:
                 note_txt = getattr(canvas, "notes", "") or ""
                 if note_txt:
                     entry["n"] = note_txt
+                    if self.math and has_math_tokens(note_txt):
+                        entry["nh"] = format_html_segments(
+                            note_txt,
+                            html.escape,
+                            enable_math=True,
+                            tex_sink=tex_sink,
+                            xhtml=False,
+                        )
                 slides.append(entry)
         return {"title": self.title, "tooltips": self.tooltips, "slides": slides}, fonts
 
@@ -3177,9 +3490,19 @@ class Presentation:
         """
         if not self._slides:
             raise ValueError("the presentation has no slides; call addTitleSlide or addSlide first")
-        payload, fonts = self._payload(compress)
+        tex_sink: list[str] = []
+        payload, fonts = self._payload(compress, tex_sink=tex_sink)
         print_page = f"\n@media print {{ @page {{ size: {self.width}px {self.height}px; margin: 0; }} }}\n"
-        return build_html_page(self.title, _DECK_CSS + print_page, fonts, _DECK_BODY, payload, _DECK_JS, page_font=self.style.font)
+        return build_html_page(
+            self.title,
+            _DECK_CSS + print_page,
+            fonts,
+            _DECK_BODY,
+            payload,
+            _DECK_JS,
+            page_font=self.style.font,
+            katex_tex=tex_sink if tex_sink else None,
+        )
 
     def save(self, filename: str | os.PathLike[str], *, compress: bool = True) -> None:
         """Write :meth:`toHtml` to a UTF-8 ``.html`` file (parent directories must exist).

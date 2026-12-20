@@ -194,7 +194,7 @@ class RefBook:
             self._sec[0] += 1
             self._sec[1] = 0
             self._sec[2] = 0
-            self._sec_counts = {"figure": 0, "table": 0}
+            self._sec_counts = {"figure": 0, "table": 0, "equation": 0}
 
         rec = SectionRecord(
             level=level,

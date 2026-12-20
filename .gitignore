@@ -11,6 +11,10 @@
 !/svgflow/*.py
 !/svgflow/skill/
 !/svgflow/skill/**
+!/svgflow/vendor/
+!/svgflow/vendor/**
+!/scripts/
+!/scripts/*.py
 !/tests/
 !/tests/*.py
 !/docs/

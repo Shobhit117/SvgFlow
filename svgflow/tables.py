@@ -774,6 +774,7 @@ def render_html_table(
     base_name: str = "table",
     max_height: Number | None = None,
     anchor_id: str | None = None,
+    cell_formatter: Callable[[str], str] | None = None,
 ) -> str:
     """Render a self-contained HTML ``<figure>`` containing a styled ``<table>``."""
     if searchable != "auto" and not isinstance(searchable, bool):
@@ -860,13 +861,14 @@ def render_html_table(
     sort_attr = ' data-sf-sortable="1"' if (sortable and table.headers is not None and table.nrows > 1) else ""
     parts.append(f'<table class="sf-table"{sort_attr}>')
 
+    fmt_cell: Callable[[str], str] = html.escape if cell_formatter is None else cell_formatter
     if table.headers is not None:
         parts.append("<thead><tr>")
         for c, hdr in enumerate(table.headers):
             al = table.aligns[c]
             cb = col_border if c > 0 else ""
             parts.append(
-                f'<th style="text-align:{al};{hdr_border}{cb}">{html.escape(str(hdr))}</th>'
+                f'<th style="text-align:{al};{hdr_border}{cb}">{fmt_cell(str(hdr))}</th>'
             )
         parts.append("</tr></thead>")
 
@@ -890,7 +892,7 @@ def render_html_table(
             elif isinstance(raw, (_dt.datetime, _dt.date)):
                 sort_val = f' data-sf-str="{html.escape(raw.isoformat(), quote=True)}"'
             parts.append(
-                f'<td{sort_val} style="text-align:{al};{rb}{cb}">{html.escape(table.rows[r][c])}</td>'
+                f'<td{sort_val} style="text-align:{al};{rb}{cb}">{fmt_cell(table.rows[r][c])}</td>'
             )
         parts.append("</tr>")
     parts.append("</tbody></table></div></div>")

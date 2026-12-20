@@ -337,6 +337,38 @@ def _normalize_legend_anchor(anchor: Any) -> str | None:
     )
 
 
+_LEGEND_PAD_LEFT = 7.0
+_LEGEND_LINE_LEN = 32.0
+_LEGEND_TEXT_GAP = 7.5
+_LEGEND_SWATCH_W = _LEGEND_PAD_LEFT + _LEGEND_LINE_LEN + _LEGEND_TEXT_GAP
+_LEGEND_ROW_LH = 1.32
+
+
+def _legend_dash_spec(dashed: bool | str, span_len: float, *, has_marker: bool) -> bool | str:
+    """Normalize ``dashed`` into a legend-scaled SVG dasharray legible across ``span_len``."""
+    if not dashed:
+        return False
+    if dashed is True:
+        return "3.8,2.4" if has_marker else "5.4,3.2"
+    if isinstance(dashed, str):
+        parts = [p for p in re.split(r"[\s,]+", dashed.strip()) if p]
+        try:
+            nums = [float(p) for p in parts]
+        except ValueError:
+            return dashed
+        if not nums or sum(nums) <= 0:
+            return False
+        # Compress long dash cycles (e.g. "7,3,2,3" or "10,5") to fit within
+        # the visible legend wing so a full dash+gap(+dot) cycle always shows.
+        max_cycle = (0.96 * span_len) if has_marker else (0.56 * span_len)
+        cycle = sum(nums)
+        if cycle > max_cycle and max_cycle > 3.0:
+            scale = max(0.5, max_cycle / cycle)
+            nums = [max(1.3, round(v * scale, 2)) for v in nums]
+        return ",".join(f"{v:g}" for v in nums)
+    return False
+
+
 def _layout_legend_columns(
     line_widths: Sequence[float],
     text_size: float,
@@ -351,7 +383,7 @@ def _layout_legend_columns(
     c_req = max(1, min(int(ncols), max(n, 1)))
     nrows = math.ceil(n / c_req) if n > 0 else 0
     eff_ncols = math.ceil(n / nrows) if nrows > 0 else 1
-    swatch_w = 20.0 * float(marker_scale)
+    swatch_w = _LEGEND_SWATCH_W * float(marker_scale)
     right_pad = 0.56 * float(text_size)
     col_gap = 1.1 * float(text_size)
     col_offsets: list[float] = []
@@ -362,10 +394,11 @@ def _layout_legend_columns(
         col_offsets.append(cursor)
         cursor += col_w + (col_gap if c + 1 < eff_ncols else 0.0)
     leg_w = cursor + right_pad
-    title_h = 1.45 * float(text_size) if has_title else 0.0
+    title_h = 1.5 * float(text_size) if has_title else 0.0
     if has_title:
-        leg_w = max(leg_w, title_width + 2.0 * max(right_pad, 5.0 * float(marker_scale)))
-    leg_h = title_h + nrows * 1.2 * float(text_size)
+        leg_w = max(leg_w, title_width + 2.0 * max(right_pad, _LEGEND_PAD_LEFT * float(marker_scale)))
+    v_pad = (0.16 * float(text_size)) if nrows > 0 else 0.0
+    leg_h = title_h + nrows * _LEGEND_ROW_LH * float(text_size) + v_pad
     return eff_ncols, nrows, col_offsets, leg_w, leg_h, title_h
 
 
@@ -1429,7 +1462,9 @@ class Canvas:
         eff_ncols, nrows, col_offsets, legend_width, legend_height, title_h = _layout_legend_columns(
             line_widths, float(text_size), float(marker_scale), ncols, title_width=title_w, has_title=has_title
         )
-        box_x = float(x) - 5.0 * float(marker_scale)
+        m_scale_f = float(marker_scale)
+        t_size_f = float(text_size)
+        box_x = float(x) - _LEGEND_PAD_LEFT * m_scale_f
         box_y = float(y)
         self.addRectangle(
             legend_height,
@@ -1443,11 +1478,11 @@ class Canvas:
             corner_radius=10,
         )
         if has_title:
-            pad_x = max(0.56 * float(text_size), 5.0 * float(marker_scale))
+            pad_x = max(0.56 * t_size_f, _LEGEND_PAD_LEFT * m_scale_f)
             self.addText(
                 str(title),
                 box_x + pad_x,
-                box_y + 0.72 * float(text_size),
+                box_y + 0.78 * t_size_f,
                 text_color,
                 size=text_size,
                 anchor="start",
@@ -1455,14 +1490,41 @@ class Canvas:
                 weight="bold",
             )
 
-        row_h = 1.2 * float(text_size)
+        row_h = _LEGEND_ROW_LH * t_size_f
+        top_v_pad = 0.08 * t_size_f
+        line_len = _LEGEND_LINE_LEN * m_scale_f
+        text_factor = max(0.94, min(1.24, t_size_f / 13.0))
+        max_ms_for_row = (0.78 * row_h) / 10.0
+
+        def _draw_legend_marker(cx: float, cy: float, m_type: str, m_sc: float, col: Color, op: Number = 1) -> None:
+            op_attr = f' opacity="{op}"' if float(op) < 1.0 else ""
+            if m_type == "cross":
+                arm = 4.65 * m_sc
+                sw = 2.35 * m_sc
+                self.contents.append(
+                    f'<path d="M{cx - arm:.2f} {cy + arm:.2f} L{cx + arm:.2f} {cy - arm:.2f} '
+                    f'M{cx + arm:.2f} {cy + arm:.2f} L{cx - arm:.2f} {cy - arm:.2f}" '
+                    f'stroke="{col}" stroke-width="{sw:.2f}" stroke-linecap="round" fill="none"{op_attr}/>'
+                )
+            elif m_type == "square":
+                side = 9.0 * m_sc
+                half = 0.5 * side
+                self.contents.append(
+                    f'<rect x="{cx - half:.2f}" y="{cy - half:.2f}" width="{side:.2f}" height="{side:.2f}" '
+                    f'rx="{max(0.8, 0.9 * m_sc):.2f}" fill="{col}" stroke="none"{op_attr}/>'
+                )
+            else:
+                self._drawMarkerShape(cx, cy, marker_type=m_type, size=m_sc, color=col)  # type: ignore[arg-type]
+                if op_attr:
+                    self._tagAttrLast(op_attr)
+
         for c in range(eff_ncols):
             c_items = list(items[c * nrows : (c + 1) * nrows])
             if not c_items:
                 continue
             col_x = float(x) + col_offsets[c]
-            x_text = col_x + 15.0 * float(marker_scale)
-            y_text = box_y + title_h + 0.6 * float(text_size)
+            x_text = col_x + (_LEGEND_LINE_LEN + _LEGEND_TEXT_GAP) * m_scale_f
+            y_text = box_y + title_h + top_v_pad + 0.5 * row_h
             c_lines = [it[0] for it in c_items]
             self.addText(
                 c_lines,
@@ -1471,6 +1533,7 @@ class Canvas:
                 text_color,
                 size=text_size,
                 anchor="start",
+                line_height=_LEGEND_ROW_LH,
                 fit_width=True,
                 valign="top",
             )
@@ -1504,41 +1567,92 @@ class Canvas:
                 y_item = y_text + i * row_h
                 lsid = plot_info.get(id_key)
                 before_sw = len(self.contents)
+                cx = col_x + 0.5 * line_len
                 if plot_info["type"] == "plot":
-                    x1 = col_x + 10.0 * float(marker_scale)
-                    self.addLine(
-                        col_x,
-                        y_item,
-                        x1,
-                        y_item,
-                        color=plot_info["color"],
-                        thickness=plot_info["thickness"],
-                        dashed=plot_info["dashed"],
-                        opacity=plot_info["opacity"],
-                    )
+                    x1 = col_x + line_len
                     m_type = plot_info.get("marker_type")
+                    raw_th = float(plot_info.get("thickness", 2.0))
+                    leg_th = min(max(raw_th, 2.1 * m_scale_f), 4.5 * m_scale_f) if raw_th > 0 else 0.0
+                    op_val = plot_info.get("opacity", 1)
                     if m_type:
-                        m_sc = float(plot_info.get("marker_scale", 0.75)) * float(marker_scale)
-                        self._drawMarkerShape(
-                            col_x + 5.0 * float(marker_scale),
-                            y_item,
-                            marker_type=m_type,
-                            size=m_sc,
-                            color=plot_info["color"],
+                        raw_ms = float(plot_info.get("marker_scale", 1.0))
+                        m_sc = min(
+                            max(1.04, min(1.32, 0.50 + 0.72 * raw_ms)) * text_factor * m_scale_f,
+                            max_ms_for_row,
                         )
-                elif plot_info["type"] in ("scatter", "bar"):
-                    x1 = col_x + 5.0 * float(marker_scale)
-                    self._drawMarkerShape(
-                        x1,
-                        y_item,
-                        marker_type=plot_info["marker_type"],
-                        size=marker_scale,
+                        if m_type == "cross":
+                            wing_clear = 4.65 * m_sc + 1.65 * m_scale_f
+                        elif m_type == "square":
+                            wing_clear = 4.5 * m_sc + 1.2 * m_scale_f
+                        else:
+                            wing_clear = 5.0 * m_sc + 1.2 * m_scale_f
+                        wing_len = max(0.0, 0.5 * line_len - wing_clear)
+                        if wing_len >= 2.0 and leg_th > 0:
+                            leg_dash = _legend_dash_spec(plot_info.get("dashed", False), wing_len, has_marker=True)
+                            self.addLine(
+                                col_x,
+                                y_item,
+                                cx - wing_clear,
+                                y_item,
+                                color=plot_info["color"],
+                                thickness=leg_th,
+                                dashed=leg_dash,  # type: ignore[arg-type]
+                                opacity=op_val,
+                            )
+                            self.addLine(
+                                cx + wing_clear,
+                                y_item,
+                                x1,
+                                y_item,
+                                color=plot_info["color"],
+                                thickness=leg_th,
+                                dashed=leg_dash,  # type: ignore[arg-type]
+                                opacity=op_val,
+                            )
+                        _draw_legend_marker(cx, y_item, str(m_type), m_sc, plot_info["color"], op_val)
+                    else:
+                        leg_dash = _legend_dash_spec(plot_info.get("dashed", False), line_len, has_marker=False)
+                        self.addLine(
+                            col_x,
+                            y_item,
+                            x1,
+                            y_item,
+                            color=plot_info["color"],
+                            thickness=leg_th,
+                            dashed=leg_dash,  # type: ignore[arg-type]
+                            opacity=op_val,
+                        )
+                elif plot_info["type"] == "bar":
+                    bw = min(20.0 * m_scale_f, 0.68 * line_len)
+                    bh = min(9.8 * min(text_factor, 1.16) * m_scale_f, 0.72 * row_h)
+                    self.addRectangle(
+                        bh,
+                        bw,
+                        cx - 0.5 * bw,
+                        y_item - 0.5 * bh,
                         color=plot_info["color"],
+                        border="none",
+                        corner_radius=2.2 * m_scale_f,
                     )
-                if lsid is not None:
+                elif plot_info["type"] == "scatter":
+                    raw_ms = float(plot_info.get("marker_scale", 1.0))
+                    m_sc = min(
+                        max(1.04, min(1.34, 0.48 + 0.72 * raw_ms)) * text_factor * m_scale_f,
+                        max_ms_for_row,
+                    )
+                    _draw_legend_marker(cx, y_item, str(plot_info["marker_type"]), m_sc, plot_info["color"])
+
+                sw_count = len(self.contents) - before_sw
+                if sw_count > 1:
+                    sw_group = "".join(self.contents[before_sw:])
+                    del self.contents[before_sw:]
+                    sw_tag_attr = f' {sw_attr}="{lsid}"' if lsid is not None else ""
+                    self.contents.append(f"<g{sw_tag_attr}>{sw_group}</g>")
+                elif lsid is not None and sw_count == 1:
                     self._tagAttrRange(before_sw, f' {sw_attr}="{lsid}"')
-                    if hits_out is not None:
-                        hits_out.append((col_hit_x, box_y + title_h + i * row_h, col_hit_w, row_h, int(lsid)))
+
+                if lsid is not None and hits_out is not None:
+                    hits_out.append((col_hit_x, box_y + title_h + top_v_pad + i * row_h, col_hit_w, row_h, int(lsid)))
         return float(legend_width), float(legend_height)
 
     def _renderParts(self) -> tuple[list[str], list[str], set[str]]:
@@ -4486,7 +4600,7 @@ class Plot(Canvas):
         candidates = ("NE", "NW", "SE", "SW", "N", "S", "E", "W")
         lw = float(legend_width)
         lh = float(legend_height)
-        x_shift = 5.0 * float(marker_scale)
+        x_shift = _LEGEND_PAD_LEFT * float(marker_scale)
         best_anchor = "NE"
         best_score: tuple[int, float, int, float, int] | None = None
         for rank, cand in enumerate(candidates):
@@ -4600,7 +4714,7 @@ class Plot(Canvas):
                     ncols += 1
             _, leg_w, leg_h = measure_cols(ncols)
             box_x = vis_x1 - float(s.outer_pad) + p_gap
-            x = box_x + 5.0 * m_scale
+            x = box_x + _LEGEND_PAD_LEFT * m_scale
             y_pref = float(self.m_y)
             if y_pref >= vis_y0 + float(s.outer_pad) and y_pref + leg_h + float(s.outer_pad) <= vis_y1:
                 y = y_pref
@@ -4636,7 +4750,7 @@ class Plot(Canvas):
             box_x = max(vis_x0 + float(s.outer_pad), center_x - leg_w / 2.0)
             if box_x + leg_w + float(s.outer_pad) > vis_x1:
                 box_x = max(vis_x0 + float(s.outer_pad), vis_x1 - float(s.outer_pad) - leg_w)
-            x = box_x + 5.0 * m_scale
+            x = box_x + _LEGEND_PAD_LEFT * m_scale
             bottom_ref = max(float(self._bottom_ink_y), float(self.O_y) + float(self.tickExtent('x')))
             y = bottom_ref + p_gap
             req_vis_x1 = round(box_x + leg_w + float(s.outer_pad), 2)
@@ -4680,7 +4794,7 @@ class Plot(Canvas):
                 dw = round(req_vis_x1 - vis_x1, 2)
                 self.width = round(float(self.width) + dw, 2)
                 self.m_x = float(self.m_x) + dw
-            x = box_x + 5.0 * m_scale
+            x = box_x + _LEGEND_PAD_LEFT * m_scale
             if self._title_indices:
                 screen_y = max(float(s.outer_pad), float(self.m_y) + prev_top_sh - 0.35 * float(s.title_size))
             else:
@@ -5140,7 +5254,7 @@ class Figure(Canvas):
                     ncols += 1
             _, leg_w, leg_h = measure_cols(ncols)
             box_x = float(self.width) - outer_p + p_gap
-            x = box_x + 5.0 * m_scale
+            x = box_x + _LEGEND_PAD_LEFT * m_scale
             grid_h_span = max(float(self.height) - grid_top - outer_p, leg_h)
             if leg_h <= grid_h_span:
                 y = grid_top + max(0.0, (grid_h_span - leg_h) / 2.0)
@@ -5165,7 +5279,7 @@ class Figure(Canvas):
                         break
             _, leg_w, leg_h = measure_cols(ncols)
             box_x = max(outer_p, (float(self.width) - leg_w) / 2.0)
-            x = box_x + 5.0 * m_scale
+            x = box_x + _LEGEND_PAD_LEFT * m_scale
             y = float(self.height) - outer_p + p_gap
             req_w = round(box_x + leg_w + outer_p, 2)
             if req_w > float(self.width):
@@ -5186,7 +5300,7 @@ class Figure(Canvas):
                         break
             _, leg_w, leg_h = measure_cols(ncols)
             box_x = max(outer_p, (float(self.width) - leg_w) / 2.0)
-            x = box_x + 5.0 * m_scale
+            x = box_x + _LEGEND_PAD_LEFT * m_scale
             y = grid_top
             dy = leg_h + p_gap
             self._fig_top_shift_y += dy

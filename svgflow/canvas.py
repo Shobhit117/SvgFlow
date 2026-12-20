@@ -4627,6 +4627,39 @@ class Plot(Canvas):
         self._last_legend_anchor = resolved
         return pos
 
+    def _reflowSlideGrid(self, new_gx0: float, new_gy0: float, new_gw: float, new_gh: float) -> None:
+        """Resize a :class:`Slide`'s content grid and fitted slots in-place without changing slide dimensions."""
+        gx0 = float(self._col_x[0])
+        gx1 = float(self._col_x[-1] + self._col_w[-1])
+        gy0 = float(self._row_y[0])
+        gy1 = float(self._row_y[-1] + self._row_h[-1])
+        gw = max(gx1 - gx0, 1.0)
+        gh = max(gy1 - gy0, 1.0)
+        sx = max(0.2, new_gw / gw)
+        sy = max(0.2, new_gh / gh)
+
+        self._col_x = [new_gx0 + (cx - gx0) * sx for cx in self._col_x]
+        self._col_w = [cw * sx for cw in self._col_w]
+        self._row_y = [new_gy0 + (ry - gy0) * sy for ry in self._row_y]
+        self._row_h = [rh * sy for rh in self._row_h]
+        self.wspace = float(self.wspace) * sx
+        self.hspace = float(self.hspace) * sy
+
+        for slot in self._slots:
+            cap_strip = 0.0
+            if slot.caption_spec is not None:
+                c_lines, _, _, c_sz, _, _, c_gap = slot.caption_spec
+                cap_strip = len(c_lines) * 1.25 * float(c_sz) + float(c_gap) + 0.25 * float(c_sz)
+            old_y1 = slot.cell_y + slot.cell_h + cap_strip
+            ny0 = new_gy0 + (slot.cell_y - gy0) * sy
+            ny1 = new_gy0 + (old_y1 - gy0) * sy
+            slot.cell_x = new_gx0 + (slot.cell_x - gx0) * sx
+            slot.cell_w = max(20.0, slot.cell_w * sx)
+            slot.cell_y = ny0
+            slot.cell_h = max(20.0, (ny1 - ny0) - cap_strip)
+            slot.fit_cell = True
+        self._syncSubplotGrowth()
+
     def addLegend(
         self,
         anchor: LegendAnchor | None = 'auto',
@@ -5122,7 +5155,7 @@ class Figure(Canvas):
             # Presentation slides keep fixed slide dimensions; scale expanded subplots to fit their cell.
             for slot in self._slots:
                 pw, ph = float(slot.plot.width), float(slot.plot.height)
-                if pw * slot.base_scale > slot.cell_w + 0.5 or ph * slot.base_scale > slot.cell_h + 0.5:
+                if pw * slot.base_scale > slot.cell_w + 0.5 or ph * slot.base_scale > slot.cell_h + 0.5 or slot.fit_cell:
                     s_fit = min(slot.cell_w / max(pw, 1.0), slot.cell_h / max(ph, 1.0))
                     slot.scale = s_fit
                     slot.x = slot.cell_x + (slot.cell_w - pw * s_fit) / 2.0
@@ -5162,6 +5195,39 @@ class Figure(Canvas):
 
         self.width = round(self._base_fig_width + sum(col_extra) + self._fig_extra_w, 2)
         self.height = round(self._base_fig_height + self._fig_top_shift_y + sum(row_extra) + self._fig_extra_h, 2)
+
+    def _reflowSlideGrid(self, new_gx0: float, new_gy0: float, new_gw: float, new_gh: float) -> None:
+        """Resize a :class:`Slide`'s content grid and fitted slots in-place without changing slide dimensions."""
+        gx0 = float(self._col_x[0])
+        gx1 = float(self._col_x[-1] + self._col_w[-1])
+        gy0 = float(self._row_y[0])
+        gy1 = float(self._row_y[-1] + self._row_h[-1])
+        gw = max(gx1 - gx0, 1.0)
+        gh = max(gy1 - gy0, 1.0)
+        sx = max(0.2, new_gw / gw)
+        sy = max(0.2, new_gh / gh)
+
+        self._col_x = [new_gx0 + (cx - gx0) * sx for cx in self._col_x]
+        self._col_w = [cw * sx for cw in self._col_w]
+        self._row_y = [new_gy0 + (ry - gy0) * sy for ry in self._row_y]
+        self._row_h = [rh * sy for rh in self._row_h]
+        self.wspace = float(self.wspace) * sx
+        self.hspace = float(self.hspace) * sy
+
+        for slot in self._slots:
+            cap_strip = 0.0
+            if slot.caption_spec is not None:
+                c_lines, _, _, c_sz, _, _, c_gap = slot.caption_spec
+                cap_strip = len(c_lines) * 1.25 * float(c_sz) + float(c_gap) + 0.25 * float(c_sz)
+            old_y1 = slot.cell_y + slot.cell_h + cap_strip
+            ny0 = new_gy0 + (slot.cell_y - gy0) * sy
+            ny1 = new_gy0 + (old_y1 - gy0) * sy
+            slot.cell_x = new_gx0 + (slot.cell_x - gx0) * sx
+            slot.cell_w = max(20.0, slot.cell_w * sx)
+            slot.cell_y = ny0
+            slot.cell_h = max(20.0, (ny1 - ny0) - cap_strip)
+            slot.fit_cell = True
+        self._syncSubplotGrowth()
 
     def addLegend(
         self,
@@ -5241,9 +5307,58 @@ class Figure(Canvas):
             )
 
         grid_top = float(self._row_y[0]) if self._row_y else outer_p
+        is_slide = hasattr(self, "slide_style") and bool(self._col_x) and bool(self._row_y)
         if position is not None:
             ncols = 1 if columns is None else int(columns)
             x, y = float(position[0]), float(position[1])
+        elif is_slide:
+            gx0 = float(self._col_x[0])
+            gx1 = float(self._col_x[-1] + self._col_w[-1])
+            gy0 = float(self._row_y[0])
+            gy1 = float(self._row_y[-1] + self._row_h[-1])
+            gw = max(gx1 - gx0, 80.0)
+            gh = max(gy1 - gy0, 1.2 * t_size)
+            if norm_anchor == "right":
+                if columns is not None:
+                    ncols = int(columns)
+                else:
+                    ncols = 1
+                    while ncols < min(3, n_items) and measure_cols(ncols)[2] > gh:
+                        ncols += 1
+                _, leg_w, leg_h = measure_cols(ncols)
+                box_x = max(gx0 + 60.0, gx1 - leg_w)
+                x = box_x + _LEGEND_PAD_LEFT * m_scale
+                y = gy0 + max(0.0, (gh - leg_h) / 2.0)
+                self._reflowSlideGrid(gx0, gy0, max(60.0, box_x - p_gap - gx0), gh)
+            elif norm_anchor == "bottom":
+                if columns is not None:
+                    ncols = int(columns)
+                else:
+                    ncols = 1
+                    for cand_c in range(min(n_items, 8), 0, -1):
+                        if measure_cols(cand_c)[1] <= gw:
+                            ncols = cand_c
+                            break
+                _, leg_w, leg_h = measure_cols(ncols)
+                box_x = gx0 + max(0.0, (gw - leg_w) / 2.0)
+                x = box_x + _LEGEND_PAD_LEFT * m_scale
+                y = max(gy0 + 40.0, gy1 - leg_h)
+                self._reflowSlideGrid(gx0, gy0, gw, max(40.0, y - p_gap - gy0))
+            else:  # "top"
+                if columns is not None:
+                    ncols = int(columns)
+                else:
+                    ncols = 1
+                    for cand_c in range(min(n_items, 8), 0, -1):
+                        if measure_cols(cand_c)[1] <= gw:
+                            ncols = cand_c
+                            break
+                _, leg_w, leg_h = measure_cols(ncols)
+                box_x = gx0 + max(0.0, (gw - leg_w) / 2.0)
+                x = box_x + _LEGEND_PAD_LEFT * m_scale
+                y = gy0
+                new_gy0 = min(gy1 - 40.0, gy0 + leg_h + p_gap)
+                self._reflowSlideGrid(gx0, new_gy0, gw, max(40.0, gy1 - new_gy0))
         elif norm_anchor == "right":
             avail_h = max(float(self.height) - grid_top - outer_p, 1.2 * t_size)
             if columns is not None:
@@ -5526,10 +5641,14 @@ class Figure(Canvas):
                 continue
             if item.caption_spec is not None:
                 lines, prefix, body, csize, ccol, cfont, gap = item.caption_spec
-                eff_w = max(float(item.plot.width) * item.scale, item.cell_w)
-                eff_h = max(float(item.plot.height) * item.scale, item.cell_h)
-                cap_cx = item.x - item.offset_x + eff_w / 2.0
-                cap_y = item.y - item.offset_y + eff_h + gap
+                if hasattr(self, "slide_style") or item.fit_cell:
+                    cap_cx = item.cell_x + item.cell_w / 2.0
+                    cap_y = item.cell_y + item.cell_h + gap
+                else:
+                    eff_w = max(float(item.plot.width) * item.scale, item.cell_w)
+                    eff_h = max(float(item.plot.height) * item.scale, item.cell_h)
+                    cap_cx = item.x - item.offset_x + eff_w / 2.0
+                    cap_y = item.y - item.offset_y + eff_h + gap
                 body_items.extend(_svg_caption_lines(lines, prefix, body, cap_cx, cap_y, csize, ccol, cfont))
             sub_defs, sub_contents, sub_fonts = item.plot._renderParts()
             block = '\n'.join(sub_defs) + separator + '\n'.join(sub_contents)

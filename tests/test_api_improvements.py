@@ -9,7 +9,7 @@ import unittest
 import warnings
 import xml.etree.ElementTree as ET
 
-from svgflow import DataFramePlots, Figure, HtmlReport, Plot, PlotStyle, Presentation
+from svgflow import DataFramePlots, Figure, HtmlReport, Plot, PlotStyle, Presentation, Slide, SlideStyle
 
 
 def _extract_payload(html_doc: str) -> dict:
@@ -622,6 +622,116 @@ class AutomaticSpacingAndRotationTests(unittest.TestCase):
         num_plot = dp_num.panels()[0].canvas
         self.assertLess(num_plot._last_xtick_rotation, 0.0)
         _assert_all_svg_texts_inside_canvas(self, num_plot.toSvg())
+
+
+class ReportAndPresentationMarginsTests(unittest.TestCase):
+    """Test automatic & custom margins for HtmlReport and Presentation / Slide."""
+
+    @staticmethod
+    def _shell_max_w(html_doc: str) -> str:
+        m = re.search(r'<div class="sf-shell" style="--sf-max-w:([^"]+)">', html_doc)
+        assert m is not None
+        return m.group(1)
+
+    def test_html_report_auto_and_explicit_max_width_and_unified_column(self) -> None:
+        # 1. Single-column report without TOC gets a compact centered shell (1136px):
+        r_plain = HtmlReport("Plain Report")
+        r_plain.addText("Narrative paragraph aligned to the 106ch content column.")
+        h_plain = r_plain.toHtml(compress=False)
+        self.assertEqual(self._shell_max_w(h_plain), "1136px")
+        self.assertIn(".sf-prose { max-width: 106ch;", h_plain)
+
+        # 2. Report with sticky TOC automatically adds TOC + gap room (1400px):
+        r_toc = HtmlReport("TOC Report", toc="auto")
+        r_toc.addSection("Executive Summary")
+        r_toc.addText("Benchmark narrative.")
+        self.assertEqual(self._shell_max_w(r_toc.toHtml(compress=False)), "1400px")
+
+        # 3. Wide 1240px figure with TOC expands the shell automatically so the figure isn't cramped:
+        r_wide_fig = HtmlReport("Wide Figure Report", toc="auto")
+        r_wide_fig.addSection("Frontier")
+        r_wide_fig.addFigure(Plot(320, 1240))
+        self.assertEqual(self._shell_max_w(r_wide_fig.toHtml(compress=False)), "1600px")
+
+        # 4. Multi-column DataFramePlots grid (columns=2, width=640) expands shell automatically:
+        df = {"cat": ["A", "A", "B", "B"], "x": [1, 2, 1, 2], "y": [3, 5, 4, 6]}
+        r_grid = HtmlReport("Grid Explorer")
+        r_grid.addTab(DataFramePlots(df, keys="cat", x="x", y="y", dropdowns=0, columns=2, width=640))
+        self.assertEqual(self._shell_max_w(r_grid.toHtml(compress=False)), "1408px")
+
+        # 5. Explicit max_width presets, numbers, CSS strings, and validation:
+        self.assertEqual(self._shell_max_w(HtmlReport("W", max_width="wide").addText("x").toHtml()), "1680px")
+        self.assertEqual(self._shell_max_w(HtmlReport("F", max_width="full").addText("x").toHtml()), "none")
+        self.assertEqual(self._shell_max_w(HtmlReport("N", max_width=None).addText("x").toHtml()), "none")
+        self.assertEqual(self._shell_max_w(HtmlReport("P", max_width=1280).addText("x").toHtml()), "1280px")
+        self.assertEqual(self._shell_max_w(HtmlReport("C", max_width="90vw").addText("x").toHtml()), "90vw")
+
+        with self.assertRaises(ValueError):
+            HtmlReport("TooSmall", max_width=200)
+        with self.assertRaises(ValueError):
+            HtmlReport("Inject", max_width="1200px;color:red")
+        with self.assertRaises(TypeError):
+            HtmlReport("BoolInvalid", max_width=True)  # type: ignore[arg-type]
+
+    def test_presentation_slide_number_bottom_clearance_proportional_padding_and_aspect_lock(self) -> None:
+        # 1. Slide numbers reserve bottom footer clearance even when footer=None:
+        deck_num = Presentation("Numbered Deck", slide_numbers=True, footer=None)
+        s_num = deck_num.addSlide("Content Slide")
+        _, cy_num, _, ch_num = s_num.cellBox(0, 0)
+
+        deck_nonum = Presentation("Unnumbered Deck", slide_numbers=False, footer=None)
+        s_nonum = deck_nonum.addSlide("Content Slide")
+        _, cy_no, _, ch_no = s_nonum.cellBox(0, 0)
+
+        # Numbered slide reserves extra bottom space above the k / N badge compared to unnumbered:
+        self.assertLess(cy_num + ch_num, cy_no + ch_no)
+        badge_y = 720.0 - 0.52 * 48.0
+        self.assertLess(cy_num + ch_num, badge_y - 12.0)
+
+        # 2. Custom slide resolutions scale padding/gaps proportionally while standard 720p stays 48px:
+        s_hd = Slide(1080, 1920, rows=1, cols=2, title="Full HD")
+        self.assertAlmostEqual(s_hd.padding, 72.0)
+        self.assertAlmostEqual(s_hd.wspace, 42.0)
+
+        s_half = Slide(360, 640, rows=1, cols=2, title="Half HD")
+        self.assertAlmostEqual(s_half.padding, 24.0)
+        self.assertAlmostEqual(s_half.wspace, 14.0)
+
+        # Explicit SlideStyle instance preserves its exact user-specified padding:
+        s_custom_st = Slide(1080, 1920, style=SlideStyle(padding=50))
+        self.assertAlmostEqual(s_custom_st.padding, 50.0)
+
+        # 3. Both subplot-level and slide-level outside legends keep Slide locked to 16:9 (720x1280):
+        deck = Presentation("Frontier Talk", theme="ocean")
+        s_shared = deck.addSlide("Shared Bottom Legend", rows=1, cols=2)
+        for col_i in range(2):
+            ax = s_shared.subplot(0, col_i, x_range=(0, 10), y_range=(85, 100), caption=f"Panel {col_i + 1}")
+            ax.easyAxes(directed=False, grid=True)
+            for p_i in range(6):
+                ax.addPlot(
+                    [1, 5, 9],
+                    [88 + p_i, 93 + 0.8 * p_i, 96 + 0.5 * p_i],
+                    dashed=(p_i % 2 == 1),
+                    marker="circle",
+                    label=f"Policy Variant {p_i + 1}",
+                )
+        s_shared.addLegend("bottom", title="Replenishment Policy")
+        self.assertEqual((s_shared.height, s_shared.width), (720, 1280))
+        svg_shared = s_shared.toSvg()
+        ET.fromstring(svg_shared)
+
+        s_right = deck.addSlide("Shared Right Legend", rows=1, cols=2)
+        for col_i in range(2):
+            ax_r = s_right.subplot(0, col_i, x_range=(0, 10), y_range=(0, 100))
+            ax_r.easyAxes(directed=False)
+            ax_r.addPlot([0, 10], [20, 80], label="Model A")
+            ax_r.addPlot([0, 10], [15, 75], dashed=True, label="Model B")
+        s_right.addLegend("right", title="Models")
+        self.assertEqual((s_right.height, s_right.width), (720, 1280))
+        ET.fromstring(s_right.toSvg())
+
+        html = deck.toHtml(compress=False)
+        self.assertIn("clamp(10px, 2vmin, 28px)", html)
 
 
 if __name__ == "__main__":

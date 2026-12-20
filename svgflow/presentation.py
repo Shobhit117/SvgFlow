@@ -482,12 +482,17 @@ class Slide(Figure):
         numbering: NumberingMode = "flat",
         math: bool = True,
         executables: ExecutablePaths | None = None,
+        _reserve_footer: bool = False,
+        _custom_style_padding: bool = False,
     ) -> None:
         """Create a slide with an optional header band and a ``rows`` x ``cols`` content grid."""
+        explicit_style_obj = isinstance(style, SlideStyle) or _custom_style_padding
         s = _resolve_style(style, theme, font=font)
-        pad = s.padding if padding is None else padding
-        ws = s.wspace if wspace is None else wspace
-        hs = s.hspace if hspace is None else hspace
+        short_dim = float(min(height, width))
+        dim_scale = (short_dim / 720.0) if (not explicit_style_obj and (short_dim < 680.0 or short_dim > 820.0)) else 1.0
+        pad = round(float(s.padding) * dim_scale, 2) if padding is None else float(padding)
+        ws = round(float(s.wspace) * dim_scale, 2) if wspace is None else float(wspace)
+        hs = round(float(s.hspace) * dim_scale, 2) if hspace is None else float(hspace)
         self._validateGridArgs(rows, cols, width_ratios, height_ratios)
 
         Canvas.__init__(self, height, width, background=s.background, font=s.font, executables=executables)
@@ -498,6 +503,7 @@ class Slide(Figure):
         self._refs = RefBook(numbering)
         self._deck: Presentation | None = None
         self._show_slide_number: bool | None = show_slide_number
+        self._effective_pad: float = float(pad)
         self.title = title
         self.subtitle = subtitle
         self.notes = self._normalizeNotes(notes)
@@ -541,8 +547,8 @@ class Slide(Figure):
                 top += 0.5 * s.title_size
 
         bottom = float(pad)
+        fsize = max(12.0, round(0.65 * float(s.body_size) * dim_scale, 1))
         if footer:
-            fsize = max(12, round(0.65 * s.body_size, 1))
             self.addText(
                 footer,
                 pad,
@@ -552,7 +558,9 @@ class Slide(Figure):
                 anchor="start",
                 baseline="middle",
             )
-            bottom = max(bottom, 0.9 * pad + fsize)
+            bottom = max(bottom, round(0.9 * float(pad) + fsize, 2))
+        elif show_slide_number is True or _reserve_footer:
+            bottom = max(bottom, round(0.9 * float(pad) + fsize, 2))
 
         self._initGrid(top, rows, cols, ws, hs, pad, width_ratios, height_ratios, bottom=bottom)
 
@@ -591,8 +599,10 @@ class Slide(Figure):
             if show_num and idx is not None:
                 total = self._deck._activeSlideCount()
                 s = self.slide_style
-                pad = float(s.padding)
-                fsize = max(12.0, round(0.65 * float(s.body_size), 1))
+                pad = float(getattr(self, "_effective_pad", s.padding))
+                short_dim = float(min(self.height, self.width))
+                d_scale = (short_dim / 720.0) if (short_dim < 680.0 or short_dim > 820.0) else 1.0
+                fsize = max(12.0, round(0.65 * float(s.body_size) * d_scale, 1))
                 font = self.default_font or DEFAULT_FONT
                 fonts.add(font)
                 font_esc = xml_escape(get_font(font).css_family(), {'"': "&quot;"})
@@ -1527,7 +1537,7 @@ _DECK_CSS = """
 [hidden] { display: none !important; }
 html, body { height: 100%; margin: 0; font-family: var(--sf-font); background: var(--stage); color: var(--fg); overflow: hidden; }
 body { display: flex; flex-direction: column; }
-.sf-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 18px 24px; container-type: size; overflow: hidden; }
+.sf-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; padding: clamp(10px, 2vmin, 28px) clamp(12px, 2.5vmin, 36px); container-type: size; overflow: hidden; }
 .sf-deck { width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
 .sf-slide { display: none; flex-direction: column; align-items: center; margin: 0; }
 .sf-deck:not(.sf-grid) .sf-slide.sf-active { display: flex; width: 100%; max-width: calc((100vh - 86px) * var(--w) / var(--h)); }
@@ -1568,7 +1578,7 @@ body { display: flex; flex-direction: column; }
 
 /* Clean-stage mode (H key): hides bottom chrome even in windowed screen sharing */
 body.sf-clean .sf-bar { display: none !important; }
-body.sf-clean .sf-stage:not(.sf-grid-stage) { padding: 10px 14px; }
+body.sf-clean .sf-stage:not(.sf-grid-stage) { padding: clamp(6px, 1.1vmin, 16px) clamp(8px, 1.4vmin, 20px); }
 body.sf-clean .sf-deck:not(.sf-grid) .sf-slide.sf-active { max-width: calc((100vh - 20px) * var(--w) / var(--h)); }
 @supports (width: 100cqw) {
   body.sf-clean .sf-deck:not(.sf-grid) .sf-slide.sf-active { max-width: none; width: min(100cqw, calc(100cqh * var(--w) / var(--h))); }
@@ -2463,6 +2473,7 @@ class Presentation:
         self.subtitle = subtitle
         self.height = height
         self.width = width
+        self._custom_style_padding: bool = isinstance(style, SlideStyle)
         self.style = _resolve_style(style, theme, font=font)
         self.footer = footer
         self.slide_numbers = bool(slide_numbers)
@@ -2599,6 +2610,8 @@ class Presentation:
             numbering=self.numbering,
             math=self.math,
             executables=self.executables,
+            _reserve_footer=bool(foot or self.slide_numbers),
+            _custom_style_padding=isinstance(style, SlideStyle) or self._custom_style_padding,
         )
         slide._deck = self
         self._slides.append((resolved_title, slide))
@@ -2773,6 +2786,8 @@ class Presentation:
             numbering=self.numbering,
             math=self.math,
             executables=self.executables,
+            _reserve_footer=bool(foot or self.slide_numbers),
+            _custom_style_padding=isinstance(style, SlideStyle) or self._custom_style_padding,
         )
         slide._deck = self
         if current_section is True:
@@ -3077,6 +3092,7 @@ class Presentation:
 
         s = self._slideStyle(style, theme, font)
         foot = self.footer if footer is None else (footer or None)
+        eff_show_num = self.slide_numbers if show_slide_number is None else bool(show_slide_number)
         slide = Slide(
             self.height,
             self.width,
@@ -3097,6 +3113,8 @@ class Presentation:
             numbering=self.numbering,
             math=self.math,
             executables=self.executables,
+            _reserve_footer=bool(foot or eff_show_num),
+            _custom_style_padding=isinstance(style, SlideStyle) or self._custom_style_padding,
         )
         slide._deck = self
         slide._show_slide_number = show_slide_number
@@ -3298,6 +3316,8 @@ class Presentation:
                     numbering=self.numbering,
                     math=self.math,
                     executables=self.executables,
+                    _reserve_footer=bool(footer or self.slide_numbers),
+                    _custom_style_padding=self._custom_style_padding,
                 )
                 sl._deck = self
             self._drawBibPage(sl, card, page_nw, page_sz, page_entries)
@@ -3351,6 +3371,8 @@ class Presentation:
                 numbering=self.numbering,
                 math=self.math,
                 executables=self.executables,
+                _reserve_footer=bool(foot or self.slide_numbers),
+                _custom_style_padding=self._custom_style_padding,
             )
             first_auto._deck = self
             start_pos = len(render_slides)
@@ -3379,6 +3401,8 @@ class Presentation:
                     numbering=self.numbering,
                     math=self.math,
                     executables=self.executables,
+                    _reserve_footer=bool(foot or self.slide_numbers),
+                    _custom_style_padding=self._custom_style_padding,
                 )
                 first_paged._deck = self
                 built = self._buildBibliographySlides(

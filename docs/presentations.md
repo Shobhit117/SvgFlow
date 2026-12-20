@@ -73,6 +73,7 @@ optional header (`title`, `subtitle`, accent rule) above a `rows × cols` grid:
 | `s.subflow(row=0, col=0, ...)` | Create a `Flow` diagram sized to the grid cell(s) with its own local `(0, 0) .. (flow.width, flow.height)` coordinates (optional `caption=`, `label=`) |
 | `s.subcanvas(row=0, col=0, ...)` | Create a free-form `Canvas` sized to the grid cell(s) with its own local coordinates (optional `caption=`, `label=`) |
 | `s.placeCanvas(canvas, row=0, col=0, ...)` | Uniformly scale and center an already-built `Plot`, `Flow`, `Figure` or `Canvas` (drawn in its own coordinate system) inside a cell (optional `caption=`, `label=`) |
+| `s.addLegend(anchor="bottom" \| "right" \| "top", ...)` | Add one shared outside legend across all subplots on the slide while keeping the slide's outer `(height, width)` aspect ratio locked |
 | `s.addNotes(notes, append=True)` | Attach private speaker notes (or pass `notes=...` to `addSlide` / `addTitleSlide`) shown only in the detached Presenter Console (`P`) |
 
 `Figure` itself also supports `subflow`, `subcanvas` and `placeCanvas`, so

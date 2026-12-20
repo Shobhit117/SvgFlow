@@ -42,16 +42,46 @@ from .text_metrics import FontInput, FontSpec, get_font, register_font, resolve_
 
 _SYSTEM_FONT_STACK = 'system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif'
 
+_ReportMaxWidth = Literal["auto", "wide", "full"] | Number | str | None
+
+
+def _normalize_report_max_width(max_width: _ReportMaxWidth) -> str:
+    """Validate and normalize ``HtmlReport(..., max_width=...)`` into ``'auto'`` or a CSS ``max-width`` value."""
+    if max_width is None:
+        return "none"
+    if isinstance(max_width, bool):
+        raise TypeError("max_width must be 'auto', 'wide', 'full', None, a pixel number, or a CSS length string")
+    if isinstance(max_width, (int, float)):
+        val = float(max_width)
+        if val < 320:
+            raise ValueError("numeric max_width must be at least 320 (pixels)")
+        return f"{val:g}px"
+    if isinstance(max_width, str):
+        s = max_width.strip()
+        low = s.lower()
+        if low == "auto":
+            return "auto"
+        if low == "wide":
+            return "1680px"
+        if low in ("full", "none"):
+            return "none"
+        if not s or any(ch in s for ch in ";{}<>\"'\r\n"):
+            raise ValueError(f"invalid max_width CSS value {max_width!r}")
+        return s
+    raise TypeError("max_width must be 'auto', 'wide', 'full', None, a pixel number, or a CSS length string")
+
+
 _CSS = """
-:root { --sf-font: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; --fg:#1f2937; --muted:#6b7280; --line:#e5e7eb; --accent:#2563eb; --bg:#f8fafc; --card:#ffffff; }
+:root { --sf-font: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; --fg:#1f2937; --muted:#6b7280; --line:#e5e7eb; --accent:#2563eb; --bg:#f8fafc; --card:#ffffff; --sf-pad-x: clamp(18px, 3.6vw, 48px); }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; font-family: var(--sf-font); color: var(--fg); background: var(--bg); }
-header { padding: 20px 28px 8px; }
+.sf-shell { width: 100%; max-width: var(--sf-max-w, 1400px); margin: 0 auto; padding: 0 var(--sf-pad-x); }
+header { padding: 24px 0 10px; }
 h1 { margin: 0 0 4px; font-size: 1.6rem; font-weight: 650; }
-.sf-desc { margin: 4px 0 0; color: var(--muted); white-space: pre-line; }
+.sf-desc { margin: 4px 0 0; max-width: 106ch; color: var(--muted); white-space: pre-line; line-height: 1.5; }
 .sf-view > .sf-desc { margin: 2px 0 18px; }
-.sf-tabbar { display: flex; align-items: center; gap: 6px; padding: 8px 28px 0; border-bottom: 1px solid var(--line); }
+.sf-tabbar { display: flex; align-items: center; gap: 6px; padding: 8px 0 0; border-bottom: 1px solid var(--line); }
 .sf-tabs { flex: 1; min-width: 0; display: flex; flex-wrap: nowrap; gap: 4px; overflow-x: auto; scrollbar-width: none; margin-bottom: -1px; }
 .sf-tabs::-webkit-scrollbar { display: none; }
 .sf-tabs button { flex-shrink: 0; white-space: nowrap; font: inherit; padding: 8px 16px; border: 1px solid transparent; border-bottom-color: var(--line); border-radius: 8px 8px 0 0; background: none; color: var(--muted); cursor: pointer; }
@@ -61,13 +91,13 @@ h1 { margin: 0 0 4px; font-size: 1.6rem; font-weight: 650; }
 .sf-tab-arrow:hover:not(:disabled) { border-color: #94a3b8; }
 .sf-tab-arrow:disabled { color: #cbd5e1; cursor: default; }
 .sf-tab-jump { flex-shrink: 0; font: inherit; font-size: .86rem; height: 30px; margin-bottom: 4px; padding: 0 8px; max-width: 14rem; border: 1px solid #cbd5e1; border-radius: 6px; background: var(--card); color: var(--fg); cursor: pointer; }
-main { padding: 16px 28px 28px; }
-.sf-layout { display: flex; align-items: flex-start; min-width: 0; }
+main { padding: 18px 0 32px; }
+.sf-layout { display: flex; align-items: flex-start; gap: 28px; min-width: 0; }
 .sf-content { flex: 1; min-width: 0; }
 .sf-toc {
-  position: sticky; top: 14px; flex: 0 0 236px; width: 236px;
-  max-height: calc(100vh - 28px); overflow-y: auto;
-  margin: 16px 0 24px 24px; padding: 12px 10px 14px;
+  position: sticky; top: 16px; flex: 0 0 236px; width: 236px;
+  max-height: calc(100vh - 32px); overflow-y: auto;
+  margin: 18px 0 24px 0; padding: 12px 10px 14px;
   background: var(--card); border: 1px solid var(--line); border-radius: 10px;
   font-size: .85rem; line-height: 1.38; scrollbar-width: thin;
 }
@@ -75,7 +105,7 @@ main { padding: 16px 28px 28px; }
 .sf-toc-ttl { font-size: .75rem; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
 .sf-toc-close { font: inherit; font-size: .78rem; border: none; background: none; color: var(--muted); cursor: pointer; padding: 2px 5px; border-radius: 4px; line-height: 1; }
 .sf-toc-close:hover { color: var(--fg); background: #f1f5f9; }
-.sf-toc-open { font: inherit; font-size: .8rem; font-weight: 550; margin: 14px 28px 0; padding: 4px 11px; border: 1px solid #cbd5e1; border-radius: 6px; background: var(--card); color: var(--fg); cursor: pointer; }
+.sf-toc-open { font: inherit; font-size: .8rem; font-weight: 550; margin: 16px 0 0; padding: 4px 11px; border: 1px solid #cbd5e1; border-radius: 6px; background: var(--card); color: var(--fg); cursor: pointer; }
 .sf-toc-open:hover { border-color: #94a3b8; }
 .sf-toc-tab { font-size: .73rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); margin: 10px 6px 4px; }
 .sf-toc-tab:first-child { margin-top: 2px; }
@@ -91,8 +121,8 @@ main { padding: 16px 28px 28px; }
 .sf-toc-a.sf-toc-active { color: var(--accent); background: #eff6ff; border-left-color: var(--accent); font-weight: 600; }
 .sf-toc-num { color: var(--accent); font-variant-numeric: tabular-nums; flex-shrink: 0; font-size: .8em; font-weight: 600; }
 @media (max-width: 900px) {
-  .sf-layout { flex-direction: column; align-items: stretch; }
-  .sf-toc { position: static; flex: none; width: auto; max-height: 240px; margin: 14px 28px 0; }
+  .sf-layout { flex-direction: column; align-items: stretch; gap: 0; }
+  .sf-toc { position: static; flex: none; width: auto; max-height: 240px; margin: 14px 0 0; }
 }
 .sf-controls { display: flex; flex-wrap: wrap; gap: 15px 20px; align-items: flex-end; margin-bottom: 16px; }
 .sf-control { display: flex; flex-direction: column; gap: 5px; max-width: 100%; }
@@ -115,7 +145,7 @@ main { padding: 16px 28px 28px; }
 .sf-slider button:disabled { color: #cbd5e1; cursor: default; }
 .sf-status { color: var(--muted); font-size: .9rem; margin: 0 0 10px; }
 .sf-plots { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--sf-w)), 1fr)); }
-.sf-plots.sf-single { grid-template-columns: minmax(0, calc(var(--sf-w) * 1.4)); }
+.sf-plots.sf-single { grid-template-columns: minmax(0, max(106ch, calc(var(--sf-w) * 1.4))); }
 .sf-plot { position: relative; margin: 0; padding: 8px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
 .sf-plot svg { display: block; width: 100%; height: auto; }
 .sf-actions { position: absolute; top: 8px; right: 8px; display: flex; gap: 4px; opacity: 0; transition: opacity .15s; z-index: 2; }
@@ -128,11 +158,11 @@ main { padding: 16px 28px 28px; }
 .sf-sec-h3 { margin: 16px 0 6px; font-size: .98rem; font-weight: 620; color: var(--fg); }
 .sf-view > .sf-sec-h1:first-child, .sf-view > .sf-sec-h2:first-child { margin-top: 4px; }
 .sf-sec-num { color: var(--accent); margin-right: .45em; font-variant-numeric: tabular-nums; }
-.sf-prose { max-width: 78ch; line-height: 1.62; margin: 10px 0 14px; color: var(--fg); }
+.sf-prose { max-width: 106ch; line-height: 1.64; margin: 10px 0 14px; color: var(--fg); }
 .sf-prose p { margin: 0 0 10px; white-space: pre-line; }
 .sf-prose p:last-child { margin: 0; }
 .sf-math-disp { display: block; text-align: center; margin: .65em 0; overflow-x: auto; overflow-y: hidden; }
-.sf-eq-block { max-width: 82ch; margin: 16px 0 20px; padding: 12px 18px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+.sf-eq-block { max-width: 106ch; margin: 16px 0 20px; padding: 12px 18px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
 .sf-eq-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .sf-eq-body { flex: 1; min-width: 0; text-align: center; overflow-x: auto; overflow-y: hidden; display: flex; flex-direction: column; gap: 8px; }
 .sf-eq-body .katex-display { margin: .25em 0; }
@@ -168,13 +198,13 @@ main { padding: 16px 28px 28px; }
 .sf-ref:hover { border-bottom-color: var(--accent); }
 .sf-cite-grp { white-space: nowrap; font-variant-numeric: tabular-nums; }
 svg .sf-cite { cursor: pointer; fill: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
-.sf-bib { list-style: none; margin: 12px 0 22px; padding: 0; max-width: 84ch; display: flex; flex-direction: column; gap: 10px; }
+.sf-bib { list-style: none; margin: 12px 0 22px; padding: 0; max-width: 106ch; display: flex; flex-direction: column; gap: 10px; }
 .sf-bib-item { display: flex; align-items: baseline; gap: 12px; padding: 4px 8px; margin: 0 -8px; border-radius: 6px; line-height: 1.55; color: var(--fg); }
 .sf-bib-num { flex: 0 0 auto; min-width: 2.3rem; text-align: right; font-weight: 650; color: var(--accent); font-variant-numeric: tabular-nums; user-select: none; }
 .sf-bib-body { flex: 1; min-width: 0; word-break: break-word; }
 .sf-bib-url { display: inline-flex; align-items: center; gap: 3px; margin-left: 8px; font-size: .86em; color: var(--accent); text-decoration: none; border-bottom: 1px solid rgba(37,99,235,.32); word-break: break-all; }
 .sf-bib-url:hover { border-bottom-color: var(--accent); }
-.sf-doc-fig { max-width: min(100%, calc(var(--sf-w, 640px) * 1.4)); margin: 14px 0 18px; }
+.sf-doc-fig { max-width: min(100%, max(106ch, calc(var(--sf-w, 640px) * 1.4))); margin: 14px 0 18px; }
 .sf-svg-stage { position: relative; }
 .sf-fig-cap, .sf-tbl-cap { margin: 8px 4px 2px; font-size: .88rem; line-height: 1.45; color: var(--muted); text-align: center; }
 .sf-tbl-cap { margin: 0 4px 8px; text-align: left; }
@@ -203,7 +233,7 @@ svg .sf-cite { cursor: pointer; fill: var(--accent); text-decoration: underline;
 .sf-table tbody td { padding: var(--sf-tpad-y, 7px) var(--sf-tpad-x, 12px); white-space: pre-line; }
 @keyframes sfRefPulse { 0% { box-shadow: 0 0 0 3px rgba(37,99,235,.45); } 100% { box-shadow: 0 0 0 0 rgba(37,99,235,0); } }
 .sf-ref-flash { border-radius: 8px; animation: sfRefPulse 1.3s ease-out; }
-footer { padding: 0 28px 20px; color: var(--muted); font-size: .75rem; }
+footer { padding: 0 0 24px; color: var(--muted); font-size: .75rem; }
 """
 
 _JS = r"""
@@ -2047,12 +2077,14 @@ class HtmlReport:
         references_title: str = "References",
         references_tab: bool | Literal["auto"] = "auto",
         math: bool = True,
+        max_width: _ReportMaxWidth = "auto",
     ) -> None:
-        """Create an empty report with a page ``title``, optional ``description``, ``font``, ``numbering``, ``toc``, ``references`` and ``math``."""
+        """Create an empty report with a page ``title``, optional ``description``, ``font``, ``numbering``, ``toc``, ``references``, ``math`` and ``max_width``."""
         if toc != "auto" and not isinstance(toc, bool):
             raise ValueError("toc must be True, False or 'auto'")
         if references_tab != "auto" and not isinstance(references_tab, bool):
             raise ValueError("references_tab must be True, False or 'auto'")
+        norm_max_w = _normalize_report_max_width(max_width)
         self.title, self.description, self.footer = title, description, footer
         self.font: str | None = resolve_font(font)
         self.tooltips = bool(tooltips)
@@ -2063,6 +2095,7 @@ class HtmlReport:
         self.references_title = str(references_title)
         self.references_tab: bool | Literal["auto"] = references_tab
         self.math = bool(math)
+        self.max_width: str = norm_max_w
         self._refs = RefBook(self.numbering)
         self._tabs: list[_ReportTab] = []
         self._anchor_seq = 0
@@ -3080,6 +3113,50 @@ class HtmlReport:
             "tabs": tabs,
         }, fonts
 
+    def _resolveShellMaxWidth(self, payload: Mapping[str, Any]) -> str:
+        """Compute the outer CSS ``max-width`` for ``.sf-shell`` from report content when ``max_width='auto'``."""
+        if self.max_width != "auto":
+            return self.max_width
+        tabs = payload.get("tabs") or ()
+        has_toc_sec = False
+        content_w = 1040.0
+
+        def inspect_df_grid(obj: Mapping[str, Any]) -> None:
+            nonlocal content_w
+            pw = float(obj.get("plotWidth") or 640.0)
+            panels = obj.get("panels") or ()
+            if not panels:
+                return
+            dd = int(obj.get("dropdowns") or 0)
+            n_keys = len(obj.get("keys") or ())
+            cols = obj.get("columns")
+            is_multi_grid = (len(panels) > 1 and dd < n_keys) or (cols is not None and int(cols) >= 2)
+            if is_multi_grid:
+                eff_cols = int(cols) if cols is not None else (3 if (pw <= 460.0 and len(panels) >= 3) else 2)
+                if eff_cols >= 3:
+                    content_w = max(content_w, 1520.0)
+                else:
+                    content_w = max(content_w, min(1420.0, 2.0 * pw + 32.0))
+            else:
+                content_w = max(content_w, min(1320.0, pw))
+
+        for tab in tabs:
+            inspect_df_grid(tab)
+            for blk in tab.get("blocks") or ():
+                btype = blk.get("type")
+                if btype == "section" and not blk.get("no_toc"):
+                    has_toc_sec = True
+                elif btype == "svg":
+                    content_w = max(content_w, min(1360.0, float(blk.get("width") or 640.0)))
+                elif btype == "df_plots":
+                    inspect_df_grid(blk)
+
+        toc_active = (self.toc is True and has_toc_sec) or (self.toc == "auto" and has_toc_sec)
+        toc_extra = 264.0 if toc_active else 0.0
+        # 96px accounts for left + right outer shell padding (2 * 48px at desktop clamp ceiling).
+        shell_px = int(round(content_w + toc_extra + 96.0))
+        return f"{shell_px}px"
+
     def toHtml(self, *, compress: bool = True) -> str:
         """Return the complete HTML document as a string.
 
@@ -3094,11 +3171,13 @@ class HtmlReport:
             raise ValueError("the report is empty; call addTab, addSection, addFigure or addTable first")
         tex_sink: list[str] = []
         payload, fonts = self._payload(compress, tex_sink=tex_sink)
+        shell_max_w = html.escape(self._resolveShellMaxWidth(payload), quote=True)
         title = html.escape(self.title)
         desc = f'\n<p class="sf-desc">{self._formatHtmlWithRefs(self.description, tex_sink=tex_sink)}</p>' if self.description else ""
         footer = f"\n<footer>{html.escape(self.footer)}</footer>" if self.footer else ""
         safe_toc_title = html.escape(self.toc_title)
         body = (
+            f'<div class="sf-shell" style="--sf-max-w:{shell_max_w}">\n'
             f"<header>\n<h1>{title}</h1>{desc}\n</header>\n"
             '<nav class="sf-tabbar" id="sf-tabbar" hidden>'
             '<button type="button" class="sf-tab-arrow" id="sf-tab-left" title="Scroll tabs left" hidden>\u2039</button>'
@@ -3116,7 +3195,7 @@ class HtmlReport:
             f'<button type="button" class="sf-toc-open" id="sf-toc-open" hidden>\u2630 {safe_toc_title}</button>'
             '<main id="sf-main"></main>'
             "</div></div>"
-            f"{footer}"
+            f"{footer}\n</div>"
         )
         return build_html_page(
             self.title,

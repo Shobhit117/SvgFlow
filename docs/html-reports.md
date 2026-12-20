@@ -206,6 +206,14 @@ report.save("q4_report.html")
   `addSubsection`), while staying hidden on pure `DataFramePlots` dashboards.
   Pass `toc=True` to list sections across all tabs at once, `toc=False` to
   disable the sidebar, or `toc_title="..."` to rename its heading.
+- **Automatic centered page margins (`max_width="auto"`)**: `HtmlReport`
+  automatically centers its page shell with responsive horizontal padding and a
+  content-aware `max-width` computed from whether a sticky TOC sidebar, wide
+  figures, or multi-column `DataFramePlots` grids are present—aligning headings,
+  prose (`106ch`), equations, KPI cards, tables, and charts to a unified column.
+  Pass `max_width="wide"` (`1680px`), `max_width="full"` (full viewport width),
+  an integer pixel width (e.g. `max_width=1280`), or a CSS length string (e.g.
+  `"92vw"`).
 - **Bundled custom `.ttf` fonts**: pass `font="fonts/MyFont.ttf"` (or a
   registered font name from `register_font`, or a `{"regular": ..., "bold": ...}`
   dict) to `HtmlReport(..., font=...)` to bundle the font inline as a compressed

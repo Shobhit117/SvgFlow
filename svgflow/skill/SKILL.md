@@ -82,6 +82,7 @@ report = HtmlReport(
     auto_references=True,
     references_tab="auto",         # "auto" (dedicated References tab if >1 tabs; inline if 1 tab) | True | False
     math=True,                     # bundle KaTeX on-demand when $...$ / $$...$$ / \(...\) / \[...\] or addEquation is used
+    max_width="auto",              # "auto" (centered content-aware shell) | "wide" (1680px) | "full" | int (px)
 )
 ```
 - `report.addSection(title, *, level=1, label=None, numbered=None)` / `report.addSubsection(title, *, label=None)`

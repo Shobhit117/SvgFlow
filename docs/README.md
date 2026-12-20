@@ -31,9 +31,9 @@ flow edges. Read the guides below for each ingredient.
 | [Drawing and paths](drawing.md) | Shapes, layering, arrows, Bezier curves, arcs, gradients |
 | [Text and fonts](text-and-fonts.md) | Alignment, multiline labels, wrapping, font metrics and registration |
 | [Plotting](plotting.md) | Lines, scatter, bars, axes, ticks, legends, annotations and layout |
-| [Figures and subplots](figures.md) | Grids, spanning cells, ratios, common styles, cross-panel annotations |
-| [Interactive HTML reports](html-reports.md) | One plot per key combination of a table, hierarchical drop-downs, tabs, single-file output |
-| [HTML presentations](presentations.md) | Single-file SVG slide decks mixing bullets, plots and flow diagrams |
+| [Figures and subplots](figures.md) | Grids, spanning cells, ratios, automatic cell sizing, mixing `subplot` / `subflow` / `placeCanvas`, cross-panel annotations |
+| [Interactive HTML reports](html-reports.md) | `DataFramePlots` explorers (menus, grids, sliders) and `HtmlReport` documents (sections, TOC, KPIs, tables, KaTeX, tabs) |
+| [HTML presentations](presentations.md) | Slide grid anatomy, cell sizing, mixing bullets/tables/plots/flows, Beamer-style TOC, Presenter Console, PDF export |
 | [Flow diagrams](flow-diagrams.md) | Node shapes, styles, curved edges, ports, elbow routing and loops |
 | [Composition, LaTeX and export](composition-and-export.md) | Importing SVGs, math, external programs, PNG/PDF output |
 | [Recipes](recipes.md) | Data bands, grouped/stacked bars, thresholds, category labels, reusable assets |

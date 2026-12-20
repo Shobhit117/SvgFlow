@@ -95,7 +95,7 @@ captioned or labeled panels (`Figure 1: ...`).
 
 **Inherited drawing API:** all [Canvas methods](canvas.md), including text, paths, gradients, imports, `toSvg`, `save` and `export`. Inherited primitives use canvas coordinates.
 
-**Own methods/properties:** [cellBox](#figure-cellbox), [ref](#figure-ref), [subplot](#figure-subplot), [subflow](#figure-subflow), [subcanvas](#figure-subcanvas), [placeCanvas](#figure-placecanvas), [subplots](#figure-subplots), [plots](#figure-plots), [mapToFigure](#figure-maptofigure).
+**Own methods/properties:** [cellBox](#figure-cellbox), [addLegend](#figure-addlegend), [ref](#figure-ref), [subplot](#figure-subplot), [subflow](#figure-subflow), [subcanvas](#figure-subcanvas), [placeCanvas](#figure-placecanvas), [subplots](#figure-subplots), [plots](#figure-plots), [mapToFigure](#figure-maptofigure).
 
 <a id="figure-cellbox"></a>
 
@@ -113,6 +113,37 @@ Return `(x, y, width, height)` of a (possibly spanning) grid cell in figure coor
 | `col` | `required` | `int` |
 | `rowspan` | `1` | `int` |
 | `colspan` | `1` | `int` |
+
+[Source](../../svgflow/canvas.py)
+
+<a id="figure-addlegend"></a>
+
+## Figure.addLegend
+
+```python
+Figure.addLegend(anchor: Literal['right', 'outside-right', 'bottom', 'outside-bottom', 'top', 'outside-top'] | None='right', text_size: Number | None=None, text_color: Color | None=None, marker_scale: Number=1, box_color: Color | None=None, box_border_color: Color | None=None, box_opacity: Number=0.92, position: Point | None=None, *, columns: int | None=None, title: str | None=None, pad: Number=14) -> None
+```
+
+Add one shared legend for all subplots in an outside `"right"` / `"bottom"` / `"top"` panel.
+
+Deduplicates series entries by label across all `Plot` panels in
+this figure, recalculates the figure's `width` and/or `height`, and
+wires interactive click-to-toggle / hover-highlight / solo across every
+subplot simultaneously in `HtmlReport` and `Presentation`.
+
+| Parameter | Default | Type / calling convention |
+| --- | --- | --- |
+| `anchor` | `'right'` | `Literal['right', 'outside-right', 'bottom', 'outside-bottom', 'top', 'outside-top'] \| None` |
+| `text_size` | `None` | `Number \| None` |
+| `text_color` | `None` | `Color \| None` |
+| `marker_scale` | `1` | `Number` |
+| `box_color` | `None` | `Color \| None` |
+| `box_border_color` | `None` | `Color \| None` |
+| `box_opacity` | `0.92` | `Number` |
+| `position` | `None` | `Point \| None` |
+| `columns` | `None` | `int \| None (keyword-only)` |
+| `title` | `None` | `str \| None (keyword-only)` |
+| `pad` | `14` | `Number (keyword-only)` |
 
 [Source](../../svgflow/canvas.py)
 
@@ -137,7 +168,7 @@ Return resolved reference text (e.g. `'Figure 1'`) or a forward `'{ref:label}'` 
 ## Figure.subplot
 
 ```python
-Figure.subplot(row: int=0, col: int=0, rowspan: int=1, colspan: int=1, *, x_range: Point=(0, 1), y_range: Point=(0, 1), origin: Point | Literal['auto'] | None='auto', margins: Point | Literal['auto'] | None='auto', style: PlotStyle | None=None, font: FontInput | None=None, extra_margins: Sequence[Number]=(0, 0, 0, 0), tooltips: bool | None=None, caption: str | None=None, label: str | None=None, numbered: bool | None=None) -> Plot
+Figure.subplot(row: int=0, col: int=0, rowspan: int=1, colspan: int=1, *, x_range: Point=(0, 1), y_range: Point=(0, 1), origin: Point | Literal['auto'] | None='auto', margins: Point | Literal['auto'] | None='auto', style: PlotStyle | None=None, font: FontInput | None=None, extra_margins: Sequence[Number]=(0, 0, 0, 0), xformat: Any=None, yformat: Any=None, tooltips: bool | None=None, caption: str | None=None, label: str | None=None, numbered: bool | None=None) -> Plot
 ```
 
 Create a `Plot` occupying the given grid cell(s) and return it.
@@ -166,6 +197,8 @@ drawing on the returned Plot is reflected in subsequent figure saves.
 | `style` | `None` | `PlotStyle \| None (keyword-only)` |
 | `font` | `None` | `FontInput \| None (keyword-only)` |
 | `extra_margins` | `(0, 0, 0, 0)` | `Sequence[Number] (keyword-only)` |
+| `xformat` | `None` | `Any (keyword-only)` |
+| `yformat` | `None` | `Any (keyword-only)` |
 | `tooltips` | `None` | `bool \| None (keyword-only)` |
 | `caption` | `None` | `str \| None (keyword-only)` |
 | `label` | `None` | `str \| None (keyword-only)` |

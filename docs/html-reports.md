@@ -1,240 +1,442 @@
-# Interactive HTML reports from tables
+# Interactive HTML reports and dashboards
 
-[Documentation home](README.md)
+[Documentation home](README.md) · [API reference](api/report.md)
 
-`DataFramePlots` turns a table into one plot per unique combination of its
-*key* columns. `HtmlReport` writes those plots into **one self-contained HTML
-file**: SVGs, data, CSS and JavaScript are all inline, with no CDN, external
-fonts, or extra files. You can e-mail the page, archive it, or open it offline.
+SvgFlow builds interactive analytical reports and plot explorers that save as
+**one self-contained `.html` file**: vector SVGs, data, CSS, JavaScript, custom
+fonts, and optional KaTeX math assets are all embedded inline with **no web
+server, no CDN requests, and no extra files**. You can e-mail the file, attach
+it to a ticket, archive it, or open it completely offline.
+
+Two classes work together depending on what you are building:
+
+| Class | When to use it |
+| --- | --- |
+| `DataFramePlots` | Turn a table (plain Python dicts/lists, pandas `DataFrame`, or polars `DataFrame`—no pandas install required) into an interactive chart explorer with one plot per unique combination of grouping `keys`, navigated by cascading drop-downs, numeric sliders, or side-by-side comparison grids. |
+| `HtmlReport` | Build a complete analytical document or multi-tab dashboard combining numbered sections (with a sticky left-sidebar Table of Contents), executive KPI cards, prose, KaTeX equations, sortable/searchable HTML tables, static `Plot` / `Figure` / `Flow` diagrams, and inline or tabbed `DataFramePlots` explorers. |
+
+---
+
+## Part 1: Interactive plot explorers (`DataFramePlots`)
+
+### Your first interactive dashboard
+
+Save the script below as `first_report.py` and run it with Python. It needs only
+Python and NumPy (if you use pandas or polars, pass your `DataFrame` directly in
+place of `sales`):
+
+```python
+from svgflow import DataFramePlots
+
+# Any table format works: pandas/polars DataFrame, {col: list} dict, or list of row dicts
+sales = {
+    "region":  ["Asia", "Asia", "Asia", "Asia", "Europe", "Europe", "Europe", "Europe"],
+    "product": ["Widget", "Widget", "Gadget", "Gadget", "Widget", "Widget", "Gizmo", "Gizmo"],
+    "quarter": ["Q1", "Q2", "Q1", "Q2", "Q1", "Q2", "Q1", "Q2"],
+    "revenue": [120, 148, 85, 96, 160, 175, 110, 134],
+    "target":  [115, 140, 90, 95, 150, 170, 105, 125],
+}
+
+plots = DataFramePlots(
+    sales,
+    keys=["region", "product"],     # grouping hierarchy -> cascading drop-down menus
+    x="quarter",                    # numbers, datetime/date objects, or category strings
+    y=["revenue", "target"],        # one series per column
+    ylabel="Revenue ($k)",
+    sharey=True,                    # keep the same y-axis range across every selection
+    theme="ocean",
+)
+plots.save("sales.html", title="Regional Sales Explorer")   # single-tab shortcut
+```
+
+Open `sales.html` in a browser to explore what `DataFramePlots` builds
+automatically:
+
+- **Cascading menus**: `keys=["region", "product"]` creates one drop-down per
+  key column, in order. Picking `region = "Asia"` filters the `product` menu to
+  only `"Widget"` and `"Gadget"`, whereas `"Europe"` offers `"Widget"` and
+  `"Gizmo"`. Click the `‹` and `›` buttons beside any menu to step through its
+  values.
+- **Deep-linkable URL state**: the active selection is synced to the URL hash
+  (`sales.html#region=Europe&product=Gizmo`), so sharing a link opens the report
+  at that exact chart.
+- **Hover tooltips, comparison crosshairs & interactive legends**: moving the
+  cursor over a line or step plot snaps a vertical crosshair to the nearest `x`
+  and compares **all visible series at that `x`** in one card. Hovering a legend
+  item highlights that series, clicking hides/shows it, and double-clicking
+  (`Alt`-clicking) solos it.
+- **Zoom lightbox & one-click export**: hovering any plot card reveals quick
+  actions to **expand & pan/zoom** (`⤢`, or double-click the chart), **copy as
+  high-DPI PNG** (`⧉ PNG`), **download PNG** (`⤓ PNG`), or **download standalone
+  vector SVG** (`⤓ SVG`).
+
+### Wide tables vs. long-form ("tidy") tables
+
+Tabular data usually arrives in one of two shapes, and `DataFramePlots` supports
+both directly:
+
+1. **Wide tables (one column per series)** — pass a list of column names to `y`:
+
+```python
+DataFramePlots(df, keys=["region"], x="month", y=["actual", "forecast", "target"])
+```
+
+2. **Long-form / tidy tables (a column names each series)** — pass a single
+   value column to `y` and the series-grouping column to `hue=` (or alias
+   `series=`). Different series do **not** need to share identical `x` points,
+   and you can optionally add `style=` (or `style_col=`) to encode a second
+   grouping dimension via line dashes and markers:
+
+```python
+DataFramePlots(
+    tidy_df,
+    keys=["region", "sku"],
+    x="lead_time_days",
+    y="fill_rate",
+    hue="policy",               # one colored curve per policy
+    style="policy_family",      # solid vs. dashed / distinct markers by family
+)
+```
+
+### Controlling menus vs. side-by-side grids (`dropdowns`, `columns`, `sharey`)
+
+By default, every column in `keys` gets a menu (`dropdowns=len(keys)`), showing
+**one plot at a time**. Lowering `dropdowns=m` assigns menus to only the **first
+`m` keys** and displays **all combinations of the remaining keys side by side**
+in a responsive grid:
+
+```python
+DataFramePlots(
+    sales_df,
+    keys=["region", "product", "channel"],
+    x="month",
+    y=["revenue", "target"],
+    dropdowns=2,        # menus for "region" and "product"; all "channel" values shown side by side
+    columns=2,          # fixed 2-column grid (omit to auto-fit as many columns as the window allows)
+    sharey=True,        # lock y-axis scale across panels so visual height comparisons are honest
+    width=520,          # keyword-only SVG width & height (in px) of each individual panel
+    height=340,
+)
+```
+
+- Notice that each panel's title automatically defaults to the key values **not**
+  shown in the menus (here, the `channel` name). Override with `title=""`, a
+  format string like `title="{product} — {channel}"`, or `title=lambda k: ...`.
+- Pass `dropdowns=0` to hide menus completely and tile every group on the page
+  at once, or pass `keys=()` when your table represents a single chart with no
+  grouping columns.
+
+### Slider bars for numeric parameter sweeps (`sliders`)
+
+When one or more controlled key columns represent numerical parameters—such as
+`horizon` in `[7, 14, 21, 28]` or `alpha` in `[0.1, 0.2, ..., 0.9]`—pass
+`sliders=True` (converts all numeric controlled keys into draggable slider bars
+while keeping string keys as drop-downs) or `sliders=["horizon", "alpha"]` to
+choose specific columns:
+
+```python
+import numpy as np
+from svgflow import DataFramePlots
+
+t = np.linspace(0, 8, 80)
+sweep = {"waveform": [], "damping": [], "freq": [], "t": [], "signal": []}
+for wave in ["Cosine", "Modulated"]:
+    for d in [0.0, 0.15, 0.3, 0.5]:
+        for f in [1, 2, 3]:
+            y = np.exp(-d * t) * np.cos(f * t) * (0.7 + 0.3 * np.cos(2.5 * f * t) if wave == "Modulated" else 1.0)
+            n = len(t)
+            sweep["waveform"].extend([wave] * n)
+            sweep["damping"].extend([d] * n)
+            sweep["freq"].extend([f] * n)
+            sweep["t"].extend(t)
+            sweep["signal"].extend(np.round(y, 4))
+
+DataFramePlots(
+    sweep,
+    keys=["waveform", "damping", "freq"],   # "waveform" -> drop-down; "damping" & "freq" -> sliders
+    x="t",
+    y="signal",
+    sliders=True,
+    y_range=(-1.1, 1.1),                    # fixed y-range makes curve morphing clear while dragging
+    theme="ocean",
+).save("parameter_sweep.html", title="Damped Oscillation Explorer")
+```
+
+Each slider steps through the values available under the active parent selection,
+displays a live numeric readout badge, and updates the chart continuously as you
+drag (or click `‹` / `›`).
+
+### Chart kinds, range bars, reference lines, and tooltip formatting
+
+`DataFramePlots` covers common analytical chart patterns declaratively without
+writing per-panel plotting loops:
+
+```python
+# 1. Floating / range bars (e.g. weekly [p10, p90] quantile bands) + horizontal target line
+DataFramePlots(
+    bands_df,
+    keys=["region", "sku"],
+    x="week",
+    y="instock_p90",
+    y_start="instock_p10",                      # column name, scalar baseline, or per-series list
+    kind="bar",                                 # "line" | "line+markers" | "scatter" | "step" | "bar" | "bubble"
+    hline=(0.95, "95% SLA", "#c2410c"),         # also vline=..., abline=True (y = x diagonal)
+    yformat="{:.0%}",                           # formats both y-axis ticks and hover tooltips
+    labels={"instock_p90": "Instock P10–P90", "week": "ISO Week"},
+    tooltips=["orders", "stockout_days"],       # append extra table columns to the hover card
+)
+
+# 2. Custom tooltip format string (uses any column + {x}, {y}, {y_start}, {x_label}, {y_label}, {series})
+DataFramePlots(
+    sales,
+    keys=["region", "product"],
+    x="quarter",
+    y=["revenue", "target"],
+    tooltips="{series} ({x_label}): ${y:,.1f}k",
+)
+```
+
+Missing `y` values (`None`, `NaN`, `NaT`) leave clean gaps in lines rather than
+dropping to zero; missing key values appear in menus as `(missing)`. Pass
+`tooltips=False` on `DataFramePlots` (for one explorer) or on `HtmlReport` (for
+the entire report) to disable hover cards.
+
+### Custom multi-panel charts per key group (`render=`)
+
+When you need a chart layout beyond a single `Plot`—for instance, pairing a
+trajectory plot on the left with a histogram or `Flow` diagram on the right for
+every `(model, dataset)` selection—pass `render=callable(key_dict, rows_dict)`:
+
+- `key_dict` maps each key column to the active group's value (e.g.
+  `{"model": "large", "dataset": "cifar"}`).
+- `rows_dict` maps **every** column in your table to the list of values belonging
+  to that group.
+- Return any `Plot`, `Figure`, `Flow`, or `Canvas` (remembering SvgFlow's
+  `Figure(height, width, rows=..., cols=...)` convention; see
+  [Figures and subplots](figures.md) for how `fig.subplot()` and `fig.subflow()`
+  size child panels automatically to grid cells):
+
+```python
+from svgflow import DataFramePlots, Figure, PlotStyle
+
+def custom_panel(key, rows):
+    fig = Figure(320, 760, rows=1, cols=2, style=PlotStyle.scaled(12),
+                 title=f"{key['model']} on {key['dataset']}", background="white")
+
+    # Left cell (row=0, col=0): loss curve
+    left = fig.subplot(0, 0, x_range=(0, 50), y_range=(0, 2.5))
+    left.easyAxes(directed=False, grid=True)
+    left.addPlot(rows["epoch"], rows["loss"], thickness=2.2)
+    left.addAxisLabels("Epoch", "Loss")
+
+    # Right cell (row=0, col=1): accuracy curve
+    right = fig.subplot(0, 1, x_range=(0, 50), y_range=(0, 1.0))
+    right.easyAxes(directed=False, grid=True)
+    right.addPlot(rows["epoch"], rows["accuracy"], color="teal", thickness=2.2)
+    right.addAxisLabels("Epoch", "Accuracy")
+    return fig
+
+DataFramePlots(runs_df, keys=["model", "dataset"], render=custom_panel).save("runs.html")
+```
+
+### `DataFramePlots` options at a glance
+
+| Option | Meaning |
+| --- | --- |
+| `keys`, `x`, `y` | Grouping column(s) (`str`, list of `str`, or `()` for a single plot), x column, and y column(s) |
+| `hue` / `series`, `style` | Long-form series grouping column (`hue="policy"`), plus optional `style="family"` (`style_col=`) for automatic dash/marker encoding (or a `PlotStyle` instance) |
+| `kind`, `stacked`, `y_start` | `"line"` (default), `"line+markers"`, `"scatter"`, `"step"`, `"bar"` (grouped by default, `stacked=True`, or `y_start=` for floating bars), or `"bubble"` (with `size="col"`, `size_range=(4.5, 22.0)`) |
+| `dropdowns`, `sliders`, `columns` | `dropdowns=m` puts menus on the first `m` keys and tiles the rest (`columns=` fixes grid column count); `sliders=True` or `["col", ...]` uses slider bars for numeric keys |
+| `sharex`, `sharey`, `x_range`, `y_range` | Share common axis limits across all groups, or set explicit `(lo, hi)` bounds |
+| `hline`, `vline`, `abline` / `diagonal` | Reference lines: scalar, `(val, "Label"[, "#color"])`, or list of specs; `abline=True` draws `y = x` (or pass `(slope, intercept)`) |
+| `xformat`, `yformat`, `labels` | Format strings/callables (e.g. `yformat="{:.1%}"`, `"${:,.0f}"`) and `{"raw_name": "Display Name"}` mapping (`label_map=`) for axes, legends, ticks, and menus |
+| `width`, `height`, `theme`, `font`, `background` | Keyword-only panel pixel dimensions (default `640 × 400`), palette/slide theme name (including dark `"midnight"`, `"carbon"`, `"dracula"`), custom `.ttf`/`.otf`/`.woff` font, and background fill |
+| `colors`, `thickness`, `marker_scale`, `grid` | Series color list override, stroke width, marker size multiplier, and gridline toggle |
+| `legend`, `legend_columns`, `legend_title` | `"auto"` (collision-avoiding inside plot), compass `"NE"`..`"SW"`, outside `"right"` / `"bottom"` / `"top"`, or `None` |
+| `title`, `xlabel`, `ylabel` | Panel title (`None` = unshown keys, `""`, `"{region}"`, or callable) and axis labels (`""` omits) |
+| `sort_keys`, `sort_x`, `tooltips` | Sort menu items / x values; `tooltips=True \| False \| ["col", ...] \| "{series}: {y:.2f}" \| callable` |
+| `name`, `description`, `render` | Default tab label, short banner text above controls, and `render(key_dict, rows) -> Canvas` custom builder |
+
+---
+
+## Part 2: Structured analytical documents & multi-tab reports (`HtmlReport`)
+
+While `plots.save("...")` is convenient for a quick single-table explorer,
+`HtmlReport` lets you compose publication-style narrative reports—combining
+executive KPI cards, sections with an automatic sticky Table of Contents, prose,
+equations, sortable HTML tables, static diagrams, and interactive
+`DataFramePlots` blocks in one page or across multiple tabs.
+
+### Building a narrative single-page report
+
+Run the complete example below to generate a self-contained report mixing every
+core document block:
+
+```python
+from svgflow import DataFramePlots, Flow, FlowStyle, HtmlReport
+
+report = HtmlReport(
+    "Q4 Forecasting & Inventory Report",
+    description="Executive rollup, pipeline architecture, and regional trajectories",
+    numbering="section",          # numbers sections (1, 1.1), Figure 1.1, Table 1.1, Eq. (1.1)
+    toc="auto",                   # sticky left-sidebar Table of Contents appears automatically
+)
+
+# 1. Section + executive KPI summary cards
+report.addSection("Executive Summary", label="sec:exec")
+report.addKpis([
+    ("735", "Active SKUs"),
+    ("97.4%", "Aggregate Fill Rate", "+1.2 pp vs. baseline", "positive"),
+    ("-18.4%", "Safety Stock Buffer", "$235K annual savings", "positive"),
+])
+report.addText(
+    "The nightly pipeline in {ref:fig:pipe} drives the hub metrics summarized in "
+    "{ref:tbl:hubs} and the interactive trajectory explorer in {ref:fig:explorer}."
+)
+
+# 2. Static SVG figure (Flow, Plot, Figure, Canvas, or raster image path/array)
+flow = Flow(130, 660, style=FlowStyle.theme("ocean", text_size=14), background="white")
+flow.addRow([
+    ("ord", "Order Log", "365-day trailing history"),
+    ("pmf", "Demand PMF", "Zero-inflated discrete fit"),
+    ("rop", "Reorder Policy", "Exact p95 target quantile"),
+])
+report.addFigure(flow, caption="Nightly replenishment pipeline.", label="fig:pipe")
+
+# 3. Sortable native HTML table with one-click Copy TSV & Download CSV
+report.addSection("Regional Breakdown", label="sec:results")
+report.addSubsection("Hub Service Table")
+report.addTable(
+    {
+        "Hub": ["Central", "Coastal", "Total"],
+        "SKUs": [420, 315, 735],
+        "Fill Rate": [0.981, 0.964, 0.974],
+        "Annual Savings": [140000, 95000, 235000],
+    },
+    caption="Service level by hub (produced by {ref:fig:pipe}).",
+    label="tbl:hubs",
+    lines="booktabs",
+    formats={"Fill Rate": "{:.1%}", "Annual Savings": "${:,.0f}"},
+    bold_rows=[-1],
+)
+
+# 4. Embed an interactive DataFramePlots explorer directly inline inside a section!
+report.addSubsection("Interactive Trajectory Explorer")
+weekly = {
+    "hub": ["Central"] * 4 + ["Coastal"] * 4,
+    "week": [1, 2, 3, 4, 1, 2, 3, 4],
+    "actual": [118, 132, 125, 141, 88, 95, 104, 92],
+    "forecast": [120, 128, 129, 138, 90, 93, 99, 94],
+}
+explorer = DataFramePlots(weekly, keys="hub", x="week", y=["actual", "forecast"],
+                          kind="line+markers", sharey=True, theme="ocean", height=320, width=620)
+report.addFigure(explorer, caption="Weekly demand vs. forecast by hub.", label="fig:explorer")
+
+report.save("q4_report.html")
+```
+
+Key layout behaviors to know when composing a report:
+
+- **Figure sizing and alignment**: when you pass a `Plot`, `Figure`, `Flow`, or
+  `Canvas` to `report.addFigure(fig, ...)`, it displays at its canvas `width`
+  (scaling down responsively on narrow screens) unless you pass an explicit
+  `width=720` pixel override. Raster images (file paths, bytes, NumPy arrays,
+  PIL images) are base64-inlined into an SVG frame so they get the same zoom
+  lightbox and PNG/SVG toolbar. Set horizontal alignment report-wide with
+  `HtmlReport(..., figure_align="center", table_align="center")` or per item
+  with `addFigure(..., align="center")` and `addTable(..., position="center")`
+  (`align=` on `addTable` controls per-column cell text alignment).
+- **Page width and sticky sidebar TOC**: `HtmlReport(..., toc="auto")` shows a
+  collapsible sticky left-sidebar Table of Contents (with live ScrollSpy
+  highlighting as you scroll) whenever the active view has sections, and stays
+  hidden on pure `DataFramePlots` dashboards (`toc=True` lists sections across
+  all tabs; `toc=False` disables it). `max_width="auto"` centers the page shell
+  with a content-aware width adapted to sidebars and multi-column plot grids
+  (pass `max_width="wide"`, `"full"`, an integer pixel width like `1280`, or
+  `"92vw"` to customize).
+- **Interactive HTML tables (`report.addTable`)**: shares `TableStyle` and
+  `lines="booktabs" | "horizontal" | "grid" | "outer" | "none"` with
+  `Canvas.addTable` and `Slide.addTable`, while rendering a native `<table>`
+  with click-to-sort column headers (`sortable=True`), automatic live row search
+  on tables with 15+ rows (`searchable="auto" | True | False`), optional sticky
+  scrolling (`max_height=420`), and one-click `⧉ Copy` (Excel/Sheets TSV) and
+  `⤓ CSV` export buttons.
+
+### Organizing multi-tab reports (`report.addTab`)
+
+When a report spans multiple datasets or separates an executive narrative from
+deep-dive explorers, call `report.addTab(...)`. There are **two ways** to add a
+tab:
+
+1. **Dedicated `DataFramePlots` explorer tab** — pass a `DataFramePlots` object
+   as the first argument: `report.addTab(plots, name="Sales Explorer")`.
+2. **Narrative document tab** — call `report.addTab(name="Executive Summary")`
+   with *no* `plots` argument. That tab becomes the active tab, and every
+   subsequent `addSection`, `addKpis`, `addText`, `addTable`, `addFigure`, or
+   `addEquation` call appends into it until the next `addTab(...)` call:
 
 ```python
 from svgflow import DataFramePlots, HtmlReport
 
-plots = DataFramePlots(
-    df,                                   # pandas/polars DataFrame, dict of columns or list of row dicts
-    keys=["region", "product", "channel"],  # menu hierarchy, in order
-    x="month",                            # numbers, dates/datetimes or categories
-    y=["revenue", "target"],              # one series per column
-)
-plots.save("sales.html", title="Sales dashboard")   # single-tab shortcut
-```
+sales = {
+    "region":  ["Asia", "Asia", "Europe", "Europe"],
+    "product": ["Widget", "Widget", "Widget", "Widget"],
+    "quarter": ["Q1", "Q2", "Q1", "Q2"],
+    "revenue": [120, 148, 160, 175],
+    "target":  [115, 140, 150, 170],
+}
 
-## How the menus work
+report = HtmlReport("Quarterly Review", numbering="flat")
 
-The page has one drop-down per key column. The menus are hierarchical: after
-you pick `region = "Asia"`, the `product` menu lists only products that exist
-for Asia, and so on. The plot changes as soon as you pick a value. The â€¹ â€º
-buttons step through the values of a menu.
-
-`dropdowns=m` gives menus to the first `m` keys only. The page then shows every
-plot that matches the current selection, one for each combination of the
-remaining keys:
-
-```python
-DataFramePlots(df, keys=["region", "product", "channel"], x="month", y="revenue",
-               dropdowns=2,        # menus for region and product
-               sharey=True,        # same y range everywhere, which makes comparing easier
-               columns=2)          # fixed grid; omit to fit as many as the window allows
-```
-
-`dropdowns=0` shows every plot at once.
-
-### Slider bars for numeric parameters
-
-When some (or all) key columns represent numerical parameters—for example
-`a ∈ {0, 0.1, ..., 1.0}`, `b ∈ {1, 2, 3}`, `c ∈ {5, 10, 15, 20}`—pass
-`sliders=True` (converts every numeric controlled key into a slider bar while
-leaving string keys as drop-downs) or `sliders=["a", "b"]` to pick specific
-columns:
-
-```python
-DataFramePlots(
-    sweep_df,
-    keys=["waveform", "a", "b", "c"],   # "waveform" -> drop-down; a, b, c -> sliders
-    x="t",
-    y="signal",
-    sliders=True,
-    sharey=True,                         # fixed y-axis makes shape changes clear while dragging
-)
-```
-
-Each slider steps through that parameter's available values under the current
-parent selection, shows a live numeric readout badge, and updates the plot
-continuously as you drag (or click `‹` / `›`).
-
-The selection is stored in the URL fragment
-(`sales.html#region=Asia&product=Widget`), so a link can open the page at a
-specific plot. Hovering each plot card reveals quick actions to **expand &
-pan/zoom** (`⤢`, or double-click the plot), **copy as high-DPI PNG** (`⧉ PNG`),
-**download PNG** (`⤓ PNG`), or **download standalone SVG** (`⤓ SVG`).
-
-## Several tables: tabs
-
-```python
-report = HtmlReport("Quarterly review", description="Generated nightly")
-report.addTab(DataFramePlots(sales, keys=["region", "product"], x="month", y="revenue"), name="Sales")
-report.addTab(DataFramePlots(runs, keys=["model", "seed"], x="epoch", y=["loss", "accuracy"],
-                             dropdowns=1), name="Training")
-report.save("review.html")
-```
-
-The tab bar appears only when the report has more than one tab. It stays on a
-single row at any tab count: when tabs overflow horizontally (or when there are
-more than six tabs), `‹` / `›` scroll buttons, mouse-wheel horizontal
-scrolling, and a direct **Jump to tab** drop-down appear automatically.
-
-## Options
-
-| Option | Meaning |
-| --- | --- |
-| `kind` | `"line"` (default), `"scatter"`, `"line+markers"`, `"step"`, `"bar"` (grouped by default, `stacked=True` for stacked bars, or `y_start` for floating bars), or `"bubble"` (requires `size="col"`) |
-| `hue` / `series`, `style` | Long-form tidy DataFrame series grouping column (`hue="policy"` or `series="policy"`, without requiring shared `x` values), plus optional `style="policy_family"` (or `style_col=`) for automatic dashed/marker encoding |
-| `stacked` | `True` for stacked bars (`kind="bar"`) or stacked area plots (`kind` in `"line"`, `"line+markers"`, `"step"`) |
-| `y_start` | Lower/starting bar endpoint when `kind="bar"`: a column name (e.g. `"p10"`), a finite scalar baseline (e.g. `50.0`), or a per-series sequence `["lo_a", "lo_b"]` (allowing `None` for standard baseline series) |
-| `hline`, `vline`, `abline` / `diagonal` | Declarative reference lines: scalar coordinate (or `(val, "Label"[, "#color"])` tuple / list of specs) for `hline=` / `vline=`, and `abline=True` (`diagonal=True`) for a `y = x` calibration diagonal or `(slope, intercept)` |
-| `xformat`, `yformat`, `labels` / `label_map` | Tick and tooltip format strings/callables (e.g. `yformat="{:.1%}"`, `"${:,.0f}"`) and `{"snake_col_or_val": "Display Name"}` dictionary/callable |
-| `size`, `size_range` | Column controlling circle area when `kind="bubble"`, and `(r_min, r_max)` marker radius range (default `(4.5, 22.0)`) |
-| `sliders` | `False` (default), `True` (all numeric controlled keys get slider bars), or column name(s) `["a", "b"]` |
-| `width`, `height`, `theme`, `style`, `font` | SVG size, preset name (any `PlotStyle.themes()` or `SlideStyle.themes()`, including dark `"midnight"`, `"carbon"`, `"dracula"`), custom `PlotStyle`, or custom font (registered name, `.ttf`/`.otf`/`.woff` file path, or face dict) |
-| `title` | `None` = automatic (the keys the menus do not show), `""`, a format string such as `"{region}: {product}"`, or `callable(key_dict)` |
-| `xlabel`, `ylabel` | Axis labels; default to the (mapped) column names (pass `""` for none) |
-| `sharex`, `sharey`, `x_range`, `y_range` | Common or explicit axis ranges |
-| `colors`, `thickness`, `marker_scale`, `legend`, `legend_columns`, `legend_title`, `grid`, `background` | Appearance; `legend` defaults to `"auto"` (collision-avoiding inside the plot), or pass a compass anchor (`"NE"`, ...), outside panel `"right"` / `"bottom"` / `"top"`, or `None` |
-| `sort_keys`, `sort_x` | Sort menu values or keep table order; sort points by x |
-| `tooltips` | `True` (default: exact `x` and `y` values on hover), `False`, extra column name(s) `["orders", "note"]`, a format string `"{month}: ${revenue:,.2f}"`, or `callable(row_dict)` |
-| `name`, `description` | Tab label and a short text shown above the menus |
-| `render` | `render(key_dict, rows) -> Canvas` for fully custom panels |
-
-### Hover tooltips, crosshairs & interactive legends
-
-Data points, lines, steps, bars, box plots and Gantt charts display interactive
-hover tooltips automatically in `HtmlReport` (with zero external scripts). On
-line and step plots, moving the cursor anywhere inside the plot area snaps a
-vertical crosshair to the nearest `x` position and compares **all visible
-series at that `x`** in a single unified card. On multi-series plots, the
-legend is interactive as well: **hover** a legend item to highlight that
-series, **click** to hide/show it, or **double-click** (`Alt`-click) to solo
-it. Pass `tooltips=` to `DataFramePlots` to customize or disable tooltips:
-
-```python
-# Include extra table columns in the hover card:
-DataFramePlots(df, keys="region", x="month", y="revenue", tooltips=["orders", "note"])
-
-# Floating / range bars (e.g. [p10, p90] bands) without touching the x-axis:
-DataFramePlots(df, keys="sku", x="week", y="p90", y_start="p10", kind="bar")
-
-# Or format hover text explicitly (any table column + {x}, {y}, {y_start}, {x_label}, {y_label}, {y_start_label}, {series}):
-DataFramePlots(df, keys="region", x="month", y=["revenue", "target"],
-               tooltips="{series} ({x_label}): ${y:,.2f}")
-```
-
-Pass `tooltips=False` on `DataFramePlots` (for one tab) or `HtmlReport(..., tooltips=False)`
-(for the entire report) to turn hover tooltips off.
-
-Missing y values (`None`, `NaN`, `NaT`) leave gaps in lines. Missing key values
-show up in the menus as `(missing)`.
-
-### Custom panels
-
-`render` receives the key values and a dict of **all** columns, filtered to the
-rows of that group. It can return any `Canvas`, `Plot`, `Figure`, or `Flow`:
-
-```python
-def panel(key, rows):
-    fig = Figure(300, 640, rows=1, cols=2, title=f"{key['model']}", background="white")
-    ...
-    return fig
-
-DataFramePlots(df, keys=["model", "dataset"], render=panel)
-```
-
-## Tables, figures, captions, numbering & cross-references
-
-Beyond interactive `DataFramePlots` tabs, `HtmlReport` can combine numbered
-sections, prose paragraphs, static or interactive figures (including `Plot`,
-`Figure`, `Flow`, raster images, and `DataFramePlots`), and native HTML tables
-with automatic captions and clickable `{ref:label}` links:
-
-```python
-from svgflow import Flow, HtmlReport, TableStyle
-
-report = HtmlReport("Q4 Forecasting Report", numbering="flat")  # or numbering="section" / False
-
-report.addSection("Methodology", label="sec:method")
-report.addKpis([
-    ("735", "Active SKUs"),
-    ("97.4%", "Aggregate Fill Rate", "+1.2 pp vs baseline", "positive"),
-])
-report.addText("Pipeline {ref:fig:pipe} drives the regional metrics in {ref:tbl:hubs}.")
-
-flow = Flow(180, 520)
-flow.addNode("in", 120, 90, label="Orders")
-flow.addNode("out", 400, 90, label="Policy")
-flow.addEdge("in", "out", directed=True)
-report.addFigure(flow, caption="Order-to-policy pipeline.", label="fig:pipe")
-
-report.addSection("Results")
-report.addSubsection("Regional Breakdown")
+# Tab 1: Narrative executive summary
+report.addTab(name="Executive Summary", description="High-level KPIs and regional table")
+report.addSection("Overview")
+report.addText("Compare {ref:tbl:summary} with the full curves on the {ref:fig:sales} tab.")
 report.addTable(
-    {"Hub": ["Central", "Coastal", "Total"], "Fill Rate": [0.981, 0.964, 0.974], "SKUs": [420, 315, 735]},
-    caption="Service level by hub (compare {ref:fig:pipe}).",
-    label="tbl:hubs",
-    style=TableStyle(lines="booktabs"),
-    formats={"Fill Rate": "{:.1%}"},
-    bold_rows=[-1],
+    {"Region": ["Asia", "Europe"], "Revenue ($k)": [449, 579]},
+    caption="Total H1 revenue by region.",
+    label="tbl:summary",
+    lines="booktabs",
 )
-report.save("q4_report.html")
+
+# Tab 2: Dedicated DataFramePlots explorer
+sales_plots = DataFramePlots(sales, keys=["region", "product"], x="quarter",
+                             y=["revenue", "target"], sharey=True, theme="nord")
+report.addTab(
+    sales_plots,
+    name="Sales Explorer",
+    caption="Quarterly revenue vs. target explorer.",
+    label="fig:sales",
+)
+
+report.save("multi_tab_review.html")
 ```
 
-- **Native HTML tables**: `report.addTable(...)` shares the same `TableStyle`
-  and inline rule/color/padding customization as `Canvas.addTable()` and
-  `Slide.addTable()`, while rendering a real `<table>` with one-click
-  `⧉ Copy` (Excel/Sheets TSV) and `⤓ CSV` download buttons, live row filtering
-  on tables with 15+ rows (`searchable="auto" | True | False`), optional
-  `max_height=` scrolling with sticky headers, and click-to-sort column headers
-  (`sortable=True`).
-- **Unified counters & cross-references**: plots, flow diagrams, composite
-  figures, raster images, and interactive `DataFramePlots` added with
-  `report.addFigure(..., caption=..., label=...)` share the `Figure N` counter
-  (or `Figure S.N` when `numbering="section"`), while tables use `Table N`.
-  Both backward and forward `{ref:label}` references become clickable links
-  that scroll (and switch tabs if needed) to the referenced item.
-- **Sticky left-sidebar Table of Contents**: `HtmlReport(..., toc="auto")`
-  automatically displays a collapsible sticky left-sidebar TOC (with live
-  ScrollSpy highlighting as you scroll, and responsive stacking on narrow
-  screens) whenever the active view contains sections (`addSection` /
-  `addSubsection`), while staying hidden on pure `DataFramePlots` dashboards.
-  Pass `toc=True` to list sections across all tabs at once, `toc=False` to
-  disable the sidebar, or `toc_title="..."` to rename its heading.
-- **Automatic centered page margins (`max_width="auto"`)**: `HtmlReport`
-  automatically centers its page shell with responsive horizontal padding and a
-  content-aware `max-width` computed from whether a sticky TOC sidebar, wide
-  figures, or multi-column `DataFramePlots` grids are present—aligning headings,
-  prose, equations, KPI cards, tables, and charts across the full content column.
-  Pass `max_width="wide"` (`1680px`), `max_width="full"` (full viewport width),
-  an integer pixel width (e.g. `max_width=1280`), or a CSS length string (e.g.
-  `"92vw"`).
-- **Horizontal figure & table alignment (`"left"`, `"center"`, `"right"`)**:
-  set report-wide defaults via `HtmlReport(..., figure_align="center", table_align="center")`,
-  or override individual blocks via `report.addFigure(fig, align="center")`
-  (also works on `DataFramePlots` figures and `report.addTab(plots, align="center")`)
-  and `report.addTable(df, position="center")` (or `table_align="center"`,
-  keeping `align=...` for per-column cell text alignment).
-- **Bundled custom `.ttf` fonts**: pass `font="fonts/MyFont.ttf"` (or a
-  registered font name from `register_font`, or a `{"regular": ..., "bold": ...}`
-  dict) to `HtmlReport(..., font=...)` to bundle the font inline as a compressed
-  WOFF `@font-face` data URI inside the single `.html` file. Report headings,
-  prose, captions, TOC, controls, tooltips, native HTML tables, and any
-  `DataFramePlots` tabs without their own `font=` override automatically use it;
-  individual tables can also set `addTable(..., font=...)`. See
-  [Text and fonts](text-and-fonts.md#register-or-pass-custom-ttfotfwoff-fonts).
+- The tab bar stays hidden when a report has only one tab. On multi-tab reports,
+  tabs stay on a single clean row at any tab count—automatically adding `‹` / `›`
+  scroll buttons, horizontal mouse-wheel scrolling, and a **Jump to tab**
+  drop-down when tabs overflow or exceed six tabs.
+- Cross-references (`{ref:fig:sales}`, `{ref:tbl:summary}`) work **across
+  tabs**: clicking a reference in Tab 1 automatically switches to Tab 2 and
+  scrolls to the target figure or table.
 
-## Numbered IEEE references & citations (`{cite:key}`)
+---
 
-You can cite papers, books, datasets, or internal URLs without BibTeX files by
-registering plain strings (with an optional `url=`) via `addReference` /
-`addReferences` (or `HtmlReport(..., references={...})`) and citing them inline
-with `{cite:key}` (or `{cite:key1, key2}`):
+## Numbering, citations, KaTeX math, and custom fonts
+
+### Cross-references (`{ref:label}`) and IEEE citations (`{cite:key}`)
+
+- **Unified numbering**: `numbering="flat"` (default) numbers `Figure 1, 2, ...`
+  (shared across plots, composite figures, flow diagrams, raster images, and
+  `DataFramePlots`), `Table 1, 2, ...`, and equations `(1), (2), ...`;
+  `numbering="section"` uses section-prefixed `Figure 1.1`, `Table 2.1`,
+  `(1.1)`; `numbering=False` disables automatic number prefixes while keeping
+  captions (`numbered=False` overrides individual items). Both backward and
+  forward `{ref:label}` tokens resolve automatically.
+- **BibTeX-free IEEE `[1]` citations**: register plain-text references (with an
+  optional `url=`) via `report.addReference(key, text, url=...)` or
+  `report.addReferences({...})` and cite them anywhere with `{cite:key}` or
+  `{cite:key1, key2}`:
 
 ```python
 from svgflow import HtmlReport
@@ -247,39 +449,35 @@ report.addReference(
 )
 report.addReferences({
     "silver2017": "Silver, Pyke & Thomas (2017). Inventory and Production Management in Supply Chains. CRC Press.",
-    "syntetos2005": ("Syntetos & Boylan (2005). The accuracy of intermittent demand estimates. IJF.", "https://doi.org/10.1016/j.ijforecast.2004.10.001"),
+    "syntetos2005": (
+        "Syntetos & Boylan (2005). The accuracy of intermittent demand estimates. IJF.",
+        "https://doi.org/10.1016/j.ijforecast.2004.10.001",
+    ),
 })
 
 report.addSection("Background")
-report.addText("Classical intermittent estimators {cite:croston1972, syntetos2005} complement base-stock policies {cite:silver2017}.")
+report.addText(
+    "Classical intermittent estimators {cite:croston1972, syntetos2005} "
+    "complement base-stock policies {cite:silver2017}."
+)
 report.save("study.html")
 ```
 
-- **IEEE first-appearance numbering**: citations are numbered `[1], [2], ...` in
-  the order they first appear in the report (any uncited registered entries are
-  listed afterward). Multi-citations sort numerically inside one bracket
-  (`[1, 2]`).
-- **Hover preview & click-to-scroll**: hovering `[1]` previews the full
-  reference text (and URL) in a tooltip card; clicking `[1]` scrolls to and
-  highlights entry `[1]` in the References list, where `url=` renders a
-  clickable `↗` external link.
-- **Auto-appended References tab or section**: whenever references are
-  registered, `HtmlReport(..., references_tab="auto")` (the default) appends a
-  dedicated **`References` tab** at the end of multi-tab reports (and wires
-  every `[1]` citation link across all tabs and inline SVGs to switch straight
-  to that tab and scroll to the entry), while keeping references inline at the
-  bottom of the single tab when the report only has one tab. Pass
-  `references_tab=True` to always create a separate tab, `references_tab=False`
-  to always append inline at the bottom of the last tab,
-  `report.addReferencesSection("References")` to place the bibliography
-  explicitly, or `auto_references=False` to suppress automatic appending.
+  Citations are numbered `[1], [2], ...` in order of first appearance, preview
+  the full reference on hover, and scroll to the highlighted bibliography entry
+  when clicked. With `references_tab="auto"` (default), multi-tab reports
+  automatically gain a dedicated **`References` tab** at the end, whereas
+  single-tab reports append a **`References` section** at the bottom of the page
+  (override with `references_tab=True | False`, place manually with
+  `report.addReferencesSection("References")`, or disable via
+  `auto_references=False`).
 
-## Inline & display math with self-contained KaTeX
+### Inline & display math with self-contained KaTeX
 
-`HtmlReport` supports browser-rendered inline math (`$...$` or `\(...\)`),
-display math (`$$...$$` or `\[...\]`), and numbered equation blocks via
-`report.addEquation(...)` — with **no external CDN requests** and **no local
-`pdflatex` / Inkscape installation required**:
+`HtmlReport` renders inline math (`$...$` or `\(...\)`), display math
+(`$$...$$` or `\[...\]`), and numbered equation blocks (`report.addEquation(...)`)
+directly in the browser with **no external CDN** and **no local `pdflatex` /
+Inkscape requirement**:
 
 ```python
 from svgflow import HtmlReport
@@ -307,52 +505,52 @@ report.addTable(
 report.save("newsvendor.html")
 ```
 
-- **Bundled only on demand**: MIT-licensed KaTeX (`katex.min.js`,
-  `katex.min.css`, and base64-inlined `.woff2` math fonts) is embedded into the
-  `.html` file **only when math is actually used** (`0` extra bytes when a
-  report has no equations, and specialty font families like Fraktur or
-  Typewriter are omitted unless referenced). Pass `math=False` on `HtmlReport`
-  to disable math parsing altogether.
-- **Currency-safe `$` parsing**: everyday dollar amounts such as
-  `"$140K to $235K"`, `"($100/$200)"`, or `"$1.42M"` are recognized as currency
-  automatically and never misparsed as math. Use `\$` to escape a literal dollar
-  sign immediately preceding math-like tokens.
-- **Works everywhere in a report**: inline and display math work inside
-  `addText`, `addEquation`, `addTable` headers/cells/captions (and Copy TSV /
-  CSV export cleanly extracts text without duplicate MathML), `addKpis`,
-  `addSection` / `addSubsection` titles, `addFigure` / `addTab` captions,
+- **Zero overhead when unused**: bundled MIT-licensed KaTeX (`katex.min.js`,
+  `katex.min.css`, and only the referenced `.woff2` font families) is embedded
+  **only when math tokens are present** (`0` extra bytes otherwise; pass
+  `math=False` to disable math parsing).
+- **Currency-safe `$` handling**: amounts like `"$140K to $235K"`,
+  `"($100/$200)"`, or `"$1.42M"` stay literal currency text automatically (use
+  `\$` only when escaping a literal dollar sign immediately before math-like
+  expressions). Math works everywhere: `addText`, `addEquation`, `addTable`
+  headers/cells/captions, `addKpis`, section headings, figure captions,
   `description`, and `addReference` entries.
-- **Syncing the bundled KaTeX release**: run
-  `python -m svgflow --sync-katex` (or `python scripts/sync_katex.py`, optionally
-  passing `--version v0.16.11`) to pull the latest official release from
-  `KaTeX/KaTeX` into `svgflow/vendor/katex/` alongside its MIT `LICENSE` and
-  `VERSION.json` (`python -m svgflow --katex-version` prints the bundled
-  version).
+- **Updating bundled KaTeX**: run `python -m svgflow --sync-katex` (or
+  `python -m svgflow --katex-version` to inspect the bundled release).
 
-## Size and limits
+### Bundled custom `.ttf` / `.otf` / `.woff` fonts
 
-Every plot is rendered ahead of time and stored in the file. Only the plots
-currently on screen are added to the page, so even thousands of panels switch
-quickly, but the file size grows with the number of plots (about 50 to 100 KB
-for a two-series, 200-point line plot with tooltips). Fonts registered with
-`register_font` are embedded only once per page. The full example is in
-[`docs/examples/dataframe_report.py`](examples/dataframe_report.py).
+Pass `font="fonts/MyFont.ttf"` (or a registered name from `register_font`, or a
+`{"regular": ..., "bold": ...}` dict) to `HtmlReport(..., font=...)` (or
+`DataFramePlots(..., font=...)` / `addTable(..., font=...)`) to bundle the font
+inline once as a compressed WOFF `@font-face` data URI across headings, prose,
+tables, controls, tooltips, and plots. See
+[Text and fonts](text-and-fonts.md#register-or-pass-custom-ttfotfwoff-fonts).
+
+---
+
+## Size, performance, and compression
+
+Every plot in a `DataFramePlots` explorer is pre-rendered in Python and stored
+inside the HTML file, while only the plots currently visible on screen are
+mounted in the DOM—so switching menus across thousands of panels stays instant.
+See [`docs/examples/dataframe_report.py`](examples/dataframe_report.py) for a
+complete multi-tab report exercising menus, sliders, custom `render=` panels,
+heatmaps, bubble charts, and sortable tables.
 
 ### Compression
 
-By default every plot's SVG is gzip-compressed and base64-encoded inside the
-page. Plot SVG is very repetitive, so files are typically 5 to 7 times smaller
-(a 1,200-panel report: 132 MB plain, 20 MB compressed), and the page is still a
-single self-contained file. Each plot is decompressed by the browser's
-built-in `DecompressionStream` the first time it is shown, and the result is
-cached. Start-up time therefore does not grow with the number of plots
-(compressed reports actually show their first plot sooner, because the browser
-has far less HTML to parse), and decoding one plot takes 1 to 3 ms, about the
-same as drawing it. Compressed files need Chrome/Edge 80+, Firefox 113+ or
-Safari 16.4+.
+By default, every SVG payload is gzip-compressed and base64-encoded inside the
+`.html` file. Because plot SVG markup is highly repetitive, files are typically
+**5 to 7 times smaller** (for example, a 1,200-panel report drops from 132 MB
+plain to 20 MB compressed) while remaining a single self-contained file. Each
+plot is decompressed on demand by the browser's built-in `DecompressionStream`
+the first time it is viewed (1 to 3 ms per plot) and cached in memory, so
+initial page load does not grow with panel count. Compressed reports work in
+Chrome/Edge 80+, Firefox 113+, and Safari 16.4+.
 
-Pass `compress=False` to embed plain SVG markup instead, for example to grep
-or diff the HTML or to support older browsers:
+Pass `compress=False` when you want raw uncompressed SVG markup (for instance,
+to inspect or `grep` the HTML source or support older browsers):
 
 ```python
 report.save("review.html", compress=False)
@@ -360,4 +558,5 @@ plots.save("sales.html", title="Sales dashboard", compress=False)
 html = report.toHtml(compress=False)
 ```
 
-The same option exists on `Presentation.save` / `Presentation.toHtml`.
+The same `compress=` keyword is supported on `Presentation.save` and
+`Presentation.toHtml`.

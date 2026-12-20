@@ -2,9 +2,12 @@
 
 [Documentation home](README.md) · [Figure reference](api/figure.md)
 
-`Figure` divides a canvas into a grid and composes ordinary `Plot` objects.
-Grid positions use zero-based `(row, col)` indexing, top to bottom and left
-to right. Each plot has its own data ranges and local canvas coordinates.
+`Figure` divides a canvas into a grid and composes `Plot`, `Flow`, and free-form
+`Canvas` panels into one SVG. Grid positions use zero-based `(row, col)`
+indexing—`row=0` at the top, `col=0` on the left. You specify the outer
+`Figure(height, width, rows=..., cols=...)` dimensions once; each child panel
+created in a cell automatically receives that cell's computed pixel `height` and
+`width` along with its own local coordinates.
 
 ## A regular grid
 
@@ -109,7 +112,105 @@ font size is `1.25 * style.title_size`. Its band is established at construction.
 
 `cellBox(row, col, rowspan=1, colspan=1)` returns
 `(x, y, width, height)` in figure coordinates without creating or occupying
-anything. Use it to place panel letters, backgrounds, or non-plot annotations.
+anything. Use it to inspect exact cell dimensions or place panel letters,
+backgrounds, and non-plot annotations.
+
+### How child panels get their `height` and `width`
+
+When you construct a standalone `Plot(height, width, ...)` or `Flow(height, width)`,
+you pass pixel dimensions explicitly. Inside a `Figure`, you pass only grid
+indices (`row, col, rowspan=..., colspan=...`) to `subplot()`, `subflow()`, or
+`subcanvas()`:
+
+1. `Figure` computes the cell's `(x, y, cell_w, cell_h)` from the outer figure
+   size:
+   - available grid width = `fig.width - 2 * padding - (cols - 1) * wspace`,
+     split across columns by `width_ratios`;
+   - available grid height = `fig.height - top_band - padding - (rows - 1) * hspace`
+     (where `top_band` is `padding` plus any `title` band), split across rows by
+     `height_ratios`;
+   - a spanning cell sums the spanned column widths or row heights **plus** the
+     internal `wspace` / `hspace` gaps between them.
+2. If you pass `caption="..."`, a bottom strip inside the cell is reserved for
+   the wrapped caption text and subtracted from `cell_h`.
+3. `Figure` then constructs and returns a `Plot(cell_h, cell_w, ...)`,
+   `Flow(cell_h, cell_w, ...)`, or `Canvas(cell_h, cell_w, ...)`. You can read
+   `panel.width` and `panel.height` immediately on the returned object—inside
+   that panel, `(0, 0)` is the **cell's** top-left corner and
+   `(panel.width, panel.height)` is the **cell's** bottom-right corner.
+
+## Mixing flow diagrams, canvases, and existing drawings
+
+A `Figure` grid is not limited to `Plot` panels. Every cell can hold any of four
+panel types:
+
+| Method | How sizing and coordinates work |
+| --- | --- |
+| `ax = fig.subplot(row, col, ...)` | Creates a `Plot` sized to `(ax.height, ax.width)`. Data series use `x_range` / `y_range`; axis/tick margins adapt automatically (`origin="auto"`, `margins="auto"`). |
+| `flow = fig.subflow(row, col, ...)` | Creates a `Flow` diagram sized to `(flow.height, flow.width)`. Use zero-coordinate `flow.addRow(...)` / `addColumn(...)` / `addGrid(...)`, or position manual nodes with fractions of `flow.width` and `flow.height`. |
+| `sub = fig.subcanvas(row, col, ...)` | Creates a blank `Canvas` sized to `(sub.height, sub.width)` with local coordinates `(0, 0) .. (sub.width, sub.height)`. |
+| `fig.placeCanvas(canvas, row, col, fit=True, ...)` | Embeds an **already-built** `Plot`, `Flow`, `Figure`, or `Canvas` (drawn in its own fixed coordinate system), uniformly scaling and centering it to fit the cell (`fit=False` centers it at native size). |
+
+All four methods accept optional `caption="..."` and `label="..."` arguments
+(paired with `Figure(..., numbering="flat")` for automatic `Figure 1:`,
+`Figure 2:` panel prefixes).
+
+When drawing inside a `subflow`, avoid hardcoding guessed pixel coordinates—either
+let `addRow` / `addColumn` / `addGrid` lay nodes out across `flow.width × flow.height`
+automatically, or express manual `addNode` coordinates relative to `flow.width`
+and `flow.height`:
+
+<!-- render: core -->
+```python
+import numpy as np
+from svgflow import Figure, FlowStyle, PlotStyle
+
+fig = Figure(
+    440, 920, rows=2, cols=2,
+    height_ratios=[0.75, 1.35],
+    wspace=24, hspace=26, padding=18,
+    title="Mixing a Flow diagram and Plots in one Figure",
+    style=PlotStyle.theme("ocean", base_size=12),
+    numbering="flat",
+    background="white",
+)
+
+# Top row spanning both columns: auto-sized Flow diagram
+flow = fig.subflow(
+    0, 0, colspan=2,
+    style=FlowStyle.theme("ocean", text_size=14),
+    caption="Auto-laid-out pipeline across flow.width × flow.height",
+)
+flow.addRow(["Raw Orders", "Filter Outliers", "Fit Demand PMF", "Compute Policy"], pad=16)
+
+# Bottom-left cell: manual Flow nodes placed relative to flow2.width and flow2.height
+flow2 = fig.subflow(
+    1, 0,
+    style=FlowStyle.theme("slate", text_size=13, node_shape=("rectangle", 46, 118, 8)),
+    caption="Relative manual coordinates (flow.width, flow.height)",
+)
+w, h = flow2.width, flow2.height
+flow2.addNode("est", 0.25 * w, 0.38 * h, label="Estimate")
+flow2.addNode("sim", 0.75 * w, 0.38 * h, label="Simulate")
+flow2.addEdge("est", "sim", directed=True, label="PMF")
+flow2.addElbowEdge(
+    "sim", "est", from_port="S", to_port="S",
+    waypoints=[(0.75 * w, 0.80 * h), (0.25 * w, 0.80 * h)],
+    label="recalibrate",
+)
+
+# Bottom-right cell: ordinary Plot in data coordinates
+ax = fig.subplot(1, 1, x_range=(80, 99), y_range=(20, 140), caption="Reorder curve")
+ax.easyAxes(directed=False, grid=True, ticks_per_unit=0.02)
+x = np.linspace(80, 99, 40)
+ax.addPlot(x, 28 + 1.5 * (x - 80) + 0.22 * (x - 80) ** 2, thickness=2.4, label="Exact PMF")
+ax.addAxisLabels("Service level (%)", "Reorder point")
+ax.addLegend(anchor="NW")
+
+fig.save("mixed-panels.svg")
+```
+
+![Rendered figure combining two subflow panels and a subplot](figures/figures-mixed-panels.svg)
 
 ## Three coordinate systems
 
@@ -117,9 +218,11 @@ anything. Use it to place panel letters, backgrounds, or non-plot annotations.
 2. Local canvas coordinates describe that plot's full rectangle, including margins.
 3. Figure coordinates describe the whole composed image.
 
-`ax.mapToCanvas()` converts data to local canvas. `fig.mapToFigure(ax, x, y)`
-converts subplot data directly to figure coordinates. With `data=False`, it
-instead converts local canvas coordinates:
+`ax.mapToCanvas()` converts data to local canvas. `fig.mapToFigure(panel, x, y)`
+converts subplot data directly to figure coordinates. With `data=False` (or when
+`panel` is a `Flow` or `Canvas` created via `subflow` / `subcanvas` /
+`placeCanvas`), it instead converts that panel's local canvas coordinates to
+outer figure coordinates:
 
 <!-- render: core -->
 ```python

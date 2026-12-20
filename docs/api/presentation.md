@@ -139,7 +139,7 @@ Return a copy of this style with selected fields replaced.
 ## Slide
 
 ```python
-Slide(height: Number=720, width: Number=1280, rows: int=1, cols: int=1, *, title: str | None=None, subtitle: str | None=None, theme: SlideThemeName | None=None, style: SlideStyle | SlideThemeName | None=None, font: FontInput | None=None, wspace: Number | None=None, hspace: Number | None=None, padding: Number | None=None, width_ratios: Sequence[Number] | None=None, height_ratios: Sequence[Number] | None=None, show_rule: bool=True, footer: str | None=None, show_slide_number: bool | None=None, notes: str | Sequence[str] | None=None, tooltips: bool=True, numbering: NumberingMode='flat', executables: ExecutablePaths | None=None)
+Slide(height: Number=720, width: Number=1280, rows: int=1, cols: int=1, *, title: str | None=None, subtitle: str | None=None, theme: SlideThemeName | None=None, style: SlideStyle | SlideThemeName | None=None, font: FontInput | None=None, wspace: Number | None=None, hspace: Number | None=None, padding: Number | None=None, width_ratios: Sequence[Number] | None=None, height_ratios: Sequence[Number] | None=None, show_rule: bool=True, footer: str | None=None, show_slide_number: bool | None=None, notes: str | Sequence[str] | None=None, tooltips: bool=True, numbering: NumberingMode='flat', math: bool=True, executables: ExecutablePaths | None=None, _reserve_footer: bool=False, _custom_style_padding: bool=False)
 ```
 
 A single presentation slide rendered as one composite SVG `~svgflow.Figure`.
@@ -176,13 +176,16 @@ Create a slide with an optional header band and a `rows` x `cols` content grid.
 | `notes` | `None` | `str \| Sequence[str] \| None (keyword-only)` |
 | `tooltips` | `True` | `bool (keyword-only)` |
 | `numbering` | `'flat'` | `NumberingMode (keyword-only)` |
+| `math` | `True` | `bool (keyword-only)` |
 | `executables` | `None` | `ExecutablePaths \| None (keyword-only)` |
+| `_reserve_footer` | `False` | `bool (keyword-only)` |
+| `_custom_style_padding` | `False` | `bool (keyword-only)` |
 
 [Source](../../svgflow/presentation.py)
 
 **Inherited drawing API:** all [Canvas methods](canvas.md), including text, paths, gradients, imports, `toSvg`, `save` and `export`. Inherited primitives use canvas coordinates.
 
-**Own methods/properties:** [addNotes](#slide-addnotes), [subflow](#slide-subflow), [addBullets](#slide-addbullets), [addTextBox](#slide-addtextbox), [addLaTeXBox](#slide-addlatexbox), [addImageBox](#slide-addimagebox), [addTable](#slide-addtable).
+**Own methods/properties:** [addNotes](#slide-addnotes), [subflow](#slide-subflow), [addBullets](#slide-addbullets), [addTextBox](#slide-addtextbox), [addLaTeXBox](#slide-addlatexbox), [addEquation](#slide-addequation), [addImageBox](#slide-addimagebox), [addTable](#slide-addtable).
 
 <a id="slide-addnotes"></a>
 
@@ -314,7 +317,7 @@ the available cell height. Returns `(max_line_width, total_text_height)`.
 ## Slide.addLaTeXBox
 
 ```python
-Slide.addLaTeXBox(tex: str | Sequence[str], row: int=0, col: int=0, rowspan: int=1, colspan: int=1, *, title: str | None=None, caption: str | None=None, caption_size: Number | None=None, label: str | None=None, numbered: bool | None=None, align: Literal['left', 'center', 'right']='center', valign: Literal['top', 'center', 'bottom']='center', scale: Number | None=None, eq_gap: Number | None=None, auto_fit: bool=True, color: Color | None=None, card: bool=False, box_color: Color | None=None, border: Color | None=None, pad: Number | None=None, backend: SvgBackend='inkscape') -> tuple[float, float, float, float]
+Slide.addLaTeXBox(tex: str | Sequence[str], row: int=0, col: int=0, rowspan: int=1, colspan: int=1, *, title: str | None=None, caption: str | None=None, caption_size: Number | None=None, label: str | None=None, numbered: bool | None=None, align: Literal['left', 'center', 'right']='center', valign: Literal['top', 'center', 'bottom']='center', scale: Number | None=None, eq_gap: Number | None=None, auto_fit: bool=True, color: Color | None=None, card: bool=False, box_color: Color | None=None, border: Color | None=None, pad: Number | None=None, backend: SvgBackend | Literal['katex']='inkscape') -> tuple[float, float, float, float]
 ```
 
 Render one or more LaTeX equations inside grid cell(s) and return `(x, y, width, height)`.
@@ -352,7 +355,47 @@ and `{ref:label}` cross-references work automatically.
 | `box_color` | `None` | `Color \| None (keyword-only)` |
 | `border` | `None` | `Color \| None (keyword-only)` |
 | `pad` | `None` | `Number \| None (keyword-only)` |
-| `backend` | `'inkscape'` | `SvgBackend (keyword-only)` |
+| `backend` | `'inkscape'` | `SvgBackend \| Literal['katex'] (keyword-only)` |
+
+[Source](../../svgflow/presentation.py)
+
+<a id="slide-addequation"></a>
+
+## Slide.addEquation
+
+```python
+Slide.addEquation(tex: str | Sequence[str], row: int=0, col: int=0, rowspan: int=1, colspan: int=1, *, title: str | None=None, caption: str | None=None, caption_size: Number | None=None, label: str | None=None, numbered: bool | None=None, size: Number | None=None, align: Literal['left', 'center', 'right']='center', valign: Literal['top', 'center', 'bottom']='center', auto_fit: bool=True, color: Color | None=None, card: bool=False, box_color: Color | None=None, border: Color | None=None, pad: Number | None=None) -> tuple[float, float, float, float]
+```
+
+Render one or more browser-typeset KaTeX display equations inside slide cell(s) (no external TeX tools required).
+
+`tex` accepts a single LaTeX math string (with or without outer `$$` /
+`\[...\]` delimiters) or a sequence of stacked equation strings.
+When `caption`, `label` or `numbered=True` is supplied, `Equation N`
+numbering and `{ref:label}` cross-references work automatically.
+Returns `(x, y, width, height)` of the equation box in slide coordinates.
+
+| Parameter | Default | Type / calling convention |
+| --- | --- | --- |
+| `tex` | `required` | `str \| Sequence[str]` |
+| `row` | `0` | `int` |
+| `col` | `0` | `int` |
+| `rowspan` | `1` | `int` |
+| `colspan` | `1` | `int` |
+| `title` | `None` | `str \| None (keyword-only)` |
+| `caption` | `None` | `str \| None (keyword-only)` |
+| `caption_size` | `None` | `Number \| None (keyword-only)` |
+| `label` | `None` | `str \| None (keyword-only)` |
+| `numbered` | `None` | `bool \| None (keyword-only)` |
+| `size` | `None` | `Number \| None (keyword-only)` |
+| `align` | `'center'` | `Literal['left', 'center', 'right'] (keyword-only)` |
+| `valign` | `'center'` | `Literal['top', 'center', 'bottom'] (keyword-only)` |
+| `auto_fit` | `True` | `bool (keyword-only)` |
+| `color` | `None` | `Color \| None (keyword-only)` |
+| `card` | `False` | `bool (keyword-only)` |
+| `box_color` | `None` | `Color \| None (keyword-only)` |
+| `border` | `None` | `Color \| None (keyword-only)` |
+| `pad` | `None` | `Number \| None (keyword-only)` |
 
 [Source](../../svgflow/presentation.py)
 
@@ -480,7 +523,7 @@ presentation `numbering` mode.
 ## Presentation
 
 ```python
-Presentation(title: str='Presentation', *, subtitle: str | None=None, aspect: SlideAspect='16:9', height: Number | None=None, width: Number | None=None, theme: SlideThemeName | None=None, style: SlideStyle | SlideThemeName | None=None, font: FontInput | None=None, footer: str | None=None, slide_numbers: bool=True, tooltips: bool=True, numbering: NumberingMode='flat', references: Mapping[str, Any] | Iterable[Any] | None=None, auto_references: bool=True, references_title: str='References', executables: ExecutablePaths | None=None)
+Presentation(title: str='Presentation', *, subtitle: str | None=None, aspect: SlideAspect='16:9', height: Number | None=None, width: Number | None=None, theme: SlideThemeName | None=None, style: SlideStyle | SlideThemeName | None=None, font: FontInput | None=None, footer: str | None=None, slide_numbers: bool=True, tooltips: bool=True, numbering: NumberingMode='flat', references: Mapping[str, Any] | Iterable[Any] | None=None, auto_references: bool=True, references_title: str='References', math: bool=True, executables: ExecutablePaths | None=None)
 ```
 
 A self-contained HTML slide deck of SVG `Slide` figures.
@@ -493,7 +536,7 @@ write one standalone `.html` file with no external dependencies.
 
 **Construction:**
 
-Create an empty deck with shared slide dimensions, theme, numbering mode and optional references.
+Create an empty deck with shared slide dimensions, theme, numbering mode, references and math.
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
@@ -512,6 +555,7 @@ Create an empty deck with shared slide dimensions, theme, numbering mode and opt
 | `references` | `None` | `Mapping[str, Any] \| Iterable[Any] \| None (keyword-only)` |
 | `auto_references` | `True` | `bool (keyword-only)` |
 | `references_title` | `'References'` | `str (keyword-only)` |
+| `math` | `True` | `bool (keyword-only)` |
 | `executables` | `None` | `ExecutablePaths \| None (keyword-only)` |
 
 [Source](../../svgflow/presentation.py)

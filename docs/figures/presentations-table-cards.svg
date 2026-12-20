@@ -1,0 +1,54 @@
+<svg width="1280" height="720" viewBox="0 0 1280 720" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns="http://www.w3.org/2000/svg">
+<rect width="1280" height="720" fill="#f8fafc" stroke="none"/>
+<text fill="#2e3440" transform="translate(48.00 48.00) rotate(0.00)" dominant-baseline="hanging" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="34.0" font-weight="bold">Regional Service &amp; Buffer Rollup</text>
+<text fill="#4c566a" transform="translate(48.00 94.60) rotate(0.00)" dominant-baseline="hanging" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="18.0">Vector booktabs table paired with stacked KPI callout cards</text>
+<line x1="48.00" y1="129.34" x2="1232.00" y2="129.34" stroke="#d8dee9" stroke-width="1.5" fill="none" opacity="1"/>
+<line x1="48.00" y1="129.34" x2="104.00" y2="129.34" stroke="#5e81ac" stroke-width="3.5" fill="none" opacity="1"/>
+<rect width="1280" height="720" fill="none" stroke="#d8dee9" stroke-width="2" transform="translate(0.00 0.00) rotate(0.00)" opacity="1" rx="0"/>
+<rect width="702.6666666666667" height="522.94" fill="#eceff4" stroke="#d8dee9" stroke-width="1.5" transform="translate(48.00 149.06) rotate(0.00)" opacity="1" rx="12"/>
+<text fill="#2e3440" transform="translate(72.00 173.06) rotate(0.00)" dominant-baseline="hanging" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="22.0" font-weight="bold">Hub Benchmark</text>
+<g class="sf-svg-table" transform="translate(72.00 290.28) rotate(0.00) scale(1.0000)">
+<text x="327.33" y="12.30" fill="#616e88" font-family="Helvetica, Arial, sans-serif" font-size="15.0" text-anchor="middle"><tspan font-weight="bold">Table 1:</tspan> Exact discrete convolution vs. Gaussian baseline across 1,330 SKUs.</text>
+<g><rect x="0" y="27.00" width="654.67" height="252.00" fill="#f8fafc" stroke="none"/><rect x="0" y="27.00" width="654.67" height="36.00" fill="#d8e0ea" stroke="none"/><rect x="0" y="99.00" width="654.67" height="36.00" fill="#f0f4f8" stroke="none"/><rect x="0" y="171.00" width="654.67" height="36.00" fill="#f0f4f8" stroke="none"/><rect x="0" y="243.00" width="654.67" height="36.00" fill="#f0f4f8" stroke="none"/></g>
+<line x1="0" y1="63.00" x2="654.67" y2="63.00" stroke="#95abc7" stroke-width="1.6"/>
+<line x1="0" y1="27.00" x2="654.67" y2="27.00" stroke="#95abc7" stroke-width="1.5"/>
+<line x1="0" y1="279.00" x2="654.67" y2="279.00" stroke="#95abc7" stroke-width="1.5"/>
+<text x="14.00" y="47.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" font-weight="bold" text-anchor="start">Hub</text>
+<text x="281.39" y="47.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" font-weight="bold" text-anchor="end">SKUs</text>
+<text x="463.66" y="47.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" font-weight="bold" text-anchor="end">p95 Fill Rate</text>
+<text x="640.67" y="47.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" font-weight="bold" text-anchor="end">Buffer Delta</text>
+<text x="14.00" y="83.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" text-anchor="start">Central</text>
+<text x="281.39" y="83.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" text-anchor="end">420</text>
+<text x="463.66" y="83.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" text-anchor="end">98.2%</text>
+<text x="640.67" y="83.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" text-anchor="end">-19.4%</text>
+<text x="14.00" y="119.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" text-anchor="start">Coastal</text>
+<text x="281.39" y="119.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" text-anchor="end">315</text>
+<text x="463.66" y="119.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" text-anchor="end">97.6%</text>
+<text x="640.67" y="119.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" text-anchor="end">-17.1%</text>
+<text x="14.00" y="155.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" text-anchor="start">Northern</text>
+<text x="281.39" y="155.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" text-anchor="end">190</text>
+<text x="463.66" y="155.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" text-anchor="end">98.9%</text>
+<text x="640.67" y="155.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" text-anchor="end">-20.5%</text>
+<text x="14.00" y="191.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" text-anchor="start">Western</text>
+<text x="281.39" y="191.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" text-anchor="end">260</text>
+<text x="463.66" y="191.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" text-anchor="end">97.9%</text>
+<text x="640.67" y="191.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" text-anchor="end">-18.2%</text>
+<text x="14.00" y="227.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" text-anchor="start">Southern</text>
+<text x="281.39" y="227.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" text-anchor="end">145</text>
+<text x="463.66" y="227.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" text-anchor="end">98.4%</text>
+<text x="640.67" y="227.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" text-anchor="end">-17.6%</text>
+<text x="14.00" y="263.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" font-weight="bold" text-anchor="start">Portfolio Total</text>
+<text x="281.39" y="263.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" font-weight="bold" text-anchor="end">1330</text>
+<text x="463.66" y="263.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" font-weight="bold" text-anchor="end">98.1%</text>
+<text x="640.67" y="263.48" fill="#2e3440" font-family="Helvetica, Arial, sans-serif" font-size="16.0" font-weight="bold" text-anchor="end">-18.5%</text>
+</g>
+<rect width="453.33333333333337" height="158.31333333333336" fill="#eceff4" stroke="#d8dee9" stroke-width="1.5" transform="translate(778.67 149.06) rotate(0.00)" opacity="1" rx="12"/>
+<text fill="#2e3440" transform="translate(802.67 173.06) rotate(0.00)" dominant-baseline="hanging" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="22.0" font-weight="bold">Annualized Savings</text>
+<text fill="#2e3440" transform="translate(1005.33 219.87) rotate(0.00)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="20.0"><tspan x="0" dy="0.00em">$235K / yr</tspan><tspan x="0" dy="1.38em">Holding + shortage cost reduction</tspan></text>
+<rect width="453.33333333333337" height="158.31333333333336" fill="#eceff4" stroke="#d8dee9" stroke-width="1.5" transform="translate(778.67 331.37) rotate(0.00)" opacity="1" rx="12"/>
+<text fill="#2e3440" transform="translate(802.67 355.37) rotate(0.00)" dominant-baseline="hanging" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="22.0" font-weight="bold">p95 Quantile Error</text>
+<text fill="#2e3440" transform="translate(1005.33 402.18) rotate(0.00)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="20.0"><tspan x="0" dy="0.00em">-41%</tspan><tspan x="0" dy="1.38em">Zero-inflated intermittent SKUs</tspan></text>
+<rect width="453.33333333333337" height="158.31333333333336" fill="#eceff4" stroke="#d8dee9" stroke-width="1.5" transform="translate(778.67 513.69) rotate(0.00)" opacity="1" rx="12"/>
+<text fill="#2e3440" transform="translate(802.67 537.69) rotate(0.00)" dominant-baseline="hanging" text-anchor="start" font-family="Helvetica, Arial, sans-serif" font-size="22.0" font-weight="bold">Batch Throughput</text>
+<text fill="#2e3440" transform="translate(1005.33 584.49) rotate(0.00)" dominant-baseline="hanging" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-size="20.0"><tspan x="0" dy="0.00em">540 SKUs/s</tspan><tspan x="0" dy="1.38em">Single Python thread via FFT</tspan></text>
+</svg>

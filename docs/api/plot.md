@@ -168,7 +168,7 @@ Return a copy with some attributes replaced.
 ## Plot
 
 ```python
-Plot(height: Number, width: Number, origin: Point | Literal['auto'] | None='auto', margins: Point | Literal['auto'] | None='auto', x_range: Point=(0, 1), y_range: Point=(0, 1), *, style: PlotStyle | None=None, font: FontInput | None=None, extra_margins: Sequence[Number]=(0, 0, 0, 0), background: Color | None=None, tooltips: bool=True, executables: ExecutablePaths | None=None)
+Plot(height: Number, width: Number, origin: Point | Literal['auto'] | None='auto', margins: Point | Literal['auto'] | None='auto', x_range: Point=(0, 1), y_range: Point=(0, 1), *, style: PlotStyle | None=None, font: FontInput | None=None, extra_margins: Sequence[Number]=(0, 0, 0, 0), xformat: Any=None, yformat: Any=None, background: Color | None=None, tooltips: bool=True, executables: ExecutablePaths | None=None)
 ```
 
 A Canvas with linear data mapping, axes, series and legends.
@@ -185,16 +185,19 @@ Create a plotting canvas with data-to-canvas coordinate mapping.
 `origin` is the canvas position of the bottom-left corner of the plot
 area and `margins` the `(right, top)` space left around it. Both
 default to `"auto"`: they are sized from the fonts in `style` so
-tick labels, axis labels and the title fit. `None` restores the
+tick labels, axis labels and the title fit, and automatically expand
+when manual `addTicksX(..., rotation=...)` or wide `addTicksY`
+labels are added prior to data series. `None` restores the
 legacy percentage-based layout (15%/15% left/bottom, 10%/10% right/top).
 `extra_margins` = `(left, bottom, right, top)`
-is added on top of the automatic margins (e.g. room for rotated tick labels).
+is added on top of the automatic margins. `xformat` / `yformat` set
+default format strings (e.g. `"{:.1%}"`, `"${:,.0f}"`) or callables
+for `easyAxes` / `easyTicks` and hover tooltips.
 `tooltips=True` embeds hover metadata on plotted marks for HTML reports
 and presentations (ignored visually by standalone SVG and PDF/PNG exports).
 
-Range endpoints must be distinct. Automatic margins are estimated at
-construction time, not recomputed after every drawing call. Too-small
-automatic layouts warn and fall back to percentage margins.
+Range endpoints must be distinct. Too-small automatic layouts warn and
+fall back to percentage margins.
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
@@ -207,6 +210,8 @@ automatic layouts warn and fall back to percentage margins.
 | `style` | `None` | `PlotStyle \| None (keyword-only)` |
 | `font` | `None` | `FontInput \| None (keyword-only)` |
 | `extra_margins` | `(0, 0, 0, 0)` | `Sequence[Number] (keyword-only)` |
+| `xformat` | `None` | `Any (keyword-only)` |
+| `yformat` | `None` | `Any (keyword-only)` |
 | `background` | `None` | `Color \| None (keyword-only)` |
 | `tooltips` | `True` | `bool (keyword-only)` |
 | `executables` | `None` | `ExecutablePaths \| None (keyword-only)` |
@@ -215,7 +220,7 @@ automatic layouts warn and fall back to percentage margins.
 
 **Inherited drawing API:** all [Canvas methods](canvas.md), including text, paths, gradients, imports, `toSvg`, `save` and `export`. Inherited primitives use canvas coordinates.
 
-**Own methods/properties:** [nextColor](#plot-nextcolor), [resetColors](#plot-resetcolors), [tickExtent](#plot-tickextent), [mapToCanvas](#plot-maptocanvas), [putMarker](#plot-putmarker), [addAxes](#plot-addaxes), [addTicksX](#plot-addticksx), [addTicksY](#plot-addticksy), [addBar](#plot-addbar), [addHorizontalBar](#plot-addhorizontalbar), [addAxisLabels](#plot-addaxislabels), [addTitle](#plot-addtitle), [addPlot](#plot-addplot), [addScatterPlot](#plot-addscatterplot), [addBarPlot](#plot-addbarplot), [addFillBetween](#plot-addfillbetween), [addHLine](#plot-addhline), [addVLine](#plot-addvline), [addErrorBars](#plot-adderrorbars), [addBoxPlot](#plot-addboxplot), [addGantt](#plot-addgantt), [addHeatmap](#plot-addheatmap), [addBubblePlot](#plot-addbubbleplot), [addLegend](#plot-addlegend), [easyTicks](#plot-easyticks), [easyAxes](#plot-easyaxes).
+**Own methods/properties:** [nextColor](#plot-nextcolor), [resetColors](#plot-resetcolors), [tickExtent](#plot-tickextent), [mapToCanvas](#plot-maptocanvas), [putMarker](#plot-putmarker), [addAxes](#plot-addaxes), [addTicksX](#plot-addticksx), [addTicksY](#plot-addticksy), [addBar](#plot-addbar), [addHorizontalBar](#plot-addhorizontalbar), [addAxisLabels](#plot-addaxislabels), [addTitle](#plot-addtitle), [addPlot](#plot-addplot), [addScatterPlot](#plot-addscatterplot), [addBarPlot](#plot-addbarplot), [addFillBetween](#plot-addfillbetween), [addHLine](#plot-addhline), [addVLine](#plot-addvline), [addAbLine](#plot-addabline), [addErrorBars](#plot-adderrorbars), [addBoxPlot](#plot-addboxplot), [addGantt](#plot-addgantt), [addHeatmap](#plot-addheatmap), [addBubblePlot](#plot-addbubbleplot), [addLegend](#plot-addlegend), [easyTicks](#plot-easyticks), [easyAxes](#plot-easyaxes).
 
 <a id="plot-nextcolor"></a>
 
@@ -352,20 +357,24 @@ at the origin.
 ## Plot.addTicksX
 
 ```python
-Plot.addTicksX(labels: Iterable[tuple[Number, Any]], color: Color | None=None, notch_thickness: Number=2, notch_length: Number | None=None, rotation: Number=0, text_anchor: TextAnchor | None=None, text_size: Number | None=None, grid: bool=True, *, pad: Number | None=None) -> None
+Plot.addTicksX(labels: Iterable[tuple[Number, Any]], color: Color | None=None, notch_thickness: Number=2, notch_length: Number | None=None, rotation: Number | Literal['auto']='auto', text_anchor: TextAnchor | None=None, text_size: Number | None=None, grid: bool=True, *, pad: Number | None=None) -> None
 ```
 
 Add x-axis tick labels and optional vertical grid lines.
 
 Labels are placed `pad` below the outer end of the notch (default:
-`style.tick_pad` x font size). Rotated labels are anchored at their
-end (negative rotation) or start (positive rotation) so they hang off
-the tick without overlapping the axis. `text_size`/`notch_length`/`color`
-default to the plot's `PlotStyle`.
+`style.tick_pad` x font size). `rotation` defaults to `"auto"`,
+which keeps labels horizontal (`0` degrees) when they fit cleanly and
+automatically tilts them (`-30`..`-90` degrees) when font metrics
+detect overlap. Pass an explicit angle (e.g. `0` or `-45`) to pin
+rotation manually. Rotated labels are anchored at their end (negative
+rotation) or start (positive rotation) so they hang off the tick without
+overlapping the axis. `text_size`/`notch_length`/`color` default
+to the plot's `PlotStyle`.
 
 `labels` is an iterable of `(data_value, display_text)` pairs.
 Explicit `pad` uses user units. The minimum-range tick has a label
-but no notch/grid line. Draw ticks before `addAxisLabels`.
+but no notch/grid line.
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
@@ -373,7 +382,7 @@ but no notch/grid line. Draw ticks before `addAxisLabels`.
 | `color` | `None` | `Color \| None` |
 | `notch_thickness` | `2` | `Number` |
 | `notch_length` | `None` | `Number \| None` |
-| `rotation` | `0` | `Number` |
+| `rotation` | `'auto'` | `Number \| Literal['auto']` |
 | `text_anchor` | `None` | `TextAnchor \| None` |
 | `text_size` | `None` | `Number \| None` |
 | `grid` | `True` | `bool` |
@@ -398,7 +407,7 @@ defaults to `style.ink_color`.
 
 `labels` is an iterable of `(data_value, display_text)` pairs.
 Explicit `pad` uses user units. The minimum-range tick has a label
-but no notch/grid line. Draw ticks before `addAxisLabels`.
+but no notch/grid line.
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
@@ -482,14 +491,17 @@ has a non-negative width.
 Plot.addAxisLabels(xlabel: str | None=None, ylabel: str | None=None, xsize: Number | None=None, ysize: Number | None=None, color: Color | None=None, xpad: Number | None=None, ypad: Number | None=None, xrot: Number=0, yrot: Number=0, xlatex: bool=False, ylatex: bool=False) -> None
 ```
 
-Add optional x- and y-axis labels.
+Add optional x- and y-axis labels with automatic font-metric margin sizing.
 
 By default labels are placed just outside the tick labels already
-drawn on that axis (plus `style.label_pad` x font size), so call this
-after `addTicksX`/`addTicksY`/`easyTicks`. `xpad` overrides the
-distance from the x axis to the top of the x label; `ypad` overrides
-the distance from the y axis to the centre line of the y label.
-`color` defaults to `style.ink_color`.
+drawn on that axis (plus `style.label_pad` x font size). Empty strings
+(`""`) are treated the same as `None` (omitted without warnings).
+When automatic margins are active, single- or multi-line axis labels
+automatically wrap if wider than the canvas and expand canvas margins
+(or bounds) so they never clip. `xpad` overrides the distance from
+the x axis to the top of the x label; `ypad` overrides the distance
+from the y axis to the centre line of the y label. `color` defaults
+to `style.ink_color`.
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
@@ -532,7 +544,7 @@ Add a title `pad` above the plot area (default: `style.title_pad` x size).
 ## Plot.addPlot
 
 ```python
-Plot.addPlot(x: Iterable[Number], y: Iterable[Number], color: Color | None=None, thickness: Number=1, interp: bool=False, opacity: Number=1, dashed: bool=False, label: str | None=None, *, step: Literal['post', 'pre', 'mid'] | None=None, tooltip: TooltipSpec=None) -> None
+Plot.addPlot(x: Iterable[Number], y: Iterable[Number], color: Color | None=None, thickness: Number=1, interp: bool=False, opacity: Number=1, dashed: bool | str=False, label: str | None=None, *, step: Literal['post', 'pre', 'mid'] | None=None, marker: MarkerType | bool | None=None, marker_scale: Number=0.85, tooltip: TooltipSpec=None) -> None
 ```
 
 Draw paired data with straight segments, steps or an interpolating spline.
@@ -540,7 +552,9 @@ Draw paired data with straight segments, steps or an interpolating spline.
 `interp=True` fits a cubic spline and may overshoot. `step` may be
 `"post"` (hold y then step at next x), `"pre"` (step immediately at
 each x) or `"mid"` (step halfway between adjacent x values), and
-cannot be combined with `interp=True`. At least two pairs are
+cannot be combined with `interp=True`. Pass `marker="circle" | "square" | "cross"`
+(or `marker=True`) to draw vertex markers sharing the same series ID
+and combined line+marker legend swatch. At least two pairs are
 required. Iterables are consumed with `zip`: extra values in a longer
 input are ignored. Data is neither clipped nor autoscaled. A non-None
 `label` registers an entry for `addLegend`.
@@ -558,9 +572,11 @@ a sequence supplies one string per point, or `callable(x, y) -> str`.
 | `thickness` | `1` | `Number` |
 | `interp` | `False` | `bool` |
 | `opacity` | `1` | `Number` |
-| `dashed` | `False` | `bool` |
+| `dashed` | `False` | `bool \| str` |
 | `label` | `None` | `str \| None` |
 | `step` | `None` | `Literal['post', 'pre', 'mid'] \| None (keyword-only)` |
+| `marker` | `None` | `MarkerType \| bool \| None (keyword-only)` |
+| `marker_scale` | `0.85` | `Number (keyword-only)` |
 | `tooltip` | `None` | `TooltipSpec (keyword-only)` |
 
 [Source](../../svgflow/canvas.py)
@@ -711,6 +727,33 @@ A non-None `label` registers a line entry in `addLegend`.
 
 [Source](../../svgflow/canvas.py)
 
+<a id="plot-addabline"></a>
+
+## Plot.addAbLine
+
+```python
+Plot.addAbLine(slope: Number=1.0, intercept: Number=0.0, *, color: Color | None=None, thickness: Number=1.5, dashed: bool | str=True, opacity: Number=0.75, label: str | None=None, tooltip: bool | str | None=None) -> None
+```
+
+Draw a data-space line `y = slope * x + intercept` clipped to `x_range` and `y_range`.
+
+Defaults to `slope=1, intercept=0` (the `y = x` calibration diagonal).
+`color` defaults to `style.ink_color`. A non-None `label` registers
+an entry in `addLegend`.
+
+| Parameter | Default | Type / calling convention |
+| --- | --- | --- |
+| `slope` | `1.0` | `Number` |
+| `intercept` | `0.0` | `Number` |
+| `color` | `None` | `Color \| None (keyword-only)` |
+| `thickness` | `1.5` | `Number (keyword-only)` |
+| `dashed` | `True` | `bool \| str (keyword-only)` |
+| `opacity` | `0.75` | `Number (keyword-only)` |
+| `label` | `None` | `str \| None (keyword-only)` |
+| `tooltip` | `None` | `bool \| str \| None (keyword-only)` |
+
+[Source](../../svgflow/canvas.py)
+
 <a id="plot-adderrorbars"></a>
 
 ## Plot.addErrorBars
@@ -745,7 +788,7 @@ canvas units (`0` omits caps). `color` defaults to `style.ink_color`.
 ## Plot.addBoxPlot
 
 ```python
-Plot.addBoxPlot(data: Sequence[Sequence[Number] | dict[str, Any]], positions: Sequence[Number] | None=None, *, box_width: Number=28, color: Color | Sequence[Color] | None=None, border: Color='#1e293b', thickness: Number=1.5, opacity: Number=0.78, median_color: Color | None=None, whisker_scale: Number=1.5, cap_width: Number | None=None, show_outliers: bool=True, show_means: bool=False, labels: Sequence[str] | None=None, grid: bool=False, label: str | None=None, tooltip: TooltipSpec=None) -> None
+Plot.addBoxPlot(data: Sequence[Sequence[Number] | dict[str, Any]], positions: Sequence[Number] | None=None, *, box_width: Number=28, color: Color | Sequence[Color] | None=None, border: Color='#1e293b', thickness: Number=1.5, opacity: Number=0.78, median_color: Color | None=None, whisker_scale: Number=1.5, cap_width: Number | None=None, show_outliers: bool=True, show_means: bool=False, labels: Sequence[str] | None=None, x_rotation: Number | Literal['auto']='auto', grid: bool=False, label: str | None=None, tooltip: TooltipSpec=None) -> None
 ```
 
 Draw box-and-whisker distributions at `positions` along the x axis.
@@ -779,6 +822,7 @@ summaries (format string using `label`, `median`, `q1`, `q3`,
 | `show_outliers` | `True` | `bool (keyword-only)` |
 | `show_means` | `False` | `bool (keyword-only)` |
 | `labels` | `None` | `Sequence[str] \| None (keyword-only)` |
+| `x_rotation` | `'auto'` | `Number \| Literal['auto'] (keyword-only)` |
 | `grid` | `False` | `bool (keyword-only)` |
 | `label` | `None` | `str \| None (keyword-only)` |
 | `tooltip` | `None` | `TooltipSpec (keyword-only)` |
@@ -834,7 +878,7 @@ or disables hover cards (format string using `name`/`task`, `start`,
 ## Plot.addHeatmap
 
 ```python
-Plot.addHeatmap(data: Any, *, x_labels: Sequence[Any] | None=None, y_labels: Sequence[Any] | None=None, x_edges: Sequence[Number] | None=None, y_edges: Sequence[Number] | None=None, cmap: ColormapName | Sequence[Color]='viridis', vmin: Number | None=None, vmax: Number | None=None, colorbar: bool=True, colorbar_label: str | None=None, colorbar_width: Number=14, colorbar_pad: Number=14, annotate: bool | str=False, text_color: Color | Literal['auto']='auto', text_size: Number | None=None, cell_border: Color='none', cell_thickness: Number=0.6, nan_color: Color='none', frame: bool=True, opacity: Number=1, origin: Literal['upper', 'lower']='upper', tooltip: TooltipSpec=None) -> None
+Plot.addHeatmap(data: Any, *, x_labels: Sequence[Any] | None=None, y_labels: Sequence[Any] | None=None, x_rotation: Number | Literal['auto']='auto', x_edges: Sequence[Number] | None=None, y_edges: Sequence[Number] | None=None, cmap: ColormapName | Sequence[Color]='viridis', vmin: Number | None=None, vmax: Number | None=None, colorbar: bool=True, colorbar_label: str | None=None, colorbar_width: Number=14, colorbar_pad: Number=14, annotate: bool | str=False, text_color: Color | Literal['auto']='auto', text_size: Number | None=None, cell_border: Color='none', cell_thickness: Number=0.6, nan_color: Color='none', frame: bool=True, opacity: Number=1, origin: Literal['upper', 'lower']='upper', tooltip: TooltipSpec=None) -> None
 ```
 
 Draw a 2D heatmap with an optional continuous colorbar and per-cell hover tooltips.
@@ -861,6 +905,7 @@ flat/2D sequence; or `callable(cell_dict)`).
 | `data` | `required` | `Any` |
 | `x_labels` | `None` | `Sequence[Any] \| None (keyword-only)` |
 | `y_labels` | `None` | `Sequence[Any] \| None (keyword-only)` |
+| `x_rotation` | `'auto'` | `Number \| Literal['auto'] (keyword-only)` |
 | `x_edges` | `None` | `Sequence[Number] \| None (keyword-only)` |
 | `y_edges` | `None` | `Sequence[Number] \| None (keyword-only)` |
 | `cmap` | `'viridis'` | `ColormapName \| Sequence[Color] (keyword-only)` |
@@ -936,25 +981,32 @@ cards (exposing `x`, `y`, `x_label`, `y_label`, `size`, `c`,
 ## Plot.addLegend
 
 ```python
-Plot.addLegend(anchor: LegendAnchor | None='auto', text_size: Number | None=None, text_color: Color | None=None, marker_scale: Number=1, box_color: Color | None=None, box_border_color: Color | None=None, box_opacity: Number=0.92, position: Point | None=None) -> None
+Plot.addLegend(anchor: LegendAnchor | None='auto', text_size: Number | None=None, text_color: Color | None=None, marker_scale: Number=1, box_color: Color | None=None, box_border_color: Color | None=None, box_opacity: Number=0.92, position: Point | None=None, *, columns: int | None=None, title: str | None=None, pad: Number=12) -> None
 ```
 
-Draw a legend from previously labeled line, scatter and bar series.
+Draw a legend inside the plot or in an outside `"right"` / `"bottom"` / `"top"` panel.
 
-At least one labeled series is required. Entries are sorted by type
-(bar, plot, scatter), preserving order within each type. `anchor`
-defaults to `"auto"`, which evaluates the eight compass candidates
-(`"NE"`, `"NW"`, `"SE"`, `"SW"`, `"N"`, `"S"`, `"E"`,
-`"W"`) against plotted lines, markers, bars, bands, bubbles, boxes
-and heatmap cells, picking an unobstructed location (preferring
-`"NE"` when clear) or minimizing overlap when every corner is busy.
-Pass any explicit compass string to pin the location, or
-`position=(x, y)` to override `anchor` with a canvas-space reference
-near the box's top-left (the box begins `5*marker_scale` units left of
-`x`; supply `position` if `anchor=None`). `text_color`,
-`box_color` and `box_border_color` default to `style.ink_color`,
-`style.legend_bg` and `style.legend_border`. Draw last so all series
-are registered and the legend sits above the data.
+Entries are sorted stably by type (bar, plot, scatter). `anchor` accepts:
+
+* `"auto"` (default, or `"inside"` / `"overlay"`): collision-avoiding
+  placement overlaid inside the plot rectangle across the 8 compass candidates.
+* `"NE"`, `"NW"`, `"SE"`, `"SW"`, `"N"`, `"S"`, `"E"`, `"W"`:
+  pinned compass position overlaid inside the plot rectangle.
+* `"right"` (or `"outside-right"`): dedicated panel to the right of the
+  plot; expands `self.width` (and `self.height` if taller than the canvas)
+  while keeping data-to-canvas coordinates invariant.
+* `"bottom"` (or `"outside-bottom"`): horizontal multi-column panel
+  below the x-axis; expands `self.height` automatically.
+* `"top"` (or `"outside-top"`): horizontal multi-column panel above
+  the plot area (below any plot title); expands `self.height` automatically.
+* `position=(x, y)` (or `anchor=None` with `position`): explicit
+  canvas coordinates near the box's top-left.
+
+`columns` sets the column count (`None` = `1` for overlaid legends,
+auto-wrapped horizontally for `"bottom"` / `"top"`, and `1`—wrapping
+to `2`–`3` only when taller than the plot—for `"right"`). When this
+plot belongs to a `Figure`, growing `width` or `height` via an
+outside legend recalculates the parent figure's dimensions automatically.
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
@@ -966,6 +1018,9 @@ are registered and the legend sits above the data.
 | `box_border_color` | `None` | `Color \| None` |
 | `box_opacity` | `0.92` | `Number` |
 | `position` | `None` | `Point \| None` |
+| `columns` | `None` | `int \| None (keyword-only)` |
+| `title` | `None` | `str \| None (keyword-only)` |
+| `pad` | `12` | `Number (keyword-only)` |
 
 [Source](../../svgflow/canvas.py)
 
@@ -974,7 +1029,7 @@ are registered and the legend sits above the data.
 ## Plot.easyTicks
 
 ```python
-Plot.easyTicks(color: Color | None=None, ticks_per_unit: Number=0.01, notch_thickness: Number=2, notch_length: Number | None=None, rot_x: Number=0, rot_y: Number=0, text_size: Number | None=None, grid: bool=False, *, nice: bool=True) -> None
+Plot.easyTicks(color: Color | None=None, ticks_per_unit: Number=0.01, notch_thickness: Number=2, notch_length: Number | None=None, rot_x: Number | Literal['auto']='auto', rot_y: Number=0, text_size: Number | None=None, grid: bool=False, *, nice: bool=True, xformat: Any=None, yformat: Any=None) -> None
 ```
 
 Draw automatically spaced ticks along both axes.
@@ -983,8 +1038,9 @@ Draw automatically spaced ticks along both axes.
 When `nice=True` (default), tick intervals are rounded to convenient
 `1`, `2`, `2.5` or `5 x 10^k` steps with compact labels (no
 trailing `.00` clutter). Pass `nice=False` for legacy `linspace`
-ticks formatted to two decimal places. For categories or custom
-formatting use `addTicksX` and `addTicksY`.
+ticks formatted to two decimal places. Pass `xformat` / `yformat`
+(e.g. `"{:.0%}"`, `"${:,.0f}"`, or a callable) to format tick labels
+and hover tooltips directly.
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
@@ -992,11 +1048,13 @@ formatting use `addTicksX` and `addTicksY`.
 | `ticks_per_unit` | `0.01` | `Number` |
 | `notch_thickness` | `2` | `Number` |
 | `notch_length` | `None` | `Number \| None` |
-| `rot_x` | `0` | `Number` |
+| `rot_x` | `'auto'` | `Number \| Literal['auto']` |
 | `rot_y` | `0` | `Number` |
 | `text_size` | `None` | `Number \| None` |
 | `grid` | `False` | `bool` |
 | `nice` | `True` | `bool (keyword-only)` |
+| `xformat` | `None` | `Any (keyword-only)` |
+| `yformat` | `None` | `Any (keyword-only)` |
 
 [Source](../../svgflow/canvas.py)
 
@@ -1005,10 +1063,10 @@ formatting use `addTicksX` and `addTicksY`.
 ## Plot.easyAxes
 
 ```python
-Plot.easyAxes(color: Color | None=None, thickness: Number=2, directed: bool=True, ticks_per_unit: Number=0.01, notch_length: Number | None=None, rot_x: Number=0, rot_y: Number=0, text_size: Number | None=None, grid: bool=False, *, nice: bool=True, arrow_size: Number=1, arrow_style: ArrowStyle | None=None) -> None
+Plot.easyAxes(color: Color | None=None, thickness: Number=2, directed: bool=True, ticks_per_unit: Number=0.01, notch_length: Number | None=None, rot_x: Number | Literal['auto']='auto', rot_y: Number=0, text_size: Number | None=None, grid: bool=False, *, nice: bool=True, xformat: Any=None, yformat: Any=None, arrow_size: Number=1, arrow_style: ArrowStyle | None=None) -> None
 ```
 
-Draw axes and automatically chosen ticks.
+Draw axes and automatically chosen (optionally formatted) ticks.
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
@@ -1017,11 +1075,13 @@ Draw axes and automatically chosen ticks.
 | `directed` | `True` | `bool` |
 | `ticks_per_unit` | `0.01` | `Number` |
 | `notch_length` | `None` | `Number \| None` |
-| `rot_x` | `0` | `Number` |
+| `rot_x` | `'auto'` | `Number \| Literal['auto']` |
 | `rot_y` | `0` | `Number` |
 | `text_size` | `None` | `Number \| None` |
 | `grid` | `False` | `bool` |
 | `nice` | `True` | `bool (keyword-only)` |
+| `xformat` | `None` | `Any (keyword-only)` |
+| `yformat` | `None` | `Any (keyword-only)` |
 | `arrow_size` | `1` | `Number (keyword-only)` |
 | `arrow_style` | `None` | `ArrowStyle \| None (keyword-only)` |
 

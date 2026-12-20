@@ -160,10 +160,8 @@ s.addBullets(
      ("Highlights:", ["41% lower p95 error", "14 light & dark themes"])],
     row=0, col=0, rowspan=2, title="Summary", card=True,
 )
-flow = s.subflow(0, 1, caption="Two-stage policy pipeline", label="fig:pipe")
-flow.addNode("a", 120, flow.height / 2, label="Demand")
-flow.addNode("b", 380, flow.height / 2, label="Policy")
-flow.addEdge("a", "b", directed=True)
+flow = s.subflow(0, 1, caption="Three-stage policy pipeline", label="fig:pipe")
+flow.addRow(["Demand", "Convolve PMF", "Policy"], pad=16)
 
 ax = s.subplot(1, 1, x_range=(0, 10), y_range=(0, 100))
 ax.easyAxes(directed=False, grid=True)

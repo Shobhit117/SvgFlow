@@ -160,7 +160,7 @@ main { padding: 18px 0 32px; }
 .sf-plots { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--sf-w)), 1fr)); }
 .sf-plots.sf-single { grid-template-columns: minmax(0, calc(var(--sf-w) * 1.4)); }
 .sf-plot { position: relative; margin: 0; padding: 8px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
-.sf-plot svg { display: block; width: 100%; height: auto; }
+.sf-plot > svg, .sf-svg-stage > svg { display: block; width: 100%; height: auto; }
 .sf-actions { position: absolute; top: 8px; right: 8px; display: flex; gap: 4px; opacity: 0; transition: opacity .15s; z-index: 2; }
 .sf-plot:hover .sf-actions, .sf-actions:focus-within { opacity: 1; }
 .sf-act, .sf-plot .sf-dl { font: inherit; font-size: .74rem; padding: 3px 7px; border: 1px solid var(--line); border-radius: 6px; background: rgba(255,255,255,.94); color: var(--muted); cursor: pointer; box-shadow: 0 1px 3px rgba(0,0,0,.06); white-space: nowrap; }
@@ -968,7 +968,7 @@ svg [data-sf-leg-sw].sf-leg-off, svg [data-sf-fleg-sw].sf-leg-off { opacity: .25
   max-width: 100%; max-height: 100%; display: flex; align-items: center; justify-content: center;
   border-radius: 8px; overflow: hidden; box-shadow: 0 20px 50px rgba(0, 0, 0, .5); background: #ffffff;
 }
-.sf-lb-card svg { display: block; width: min(94vw, calc((100vh - 96px) * var(--lb-w, 16) / var(--lb-h, 10))); height: auto; max-height: calc(100vh - 96px); }
+.sf-lb-card > svg { display: block; width: min(94vw, calc((100vh - 96px) * var(--lb-w, 16) / var(--lb-h, 10))); height: auto; max-height: calc(100vh - 96px); }
 .sf-lb-hint {
   position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%);
   font-size: .74rem; color: #cbd5e1; background: rgba(15, 23, 42, .78); border: 1px solid rgba(148, 163, 184, .24);
@@ -977,6 +977,7 @@ svg [data-sf-leg-sw].sf-leg-off, svg [data-sf-fleg-sw].sf-leg-off { opacity: .25
 @media print { .sf-tooltip, .sf-lightbox { display: none !important; } }
 svg foreignObject { overflow: visible; }
 .sf-fo-math-disp { display: block; text-align: center; margin: .4em 0; }
+.katex svg { display: block; position: absolute; width: 100%; height: inherit; max-width: none; max-height: none; pointer-events: none; }
 """
 
 _SHARED_JS = r"""
@@ -993,28 +994,17 @@ _SHARED_JS = r"""
     if (DATA && DATA.tooltips === false) tipsEnabled = false;
   }
 
-  // ---- Packaged KaTeX math rendering (no-op when KaTeX is not bundled) -----
-  function renderMath(root, htmlOnly) {
-    if (!root || typeof window.katex === "undefined" || !root.querySelectorAll) return;
-    var nodes = root.querySelectorAll(".sf-math[data-sf-tex]");
-    for (var i = 0; i < nodes.length; i++) {
-      var m = nodes[i];
-      if (!htmlOnly && m.getAttribute("data-sf-katex") === "1") continue;
-      var tex = m.getAttribute("data-sf-tex") || "";
-      var disp = m.getAttribute("data-sf-display") === "1";
-      try {
-        window.katex.render(tex, m, {
-          displayMode: disp,
-          output: htmlOnly ? "html" : "htmlAndMathml",
-          throwOnError: false,
-          strict: "ignore"
-        });
-      } catch (err) {}
-      m.setAttribute("data-sf-katex", "1");
-    }
-    var fitBoxes = root.querySelectorAll("[data-sf-autofit]");
-    for (var j = 0; j < fitBoxes.length; j++) {
-      var box = fitBoxes[j];
+  // ---- Packaged KaTeX math rendering & visibility-aware box autofit --------
+  function isLaidOut(root) {
+    if (!root || !root.getClientRects) return false;
+    return root.getClientRects().length > 0;
+  }
+
+  function fitBoxes(root) {
+    if (!root || !root.querySelectorAll || !isLaidOut(root)) return;
+    var boxes = root.querySelectorAll("[data-sf-autofit]");
+    for (var j = 0; j < boxes.length; j++) {
+      var box = boxes[j];
       var maxH = parseFloat(box.getAttribute("data-sf-maxh")) || 0;
       var maxW = parseFloat(box.getAttribute("data-sf-maxw")) || 0;
       var baseSz = parseFloat(box.getAttribute("data-sf-basesz")) || 20;
@@ -1023,21 +1013,49 @@ _SHARED_JS = r"""
       if (box.getAttribute("data-sf-fitmode") === "scale") {
         box.style.transform = "";
         var sw = box.scrollWidth, sh = box.scrollHeight;
-        if ((maxW > 0 && sw > maxW + 1) || (maxH > 0 && sh > maxH + 1)) {
-          var sc = Math.min(maxW > 0 ? maxW / sw : 1, maxH > 0 ? maxH / sh : 1, 1);
+        var availW = maxW > 0 ? Math.max(maxW - 8, 10) : 0;
+        var availH = Math.max(maxH - 4, 10);
+        if ((availW > 0 && sw > availW + 0.5) || sh > availH + 0.5) {
+          var sc = Math.min(availW > 0 ? availW / sw : 1, availH / sh, 1);
           box.style.transformOrigin = box.getAttribute("data-sf-fitorigin") || "center center";
           box.style.transform = "scale(" + sc.toFixed(4) + ")";
         }
-      } else if (box.scrollHeight > maxH + 1 && baseSz > minSz) {
-        var lo = minSz, hi = baseSz;
-        for (var step = 0; step < 8; step++) {
-          var mid = (lo + hi) / 2;
-          box.style.fontSize = mid.toFixed(2) + "px";
-          if (box.scrollHeight <= maxH + 1) lo = mid; else hi = mid;
+      } else if (baseSz > minSz) {
+        box.style.fontSize = baseSz.toFixed(2) + "px";
+        if (box.scrollHeight > maxH + 1) {
+          var lo = minSz, hi = baseSz;
+          for (var step = 0; step < 8; step++) {
+            var mid = (lo + hi) / 2;
+            box.style.fontSize = mid.toFixed(2) + "px";
+            if (box.scrollHeight <= maxH + 1) lo = mid; else hi = mid;
+          }
+          box.style.fontSize = lo.toFixed(2) + "px";
         }
-        box.style.fontSize = lo.toFixed(2) + "px";
       }
     }
+  }
+
+  function renderMath(root, htmlOnly) {
+    if (!root || !root.querySelectorAll) return;
+    if (typeof window.katex !== "undefined") {
+      var nodes = root.querySelectorAll(".sf-math[data-sf-tex]");
+      for (var i = 0; i < nodes.length; i++) {
+        var m = nodes[i];
+        if (!htmlOnly && m.getAttribute("data-sf-katex") === "1") continue;
+        var tex = m.getAttribute("data-sf-tex") || "";
+        var disp = m.getAttribute("data-sf-display") === "1";
+        try {
+          window.katex.render(tex, m, {
+            displayMode: disp,
+            output: htmlOnly ? "html" : "htmlAndMathml",
+            throwOnError: false,
+            strict: "ignore"
+          });
+        } catch (err) {}
+        m.setAttribute("data-sf-katex", "1");
+      }
+    }
+    fitBoxes(root);
   }
 
   // ---- Optional gzip+base64 SVG payloads (compress=True) -------------------
@@ -1086,18 +1104,36 @@ _SHARED_JS = r"""
   // ---- Standalone SVG & High-DPI PNG export --------------------------------
   function embedFontsInSvg(rawSvg) {
     var svg = rawSvg;
-    if (typeof window.katex !== "undefined" && svg.indexOf("data-sf-tex=") >= 0 && typeof DOMParser !== "undefined") {
+    if (typeof window.katex !== "undefined" && svg.indexOf("data-sf-tex=") >= 0) {
       try {
-        var doc = new DOMParser().parseFromString(svg, "image/svg+xml");
-        if (doc && doc.documentElement && !doc.querySelector("parsererror")) {
-          renderMath(doc.documentElement, true);
-          svg = new XMLSerializer().serializeToString(doc.documentElement);
+        if (typeof document !== "undefined" && document.body && svg.indexOf("data-sf-autofit=") >= 0) {
+          var sz = parseSvgSize(svg);
+          var probe = makeEl("div");
+          probe.style.cssText = "position:fixed;left:-99999px;top:0;visibility:hidden;pointer-events:none;width:" + sz.w + "px;height:" + sz.h + "px;";
+          probe.innerHTML = svg;
+          document.body.appendChild(probe);
+          try {
+            renderMath(probe, true);
+            var probeSvg = probe.querySelector("svg");
+            if (probeSvg) svg = new XMLSerializer().serializeToString(probeSvg);
+          } finally {
+            probe.remove();
+          }
+        } else if (typeof DOMParser !== "undefined") {
+          var doc = new DOMParser().parseFromString(svg, "image/svg+xml");
+          if (doc && doc.documentElement && !doc.querySelector("parsererror")) {
+            renderMath(doc.documentElement, true);
+            svg = new XMLSerializer().serializeToString(doc.documentElement);
+          }
         }
       } catch (e) {}
     }
     var cssParts = [];
     if (fontEl && fontEl.textContent.trim()) cssParts.push(fontEl.textContent.trim());
-    if (katexCssEl && katexCssEl.textContent.trim() && svg.indexOf("katex") >= 0) cssParts.push(katexCssEl.textContent.trim());
+    if (katexCssEl && katexCssEl.textContent.trim() && svg.indexOf("katex") >= 0) {
+      cssParts.push(katexCssEl.textContent.trim());
+      cssParts.push("svg foreignObject{overflow:visible}.sf-fo-math-disp{display:block;text-align:center;margin:.4em 0}");
+    }
     if (!cssParts.length) return svg;
     var css = cssParts.join("\n");
     return svg.replace(/<svg[^>]*>/, function (m) { return m + "<style>" + css + "</style>"; });
@@ -1327,6 +1363,7 @@ _SHARED_JS = r"""
     lbCard.style.setProperty("--lb-w", String(sz.w));
     lbCard.style.setProperty("--lb-h", String(sz.h));
     lbCard.innerHTML = prefixLbIds(rawSvg);
+    lb.hidden = false;
     renderMath(lbCard);
     lbState.svgEl = lbCard.querySelector("svg");
     if (focusBox && focusBox.w > 0 && focusBox.h > 0) {
@@ -1341,7 +1378,6 @@ _SHARED_JS = r"""
     } else {
       lbState.x = 0; lbState.y = 0; lbState.w = sz.w; lbState.h = sz.h;
     }
-    lb.hidden = false;
     applyLbViewBox();
   }
 
@@ -2026,6 +2062,7 @@ _SHARED_JS = r"""
     closeLightbox: closeLightbox,
     focusBoxFromEvent: focusBoxFromEvent,
     renderMath: renderMath,
+    fitBoxes: fitBoxes,
     isLightboxOpen: function () { return !lb.hidden; }
   };
 })();

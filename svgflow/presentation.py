@@ -25,6 +25,7 @@ from .html_report import build_html_page, svg_field
 from .images import image_data_uri
 from .inkscape_fonts import inkscape_font_env
 from .katex_bundle import (
+    approx_math_plain_text,
     format_html_segments,
     has_math_tokens,
     strip_outer_math_delimiters,
@@ -524,7 +525,7 @@ class Slide(Figure):
             top += th
         if subtitle:
             if title:
-                top += 0.22 * s.subtitle_size
+                top += 0.36 * s.subtitle_size
             _, sh = self._addTextOrMathHeading(
                 subtitle,
                 float(pad),
@@ -649,6 +650,27 @@ class Slide(Figure):
         self.used_fonts.add(fname)
         return xml_escape(get_font(fname).css_family().replace('"', "'"), {'"': "&quot;"})
 
+    def _measureHeadingHeight(
+        self,
+        text: Any,
+        max_w: float,
+        *,
+        size: float,
+        bold: bool = False,
+        line_height: float = 1.2,
+        font: str | None = None,
+    ) -> float:
+        """Estimate the vertical advance of :meth:`_addTextOrMathHeading` (accounting for KaTeX inline height)."""
+        eff_font = font or self.default_font or DEFAULT_FONT
+        txt_str = str(text)
+        if not self.math or not has_math_tokens(txt_str):
+            lines = self._textLines(txt_str, size, eff_font, bold, False, max_w)
+            return max(1, len(lines)) * float(line_height) * float(size)
+        approx_str = approx_math_plain_text(txt_str)
+        lines = self._textLines(approx_str, size, eff_font, bold, False, max_w)
+        eff_lh = max(float(line_height), 1.28)
+        return max(1, len(lines)) * eff_lh * float(size) + 0.18 * float(size)
+
     def _addTextOrMathHeading(
         self,
         text: Any,
@@ -683,16 +705,18 @@ class Slide(Figure):
                 line_height=line_height,
                 max_width=max_w,
             )
-        lines = self._textLines(txt_str, size, eff_font, bold, False, max_w)
-        bh = max(1, len(lines)) * line_height * size
-        fo_h = bh + 0.35 * size
+        approx_str = approx_math_plain_text(txt_str)
+        lines = self._textLines(approx_str, size, eff_font, bold, False, max_w)
+        eff_lh = max(float(line_height), 1.28)
+        bh = max(1, len(lines)) * eff_lh * size + 0.18 * size
+        fo_h = bh + 0.25 * size
         fam = self._xhtmlFontFamily(eff_font)
         wt = "700" if bold else "400"
         inner = format_html_segments(txt_str, xml_escape, enable_math=True, xhtml=True)
         self.contents.append(
             f'<foreignObject x="{x:.2f}" y="{y:.2f}" width="{max_w:.2f}" height="{fo_h:.2f}">'
             f'<div xmlns="http://www.w3.org/1999/xhtml" class="sf-fo-hdr" '
-            f'style="font-family:{fam};font-size:{size:.2f}px;font-weight:{wt};line-height:{line_height};'
+            f'style="font-family:{fam};font-size:{size:.2f}px;font-weight:{wt};line-height:{eff_lh};'
             f'color:{xml_escape(str(color))};text-align:{align};margin:0;padding:0;">{inner}</div>'
             "</foreignObject>"
         )
@@ -1245,24 +1269,27 @@ class Slide(Figure):
 
         s = self.slide_style
         ix, iy, iw, ih = self._prepareTextCell(row, col, rowspan, colspan, title, card, box_color, border, pad)
-        num_str, prefix, body = self._refBook().allocate(
+        num_str, prefix, _ = self._refBook().allocate(
             "equation",
             caption,
             label=label,
             numbered=numbered,
             slide_index=self._slideIndex(),
         )
+        body = (caption or "").strip()
         csize = float(0.75 * float(s.body_size) if caption_size is None else caption_size)
         font = self.default_font or DEFAULT_FONT
         cap_lines: list[str] = []
         cap_h = 0.0
-        if prefix and body:
-            full_cap = f"{prefix} {body}".strip()
-            cap_lines = _wrap_cell(full_cap, max(iw, 20.0), csize, font, False)
-            cap_h = len(cap_lines) * 1.25 * csize + 0.5 * csize
-        elif body:
-            cap_lines = _wrap_cell(body, max(iw, 20.0), csize, font, False)
-            cap_h = len(cap_lines) * 1.25 * csize + 0.5 * csize
+        full_cap = ""
+        cap_has_math = False
+        if body:
+            full_cap = f"{prefix} {body}".strip() if prefix else body
+            cap_has_math = bool(self.math and has_math_tokens(full_cap))
+            measure_cap = approx_math_plain_text(full_cap) if cap_has_math else full_cap
+            cap_lines = _wrap_cell(measure_cap, max(iw, 20.0), csize, font, False)
+            cap_lh = 1.35 if cap_has_math else 1.25
+            cap_h = len(cap_lines) * cap_lh * csize + (0.65 * csize if cap_has_math else 0.5 * csize)
         box_h = max(ih - cap_h, 10.0)
 
         fg = s.text_color if color is None else color
@@ -1297,26 +1324,39 @@ class Slide(Figure):
             f'<div xmlns="http://www.w3.org/1999/xhtml" '
             f'style="display:flex;align-items:{v_just};justify-content:{h_align};width:100%;height:100%;overflow:hidden;">'
             f'<div class="sf-fo-eq"{fit_attrs} '
-            f'style="display:inline-flex;align-items:center;font-family:{fam};font-size:{eq_fsize:.2f}px;'
-            f'color:{xml_escape(str(fg))};text-align:{align};">'
-            f'<div style="display:flex;flex-direction:column;gap:8px;">{"".join(eq_items)}</div>{tag_xhtml}'
+            f'style="flex:0 0 auto;width:max-content;display:inline-flex;align-items:center;'
+            f'font-family:{fam};font-size:{eq_fsize:.2f}px;color:{xml_escape(str(fg))};text-align:{align};">'
+            f'<div style="flex:0 0 auto;display:flex;flex-direction:column;gap:8px;">{"".join(eq_items)}</div>{tag_xhtml}'
             "</div></div></foreignObject>"
         )
 
         if cap_lines:
             self.used_fonts.add(font)
-            self.contents.extend(
-                _svg_caption_lines(
-                    cap_lines,
-                    prefix,
-                    body,
-                    ix + iw / 2.0,
-                    iy + box_h + 0.5 * csize,
-                    csize,
-                    s.muted_color,
-                    font,
+            if cap_has_math:
+                pfx_xhtml = f'<strong style="font-weight:700;">{xml_escape(prefix)}</strong> ' if prefix else ""
+                body_xhtml = format_html_segments(body, xml_escape, enable_math=True, xhtml=True)
+                cap_fo_y = iy + box_h + 0.35 * csize
+                cap_fo_h = max(cap_h, 1.5 * csize)
+                self.contents.append(
+                    f'<foreignObject x="{ix:.2f}" y="{cap_fo_y:.2f}" width="{iw:.2f}" height="{cap_fo_h:.2f}">'
+                    f'<div xmlns="http://www.w3.org/1999/xhtml" class="sf-fo-cap" '
+                    f'style="font-family:{fam};font-size:{csize:.2f}px;line-height:1.35;'
+                    f'color:{xml_escape(str(s.muted_color))};text-align:center;margin:0;padding:0;">'
+                    f"{pfx_xhtml}{body_xhtml}</div></foreignObject>"
                 )
-            )
+            else:
+                self.contents.extend(
+                    _svg_caption_lines(
+                        cap_lines,
+                        prefix,
+                        body,
+                        ix + iw / 2.0,
+                        iy + box_h + 0.5 * csize,
+                        csize,
+                        s.muted_color,
+                        font,
+                    )
+                )
         return ix, iy, iw, box_h
 
     def addImageBox(
@@ -1545,7 +1585,7 @@ body { display: flex; flex-direction: column; }
   .sf-deck:not(.sf-grid) .sf-slide.sf-active { max-width: none; width: min(100cqw, calc(100cqh * var(--w) / var(--h))); }
 }
 .sf-frame { width: 100%; border-radius: 8px; overflow: hidden; box-shadow: 0 18px 42px rgba(0,0,0,.38); background: transparent; }
-.sf-frame svg { display: block; width: 100%; height: auto; }
+.sf-frame > svg { display: block; width: 100%; height: auto; }
 .sf-frame svg .sf-toc-item { cursor: pointer; }
 .sf-frame svg .sf-toc-item:hover rect.sf-toc-hit { fill: var(--accent); fill-opacity: .12; }
 .sf-frame svg .sf-ref { cursor: pointer; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
@@ -1675,11 +1715,12 @@ _DECK_JS = r"""
     ".sfp-hint { font-weight: 400; text-transform: none; letter-spacing: 0; color: #64748b; }",
     ".sfp-cur-stage { flex: 1; min-height: 0; display: flex; align-items: center; justify-content: center; container-type: size; overflow: hidden; }",
     ".sfp-svg-wrap { position: relative; width: min(100cqw, calc(100cqh * var(--w, 16) / var(--h, 9))); border-radius: 6px; overflow: hidden; box-shadow: 0 8px 24px rgba(0,0,0,.4); cursor: crosshair; user-select: none; touch-action: none; }",
-    ".sfp-svg-wrap svg { display: block; width: 100%; height: auto; pointer-events: none; }",
+    ".sfp-svg-wrap > div > svg, .sfp-svg-wrap > svg { display: block; width: 100%; height: auto; pointer-events: none; }",
     ".sfp-laser { position: absolute; left: 0; top: 0; width: 10px; height: 10px; border-radius: 50%; background: radial-gradient(circle, #fff 0%, #ff3b30 45%, #dc2626 100%); box-shadow: 0 0 7px 2px rgba(239,68,68,.9); pointer-events: none; transform: translate(-50%, -50%); }",
     ".sfp-next-card { height: 148px; flex-shrink: 0; display: flex; align-items: center; gap: 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }",
     ".sfp-next-thumb { height: 124px; aspect-ratio: var(--w, 16) / var(--h, 9); border-radius: 5px; overflow: hidden; background: #0f172a; border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }",
-    ".sfp-next-thumb svg { display: block; width: 100%; height: auto; pointer-events: none; }",
+    ".sfp-next-thumb > svg { display: block; width: 100%; height: auto; pointer-events: none; }",
+    ".katex svg { display: block; position: absolute; width: 100%; height: inherit; max-width: none; max-height: none; pointer-events: none; }",
     ".sfp-next-meta { min-width: 0; display: flex; flex-direction: column; gap: 4px; }",
     ".sfp-next-title { font-size: .92rem; font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; }",
     ".sfp-end { font-size: .82rem; color: var(--muted); font-style: italic; }",
@@ -2140,7 +2181,12 @@ _DECK_JS = r"""
     deck.classList.toggle("sf-grid", gridOpen);
     stage.classList.toggle("sf-grid-stage", gridOpen);
     gridBtn.setAttribute("aria-pressed", String(gridOpen));
-    if (gridOpen && cards[cur]) cards[cur].scrollIntoView({ block: "nearest" });
+    if (gridOpen) {
+      cards.forEach(function (c) { if (c._frame && SF.fitBoxes) SF.fitBoxes(c._frame); });
+      if (cards[cur]) cards[cur].scrollIntoView({ block: "nearest" });
+    } else if (cards[cur] && cards[cur]._frame && SF.fitBoxes) {
+      SF.fitBoxes(cards[cur]._frame);
+    }
   }
 
   function writeHash() {
@@ -2152,6 +2198,7 @@ _DECK_JS = r"""
     if (!total) return;
     cur = Math.max(0, Math.min(total - 1, index));
     cards.forEach(function (c, i) { c.classList.toggle("sf-active", i === cur); });
+    if (cards[cur] && cards[cur]._frame && SF.fitBoxes) SF.fitBoxes(cards[cur]._frame);
     jump.value = String(cur);
     prevBtn.disabled = cur <= 0;
     nextBtn.disabled = cur >= total - 1;
@@ -2678,20 +2725,19 @@ class Presentation:
         slide.title = heading
         slide.subtitle = subtitle
 
-        pad = s.padding
-        max_w = max(self.width - 2.4 * pad, 80)
-        cx = self.width / 2
-        ksize = round(0.85 * s.body_size, 1)
-        tsize = round(1.32 * s.title_size, 1)
-        ssize = round(1.15 * s.subtitle_size, 1)
+        pad = float(s.padding)
+        max_w = float(max(self.width - 2.4 * pad, 80))
+        hx = (float(self.width) - max_w) / 2.0
+        cx = float(self.width) / 2.0
+        ksize = round(0.85 * float(s.body_size), 1)
+        tsize = round(1.32 * float(s.title_size), 1)
+        ssize = round(1.15 * float(s.subtitle_size), 1)
         kicker = f"SECTION {rec.number}" if rec.number is not None else None
-        title_lines = slide._textLines(title, tsize, slide.default_font, True, False, max_w)
-        sub_lines = slide._textLines(subtitle, ssize, slide.default_font, False, False, max_w) if subtitle else []
         kh = (1.3 * ksize + 14) if kicker else 0.0
-        th = len(title_lines) * 1.18 * tsize
-        sh = len(sub_lines) * 1.3 * ssize
-        total = kh + th + (22 + sh if sub_lines else 0) + 22
-        y = max(pad, (self.height - total) / 2)
+        th = slide._measureHeadingHeight(title, max_w, size=tsize, bold=True, line_height=1.18) if title else 0.0
+        sh = slide._measureHeadingHeight(subtitle, max_w, size=ssize, bold=False, line_height=1.3) if subtitle else 0.0
+        total = kh + th + (22 + sh if subtitle else 0) + 22
+        y = max(pad, (float(self.height) - total) / 2.0)
         if kicker:
             slide.addText(
                 kicker,
@@ -2707,31 +2753,31 @@ class Presentation:
         else:
             slide.addLine(cx - 36, y, cx + 36, y, color=s.accent_color, thickness=4.5)
             y += 22
-        slide.addText(
-            title_lines,
-            cx,
-            y,
-            color=s.title_color,
-            size=tsize,
-            weight="bold",
-            anchor="middle",
-            baseline="hanging",
-            valign="top",
-            line_height=1.18,
-        )
-        y += th
-        if sub_lines:
-            y += 20
-            slide.addText(
-                sub_lines,
-                cx,
+        if title:
+            _, th_drawn = slide._addTextOrMathHeading(
+                title,
+                hx,
                 y,
+                max_w,
+                color=s.title_color,
+                size=tsize,
+                bold=True,
+                line_height=1.18,
+                align="center",
+            )
+            y += th_drawn
+        if subtitle:
+            y += 20
+            slide._addTextOrMathHeading(
+                subtitle,
+                hx,
+                y,
+                max_w,
                 color=s.subtitle_color,
                 size=ssize,
-                anchor="middle",
-                baseline="hanging",
-                valign="top",
+                bold=False,
                 line_height=1.3,
+                align="center",
             )
         self._slides.append((heading, slide))
         return slide
@@ -2981,66 +3027,62 @@ class Presentation:
         slide.title = main_title
         slide.subtitle = sub
 
-        pad = s.padding
-        max_w = max(self.width - 2.4 * pad, 80)
-        cx = self.width / 2
-        tsize = round(1.42 * s.title_size, 1)
-        ssize = round(1.22 * s.subtitle_size, 1)
-        msize = round(0.85 * s.body_size, 1)
+        pad = float(s.padding)
+        max_w = float(max(self.width - 2.4 * pad, 80))
+        hx = (float(self.width) - max_w) / 2.0
+        cx = float(self.width) / 2.0
+        tsize = round(1.42 * float(s.title_size), 1)
+        ssize = round(1.22 * float(s.subtitle_size), 1)
+        msize = round(0.85 * float(s.body_size), 1)
 
-        title_lines = slide._textLines(main_title, tsize, slide.default_font, True, False, max_w) if main_title else []
-        sub_lines = slide._textLines(sub, ssize, slide.default_font, False, False, max_w) if sub else []
-        meta_lines = slide._textLines(meta, msize, slide.default_font, False, False, max_w) if meta else []
-
-        th = len(title_lines) * 1.18 * tsize
-        sh = len(sub_lines) * 1.3 * ssize
-        mh = len(meta_lines) * 1.3 * msize
-        total = th + (26 + sh if sub_lines else 0) + (28 + mh if meta_lines else 0) + 22
-        y = max(pad, (self.height - total) / 2)
+        th = slide._measureHeadingHeight(main_title, max_w, size=tsize, bold=True, line_height=1.18) if main_title else 0.0
+        sh = slide._measureHeadingHeight(sub, max_w, size=ssize, bold=False, line_height=1.3) if sub else 0.0
+        mh = slide._measureHeadingHeight(meta, max_w, size=msize, bold=False, line_height=1.3) if meta else 0.0
+        total = th + (26 + sh if sub else 0) + (28 + mh if meta else 0) + 22
+        y = max(pad, (float(self.height) - total) / 2.0)
 
         # Short centered accent bar above the main title.
         slide.addLine(cx - 36, y, cx + 36, y, color=s.accent_color, thickness=4.5)
         y += 24
-        if title_lines:
-            slide.addText(
-                title_lines,
-                cx,
+        if main_title:
+            _, th_drawn = slide._addTextOrMathHeading(
+                main_title,
+                hx,
                 y,
+                max_w,
                 color=s.title_color,
                 size=tsize,
-                weight="bold",
-                anchor="middle",
-                baseline="hanging",
-                valign="top",
+                bold=True,
                 line_height=1.18,
+                align="center",
             )
-            y += th
-        if sub_lines:
+            y += th_drawn
+        if sub:
             y += 20
-            slide.addText(
-                sub_lines,
-                cx,
+            _, sh_drawn = slide._addTextOrMathHeading(
+                sub,
+                hx,
                 y,
+                max_w,
                 color=s.subtitle_color,
                 size=ssize,
-                anchor="middle",
-                baseline="hanging",
-                valign="top",
+                bold=False,
                 line_height=1.3,
+                align="center",
             )
-            y += sh
-        if meta_lines:
+            y += sh_drawn
+        if meta:
             y += 28
-            slide.addText(
-                meta_lines,
-                cx,
+            slide._addTextOrMathHeading(
+                meta,
+                hx,
                 y,
+                max_w,
                 color=s.muted_color,
                 size=msize,
-                anchor="middle",
-                baseline="hanging",
-                valign="top",
+                bold=False,
                 line_height=1.3,
+                align="center",
             )
 
         self._slides.append((main_title, slide))

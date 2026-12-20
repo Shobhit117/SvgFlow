@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 from svgflow import DataFramePlots, HtmlReport, Plot, Presentation, Slide
 from svgflow.katex_bundle import (
+    approx_math_plain_text,
     build_katex_css,
     format_html_segments,
     has_math_tokens,
@@ -353,6 +354,96 @@ class PresentationKatexTests(unittest.TestCase):
         self.assertIn('id="sf-katex-css"', rep_html)
         rep_svg = _extract_payload(rep_html)["tabs"][0]["blocks"][0]["s"]
         ET.fromstring(rep_svg)
+
+    def test_title_slide_header_spacing_sqrt_svg_scoping_and_autofit_regressions(self):
+        # 1. Title slide & section divider render KaTeX via <foreignObject> (and measure compact math width):
+        compact = approx_math_plain_text(r"Optimal Policy ($F_{D_t^{L+R}}^{-1}(\alpha)$)")
+        self.assertLess(len(compact), 28)
+
+        deck = Presentation(
+            r"OptiStock Policy ($F_{D_t^{L+R}}^{-1}(\alpha)$)",
+            subtitle=r"Service Quantile $\alpha = 0.95$",
+            theme="ocean",
+        )
+        deck.addTitleSlide(meta=r"Confidence $1 - \delta = 0.99$")
+        deck.addSection(r"Tail Asymptotics ($\alpha \to 1$)", subtitle=r"Lead-time variance $\sigma_L^2$", divider=True)
+
+        # 2. Content slide with KaTeX in title reserves tall math line-height + generous gap before subtitle:
+        s_hdr = deck.addSlide(r"Steady-State Frontier ($\alpha = 0.95$)", subtitle="Pooled SKU Evaluation")
+        s_hdr.addBullets(["No math bullet"])
+
+        # 3. Equation slide (non-initial slide!) with \sqrt, wide formula, captioned & uncaptioned labeled equations:
+        s_eq = deck.addSlide("King's Formula vs. Exact DDLT", rows=1, cols=2)
+        s_eq.addEquation(
+            r"S_{\mathrm{King}}(\alpha) = (\mathbb{E}[L]+R)\hat{\mu}_D + \Phi^{-1}(\alpha)\sqrt{(\mathbb{E}[L]+R)\hat{\sigma}_D^2 + \mathrm{Var}(L)\hat{\mu}_D^2}",
+            row=0,
+            col=0,
+            caption=r"Gaussian King's Formula ($S_{\mathrm{King}}$).",
+            label="eq:king",
+            card=True,
+        )
+        s_eq.addEquation(
+            r"q^* = \frac{c_u}{c_u + c_o}",
+            row=0,
+            col=1,
+            label="eq:fractile",
+            card=True,
+        )
+
+        html = deck.toHtml(compress=False)
+        data = _extract_payload(html)
+
+        # Title slide (index 0) and section divider (index 1) both emit <foreignObject> with sf-math spans:
+        title_svg = data["slides"][0]["s"]
+        div_svg = data["slides"][1]["s"]
+        self.assertEqual(title_svg.count('class="sf-math"'), 3)  # title, subtitle, and meta
+        self.assertEqual(div_svg.count('class="sf-math"'), 2)    # section title and subtitle
+        ET.fromstring(title_svg)
+        ET.fromstring(div_svg)
+
+        # Header spacing on Slide 2 (index 2): subtitle y must clear 1.46 * title_size + 0.36 * subtitle_size
+        hdr_svg = data["slides"][2]["s"]
+        hdr_root = ET.fromstring(hdr_svg)
+        fo_hdr = next(el for el in hdr_root.iter() if el.tag.endswith("foreignObject"))
+        fo_y = float(fo_hdr.attrib["y"])
+        sub_text = next(
+            el for el in hdr_root.iter()
+            if el.tag.endswith("text") and (el.text or "") == "Pooled SKU Evaluation"
+        )
+        m_tr = re.search(r"translate\(([0-9.-]+)\s+([0-9.-]+)\)", sub_text.attrib.get("transform", ""))
+        assert m_tr is not None
+        sub_y = float(m_tr.group(2))
+        tsize = float(s_hdr.slide_style.title_size)
+        ssize = float(s_hdr.slide_style.subtitle_size)
+        self.assertGreaterEqual(sub_y - fo_y, 1.45 * tsize + 0.35 * ssize)
+
+        # Equation slide (index 3):
+        # - .sf-fo-eq uses flex:0 0 auto;width:max-content; so wide formulas never flex-shrink off-center
+        # - captioned equation renders actual caption text ("Gaussian King's Formula") + math, NOT "Equation 1: Equation 1"
+        # - uncaptioned labeled equation renders "(2)" badge without a duplicate bottom caption
+        eq_svg = data["slides"][3]["s"]
+        ET.fromstring(eq_svg)
+        self.assertIn("flex:0 0 auto;width:max-content;", eq_svg)
+        self.assertIn("Gaussian King", eq_svg)
+        self.assertNotIn("Equation 1: Equation 1", eq_svg)
+        self.assertIn(">(2)<", eq_svg)
+        self.assertNotIn("Equation 2", eq_svg)
+
+        # Outer SVG CSS selectors must use direct-child "> svg" so KaTeX's internal <svg> (\sqrt) is never collapsed:
+        for bad_selector in (".sf-frame svg {", ".sfp-svg-wrap svg {", ".sfp-next-thumb svg {", ".sf-lb-card svg {"):
+            self.assertNotIn(bad_selector, html)
+        self.assertIn(".sf-frame > svg", html)
+        self.assertIn(".sf-lb-card > svg", html)
+        self.assertIn(".katex svg { display: block; position: absolute; width: 100%; height: inherit;", html)
+
+        # Visibility-aware fitBoxes is wired into go(index) and setGrid(open) for initially hidden slides:
+        self.assertIn("fitBoxes: fitBoxes", html)
+        self.assertIn("SF.fitBoxes(cards[cur]._frame)", html)
+
+        # HtmlReport also uses direct-child ".sf-plot > svg, .sf-svg-stage > svg":
+        rep_html = HtmlReport("Sqrt Report").addEquation(r"\sqrt{x^2 + y^2}").toHtml(compress=False)
+        self.assertNotIn(".sf-plot svg {", rep_html)
+        self.assertIn(".sf-plot > svg, .sf-svg-stage > svg", rep_html)
 
 
 if __name__ == "__main__":

@@ -483,6 +483,53 @@ def strip_outer_math_delimiters(tex: str) -> str:
     return s
 
 
+def _approx_tex_to_plain(tex: str) -> str:
+    """Collapse raw TeX syntax into an approximate rendered-width plain string for line-wrap estimation."""
+    s = tex
+    # Remove sizing / spacing commands that occupy negligible horizontal width:
+    s = re.sub(r"\\(?:left|right|bigl|bigr|Bigl|Bigr|biggl|biggr|Biggl|Biggr|limits|nolimits|displaystyle|textstyle|scriptstyle)\b", "", s)
+    s = re.sub(r"\\[,;:!]", " ", s)
+    # Unwrap font/accent wrappers (\mathrm{DDLT} -> DDLT, \hat{\mu} -> \mu):
+    for _ in range(3):
+        nxt = re.sub(
+            r"\\(?:text|mathrm|mathbf|mathit|mathsf|mathtt|mathcal|mathbb|mathfrak|mathscr|operatorname|hat|widehat|tilde|widetilde|bar|overline|underline|vec|dot|ddot|sqrt)\s*\{([^{}]*)\}",
+            r"\1",
+            s,
+        )
+        if nxt == s:
+            break
+        s = nxt
+    # Collapse \frac{num}{den} to the wider of numerator / denominator:
+    for _ in range(3):
+        def _frac_repl(m: re.Match[str]) -> str:
+            a, b = m.group(1), m.group(2)
+            return a if len(a) >= len(b) else b
+        nxt = re.sub(r"\\(?:d|t|c)?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}", _frac_repl, s)
+        if nxt == s:
+            break
+        s = nxt
+    # Subscripts / superscripts render smaller (~60% width), and stacked sub+sup share horizontal x:
+    s = re.sub(r"_\{([^{}]*)\}\s*\^\{([^{}]*)\}|\^\{([^{}]*)\}\s*_\{([^{}]*)\}", lambda m: (m.group(1) or m.group(3) or "")[: max(1, (max(len(m.group(1) or m.group(3) or ""), len(m.group(2) or m.group(4) or "")) + 1) // 2)], s)
+    s = re.sub(r"[_^]\{([^{}]*)\}", lambda m: m.group(1)[: max(1, (len(m.group(1)) + 1) // 2)], s)
+    s = re.sub(r"[_^]\\[A-Za-z]+", "x", s)
+    s = re.sub(r"[_^][A-Za-z0-9+-]", "x", s)
+    # Remaining \macro names (\alpha, \sigma, \sum, \otimes, \Phi, ...) render as ~1 glyph:
+    s = re.sub(r"\\[A-Za-z]+", "M", s)
+    s = s.replace("{", "").replace("}", "")
+    s = re.sub(r"\s+", " ", s).strip()
+    return s or "M"
+
+
+def approx_math_plain_text(text: str, *, enable_math: bool = True) -> str:
+    """Replace inline/display math tokens in ``text`` with compact rendered-width placeholders for wrapping."""
+    if not enable_math:
+        return text
+    segments, has_m = split_math_tokens(text)
+    if not has_m:
+        return text
+    return "".join(_approx_tex_to_plain(seg.text) if seg.is_math else seg.text for seg in segments)
+
+
 def format_html_segments(
     text: str,
     plain_formatter: Callable[[str], str],

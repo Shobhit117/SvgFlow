@@ -356,6 +356,30 @@ class ReportAndPresentationTooltipTests(unittest.TestCase):
         self.assertEqual(payload["slides"][2]["n"], "Final note\n\nExtra point")
         self.assertNotIn("n", payload["slides"][3])
 
+    def test_tooltip_wrapping_and_compound_colon_parsing_rules(self):
+        p = Plot(260, 440, x_range=(0, 10), y_range=(85, 100))
+        p.addPlot(
+            [2, 8],
+            [92.1, 97.23],
+            color="#1e293b",
+            marker="circle",
+            label="DDLT: XGB Quantile (Round)",
+            tooltip=[
+                "DDLT: XGB Quantile (Round) (q=0.90): Fill=92.10%, On-Hand=7.12u, Lost=24,110",
+                "DDLT: XGB Quantile (Round) (q=0.95): Fill=97.23%, On-Hand=9.54u, Lost=14,014",
+            ],
+        )
+        rep = HtmlReport("Tooltip Layout")
+        rep.addFigure(p)
+        html = rep.toHtml(compress=False)
+
+        # Ensure word-break: normal + non-shrinking keys + wider max-width + compound ": " splitter are present:
+        self.assertIn("word-break: normal; overflow-wrap: break-word;", html)
+        self.assertIn("max-width: min(440px, calc(100vw - 24px))", html)
+        self.assertIn(".sf-tip-k { color: #cbd5e1; flex-shrink: 0; white-space: nowrap; }", html)
+        self.assertIn("function splitTipKeyVal(line)", html)
+        self.assertIn("sf-tip-inline", html)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -42,7 +42,20 @@ from .text_metrics import FontInput, FontSpec, get_font, register_font, resolve_
 
 _SYSTEM_FONT_STACK = 'system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif'
 
+BlockAlign = Literal["left", "center", "right"]
 _ReportMaxWidth = Literal["auto", "wide", "full"] | Number | str | None
+
+
+def _normalize_block_align(value: str | None, param_name: str = "align") -> BlockAlign:
+    """Validate and normalize a horizontal block alignment (``'left'``, ``'center'`` or ``'right'``)."""
+    if not isinstance(value, str):
+        raise TypeError(f"{param_name} must be 'left', 'center' or 'right'")
+    low = value.strip().lower()
+    if low == "centre":
+        low = "center"
+    if low not in ("left", "center", "right"):
+        raise ValueError(f"{param_name} must be 'left', 'center' or 'right', got {value!r}")
+    return low  # type: ignore[return-value]
 
 
 def _normalize_report_max_width(max_width: _ReportMaxWidth) -> str:
@@ -79,7 +92,7 @@ body { margin: 0; font-family: var(--sf-font); color: var(--fg); background: var
 .sf-shell { width: 100%; max-width: var(--sf-max-w, 1400px); margin: 0 auto; padding: 0 var(--sf-pad-x); }
 header { padding: 24px 0 10px; }
 h1 { margin: 0 0 4px; font-size: 1.6rem; font-weight: 650; }
-.sf-desc { margin: 4px 0 0; max-width: 106ch; color: var(--muted); white-space: pre-line; line-height: 1.5; }
+.sf-desc { margin: 4px 0 0; max-width: 100%; color: var(--muted); white-space: pre-line; line-height: 1.5; }
 .sf-view > .sf-desc { margin: 2px 0 18px; }
 .sf-tabbar { display: flex; align-items: center; gap: 6px; padding: 8px 0 0; border-bottom: 1px solid var(--line); }
 .sf-tabs { flex: 1; min-width: 0; display: flex; flex-wrap: nowrap; gap: 4px; overflow-x: auto; scrollbar-width: none; margin-bottom: -1px; }
@@ -145,7 +158,7 @@ main { padding: 18px 0 32px; }
 .sf-slider button:disabled { color: #cbd5e1; cursor: default; }
 .sf-status { color: var(--muted); font-size: .9rem; margin: 0 0 10px; }
 .sf-plots { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--sf-w)), 1fr)); }
-.sf-plots.sf-single { grid-template-columns: minmax(0, max(106ch, calc(var(--sf-w) * 1.4))); }
+.sf-plots.sf-single { grid-template-columns: minmax(0, calc(var(--sf-w) * 1.4)); }
 .sf-plot { position: relative; margin: 0; padding: 8px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
 .sf-plot svg { display: block; width: 100%; height: auto; }
 .sf-actions { position: absolute; top: 8px; right: 8px; display: flex; gap: 4px; opacity: 0; transition: opacity .15s; z-index: 2; }
@@ -158,11 +171,11 @@ main { padding: 18px 0 32px; }
 .sf-sec-h3 { margin: 16px 0 6px; font-size: .98rem; font-weight: 620; color: var(--fg); }
 .sf-view > .sf-sec-h1:first-child, .sf-view > .sf-sec-h2:first-child { margin-top: 4px; }
 .sf-sec-num { color: var(--accent); margin-right: .45em; font-variant-numeric: tabular-nums; }
-.sf-prose { max-width: 106ch; line-height: 1.64; margin: 10px 0 14px; color: var(--fg); }
+.sf-prose { width: 100%; max-width: 100%; line-height: 1.64; margin: 10px 0 14px; color: var(--fg); }
 .sf-prose p { margin: 0 0 10px; white-space: pre-line; }
 .sf-prose p:last-child { margin: 0; }
 .sf-math-disp { display: block; text-align: center; margin: .65em 0; overflow-x: auto; overflow-y: hidden; }
-.sf-eq-block { max-width: 106ch; margin: 16px 0 20px; padding: 12px 18px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+.sf-eq-block { width: 100%; max-width: 100%; margin: 16px 0 20px; padding: 12px 18px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
 .sf-eq-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .sf-eq-body { flex: 1; min-width: 0; text-align: center; overflow-x: auto; overflow-y: hidden; display: flex; flex-direction: column; gap: 8px; }
 .sf-eq-body .katex-display { margin: .25em 0; }
@@ -198,20 +211,35 @@ main { padding: 18px 0 32px; }
 .sf-ref:hover { border-bottom-color: var(--accent); }
 .sf-cite-grp { white-space: nowrap; font-variant-numeric: tabular-nums; }
 svg .sf-cite { cursor: pointer; fill: var(--accent); text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
-.sf-bib { list-style: none; margin: 12px 0 22px; padding: 0; max-width: 106ch; display: flex; flex-direction: column; gap: 10px; }
+.sf-bib { list-style: none; margin: 12px 0 22px; padding: 0; width: 100%; max-width: 100%; display: flex; flex-direction: column; gap: 10px; }
 .sf-bib-item { display: flex; align-items: baseline; gap: 12px; padding: 4px 8px; margin: 0 -8px; border-radius: 6px; line-height: 1.55; color: var(--fg); }
 .sf-bib-num { flex: 0 0 auto; min-width: 2.3rem; text-align: right; font-weight: 650; color: var(--accent); font-variant-numeric: tabular-nums; user-select: none; }
 .sf-bib-body { flex: 1; min-width: 0; word-break: break-word; }
 .sf-bib-url { display: inline-flex; align-items: center; gap: 3px; margin-left: 8px; font-size: .86em; color: var(--accent); text-decoration: none; border-bottom: 1px solid rgba(37,99,235,.32); word-break: break-all; }
 .sf-bib-url:hover { border-bottom-color: var(--accent); }
-.sf-doc-fig { max-width: min(100%, max(106ch, calc(var(--sf-w, 640px) * 1.4))); margin: 14px 0 18px; }
+.sf-doc-fig { max-width: min(100%, calc(var(--sf-w, 640px) * 1.4)); margin: 14px auto 18px 0; }
+.sf-doc-fig.sf-align-center { margin-left: auto; margin-right: auto; }
+.sf-doc-fig.sf-align-right { margin-left: auto; margin-right: 0; }
 .sf-svg-stage { position: relative; }
 .sf-fig-cap, .sf-tbl-cap { margin: 8px 4px 2px; font-size: .88rem; line-height: 1.45; color: var(--muted); text-align: center; }
 .sf-tbl-cap { margin: 0 4px 8px; text-align: left; }
 .sf-table-block .sf-tbl-cap:last-child { margin: 8px 4px 0; }
 .sf-cap-num { color: var(--fg); font-weight: 650; }
-.sf-df-block { margin: 14px 0 20px; }
-.sf-table-block { margin: 14px 0 20px; max-width: 100%; }
+.sf-df-block { --sf-df-w: 640px; margin: 14px 0 20px; }
+.sf-df-block.sf-align-center > .sf-controls { justify-content: center; }
+.sf-df-block.sf-align-right > .sf-controls { justify-content: flex-end; }
+.sf-df-block.sf-align-center > .sf-status { text-align: center; }
+.sf-df-block.sf-align-right > .sf-status { text-align: right; }
+.sf-df-block.sf-align-center > .sf-plots.sf-single { justify-content: center; }
+.sf-df-block.sf-align-right > .sf-plots.sf-single { justify-content: end; }
+.sf-df-block > .sf-fig-cap { max-width: min(100%, calc(var(--sf-df-w, 640px) * 1.4)); }
+.sf-df-block.sf-align-center > .sf-fig-cap { margin-left: auto; margin-right: auto; }
+.sf-df-block.sf-align-right > .sf-fig-cap { margin-left: auto; margin-right: 0; }
+.sf-table-block { margin: 14px 0 20px; max-width: 100%; display: flex; flex-direction: column; align-items: flex-start; }
+.sf-table-block.sf-align-center { align-items: center; }
+.sf-table-block.sf-align-center > .sf-tbl-cap { text-align: center; }
+.sf-table-block.sf-align-right { align-items: flex-end; }
+.sf-table-block.sf-align-right > .sf-tbl-cap { text-align: right; }
 .sf-tbl-box { display: inline-flex; flex-direction: column; max-width: 100%; }
 .sf-tbl-tools { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-bottom: 5px; min-height: 25px; }
 .sf-tbl-tools-open { justify-content: space-between; }
@@ -368,7 +396,9 @@ _JS = r"""
     });
     if (widgets.length) host.appendChild(controls);
     var status = el("p", "sf-status"), plots = el("div", "sf-plots");
-    plots.style.setProperty("--sf-w", (spec.plotWidth || 640) + "px");
+    var plotWStr = (spec.plotWidth || 640) + "px";
+    plots.style.setProperty("--sf-w", plotWStr);
+    host.style.setProperty("--sf-df-w", plotWStr);
     if (spec.columns) plots.style.gridTemplateColumns = "repeat(" + spec.columns + ", minmax(0, 1fr))";
     host.append(status, plots);
     if (spec.caption_html) {
@@ -395,8 +425,9 @@ _JS = r"""
     var primary = null, Hydrators = [];
     if (tab.panels && tab.panels.length) {
       var primaryHost = section;
-      if (tab.id || tab.caption_html) {
-        primaryHost = el("div", "sf-df-block");
+      var tAlignCls = (tab.align === "center" || tab.align === "right") ? (" sf-align-" + tab.align) : "";
+      if (tab.id || tab.caption_html || tAlignCls) {
+        primaryHost = el("div", "sf-df-block" + tAlignCls);
         if (tab.id) primaryHost.id = tab.id;
         section.appendChild(primaryHost);
       }
@@ -443,7 +474,8 @@ _JS = r"""
           });
         });
       } else if (blk.type === "svg") {
-        var fig = el("figure", "sf-plot sf-doc-fig");
+        var fAlignCls = (blk.align === "center" || blk.align === "right") ? (" sf-align-" + blk.align) : "";
+        var fig = el("figure", "sf-plot sf-doc-fig" + fAlignCls);
         if (blk.id) fig.id = blk.id;
         if (blk.width) fig.style.setProperty("--sf-w", blk.width + "px");
         var stage = el("div", "sf-svg-stage");
@@ -466,7 +498,8 @@ _JS = r"""
           });
         });
       } else if (blk.type === "df_plots") {
-        var wrap = el("div", "sf-df-block");
+        var dAlignCls = (blk.align === "center" || blk.align === "right") ? (" sf-align-" + blk.align) : "";
+        var wrap = el("div", "sf-df-block" + dAlignCls);
         if (blk.id) wrap.id = blk.id;
         section.appendChild(wrap);
         var subExp = mountExplorer(wrap, blk, "sf-" + index + "-b" + bIdx, false);
@@ -883,12 +916,12 @@ svg [data-sf-leg-sw], svg [data-sf-fleg-sw] { transition: opacity .12s; }
 svg [data-sf-leg-sw].sf-leg-off, svg [data-sf-fleg-sw].sf-leg-off { opacity: .25; }
 .sf-tooltip {
   position: fixed; left: 0; top: 0; z-index: 9999; pointer-events: none;
-  max-width: min(340px, calc(100vw - 24px)); padding: 7px 11px; border-radius: 7px;
+  width: max-content; max-width: min(440px, calc(100vw - 24px)); padding: 7px 12px; border-radius: 7px;
   background: rgba(15, 23, 42, .95); color: #f8fafc; border: 1px solid rgba(148, 163, 184, .3);
   box-shadow: 0 10px 24px rgba(0, 0, 0, .34);
   font-family: var(--sf-font, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif);
-  font-size: .8rem; line-height: 1.42; font-variant-numeric: tabular-nums;
-  white-space: pre-wrap; word-break: break-word;
+  font-size: .8rem; line-height: 1.44; font-variant-numeric: tabular-nums;
+  white-space: pre-wrap; word-break: normal; overflow-wrap: break-word;
 }
 .sf-tip-hdr {
   display: flex; align-items: center; gap: 6px; font-weight: 650; color: #ffffff;
@@ -897,10 +930,13 @@ svg [data-sf-leg-sw].sf-leg-off, svg [data-sf-fleg-sw].sf-leg-off { opacity: .25
 .sf-tip-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; box-shadow: 0 0 0 1px rgba(255, 255, 255, .45); }
 .sf-tip-row { display: flex; justify-content: space-between; align-items: baseline; gap: 14px; }
 .sf-tip-srow { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; }
-.sf-tip-sname { display: inline-flex; align-items: center; gap: 6px; color: #e2e8f0; }
+.sf-tip-sname { display: inline-flex; align-items: center; gap: 6px; color: #e2e8f0; min-width: 0; }
+.sf-tip-srow > .sf-tip-v { flex-shrink: 0; white-space: nowrap; }
 .sf-tip-sub { padding-left: 14px; font-size: .75rem; color: #cbd5e1; }
-.sf-tip-k { color: #cbd5e1; }
-.sf-tip-v { font-weight: 600; color: #ffffff; text-align: right; }
+.sf-tip-k { color: #cbd5e1; flex-shrink: 0; white-space: nowrap; }
+.sf-tip-v { font-weight: 600; color: #ffffff; text-align: right; min-width: 0; }
+.sf-tip-inline { color: #f1f5f9; }
+.sf-tip-vi { font-weight: 600; color: #ffffff; }
 .sf-tip-line { color: #f1f5f9; }
 
 /* Full-screen vector Lightbox with pan & zoom */
@@ -1651,12 +1687,35 @@ _SHARED_JS = r"""
     return null;
   }
 
+  function splitTipKeyVal(line) {
+    var seps = [], depth = 0;
+    for (var i = 0; i < line.length - 1; i++) {
+      var ch = line.charAt(i);
+      if (ch === "(" || ch === "[") depth++;
+      else if ((ch === ")" || ch === "]") && depth > 0) depth--;
+      else if (depth === 0 && ch === ":" && line.charAt(i + 1) === " ") {
+        if (i > 0 && i + 2 < line.length) seps.push(i);
+      }
+    }
+    if (!seps.length) return -1;
+    if (seps.length === 1) return seps[0];
+    var lastSep = seps[seps.length - 1];
+    return lastSep <= 56 ? lastSep : seps[0];
+  }
+
   function appendKeyValOrLine(parent, line, cls) {
-    var sep = line.indexOf(": ");
+    var sep = splitTipKeyVal(line);
     if (sep > 0) {
-      var row = makeEl("div", cls || "sf-tip-row");
-      row.append(makeEl("span", "sf-tip-k", line.slice(0, sep)), makeEl("span", "sf-tip-v", line.slice(sep + 2)));
-      parent.appendChild(row);
+      var k = line.slice(0, sep), v = line.slice(sep + 2);
+      if (k.length <= 36 && v.length <= 28 && (k.length + v.length) <= 52) {
+        var row = makeEl("div", cls || "sf-tip-row");
+        row.append(makeEl("span", "sf-tip-k", k), makeEl("span", "sf-tip-v", v));
+        parent.appendChild(row);
+      } else {
+        var inl = makeEl("div", cls || "sf-tip-inline");
+        inl.append(makeEl("span", "sf-tip-k", k + ": "), makeEl("span", "sf-tip-vi", v));
+        parent.appendChild(inl);
+      }
     } else {
       parent.appendChild(makeEl("div", cls || "sf-tip-line", line));
     }
@@ -1667,6 +1726,18 @@ _SHARED_JS = r"""
     if (!text) return false;
     var hdr = target.getAttribute("data-sf-h");
     var col = target.getAttribute("data-sf-c");
+    var isCite = target.classList && target.classList.contains("sf-cite");
+    var lines = text.split("\n");
+    if (!hdr && !isCite && lines.length >= 1) {
+      var sep0 = splitTipKeyVal(lines[0]);
+      if (sep0 > 0) {
+        var k0 = lines[0].slice(0, sep0), v0 = lines[0].slice(sep0 + 2);
+        if (k0.length <= 56 && (v0.length > 26 || (k0.length + v0.length) > 48 || (lines.length === 1 && v0.indexOf("=") >= 0))) {
+          hdr = k0;
+          lines = [v0].concat(lines.slice(1));
+        }
+      }
+    }
     tip.replaceChildren();
     tip.style.borderLeft = (!hdr && col) ? ("3.5px solid " + col) : "";
     if (hdr) {
@@ -1679,8 +1750,7 @@ _SHARED_JS = r"""
       hRow.appendChild(makeEl("span", null, hdr));
       tip.appendChild(hRow);
     }
-    var isCite = target.classList && target.classList.contains("sf-cite");
-    text.split("\n").forEach(function (line) {
+    lines.forEach(function (line) {
       if (isCite) tip.appendChild(makeEl("div", "sf-tip-line", line));
       else appendKeyValOrLine(tip, line);
     });
@@ -1706,7 +1776,7 @@ _SHARED_JS = r"""
       tip.appendChild(makeEl("div", "sf-tip-hdr", first0));
       parsed.forEach(function (p) {
         var main = p.lines[1];
-        var sep = main.indexOf(": ");
+        var sep = splitTipKeyVal(main);
         var sName = p.hdr || (sep > 0 ? main.slice(0, sep) : ("Series " + (p.idx + 1)));
         var sVal = sep > 0 ? main.slice(sep + 2) : main;
         var row = makeEl("div", "sf-tip-srow");
@@ -1726,7 +1796,9 @@ _SHARED_JS = r"""
         var left = makeEl("span", "sf-tip-sname");
         var dot = makeEl("span", "sf-tip-dot");
         dot.style.background = p.col;
-        left.append(dot, makeEl("span", null, (p.hdr ? p.hdr + ": " : "") + p.lines.join(" \u00b7 ")));
+        var rowText = p.lines.join(" \u00b7 ");
+        if (p.hdr && rowText.indexOf(p.hdr) !== 0) rowText = p.hdr + ": " + rowText;
+        left.append(dot, makeEl("span", null, rowText));
         row.appendChild(left);
         tip.appendChild(row);
       });
@@ -2038,6 +2110,7 @@ class _ReportTab:
         anchor_id: str | None = None,
         caption_prefix: str | None = None,
         caption_body: str | None = None,
+        align: BlockAlign = "left",
     ) -> None:
         """Store tab metadata, optional primary :class:`DataFramePlots`, and content blocks."""
         self.name = name
@@ -2046,6 +2119,7 @@ class _ReportTab:
         self.anchor_id = anchor_id
         self.caption_prefix = caption_prefix
         self.caption_body = caption_body
+        self.align: BlockAlign = align
         self.blocks: list[dict[str, Any]] = []
 
 
@@ -2078,13 +2152,17 @@ class HtmlReport:
         references_tab: bool | Literal["auto"] = "auto",
         math: bool = True,
         max_width: _ReportMaxWidth = "auto",
+        figure_align: BlockAlign = "left",
+        table_align: BlockAlign = "left",
     ) -> None:
-        """Create an empty report with a page ``title``, optional ``description``, ``font``, ``numbering``, ``toc``, ``references``, ``math`` and ``max_width``."""
+        """Create an empty report with a page ``title``, optional ``description``, ``font``, ``numbering``, ``toc``, ``references``, ``math``, ``max_width`` and default alignments."""
         if toc != "auto" and not isinstance(toc, bool):
             raise ValueError("toc must be True, False or 'auto'")
         if references_tab != "auto" and not isinstance(references_tab, bool):
             raise ValueError("references_tab must be True, False or 'auto'")
         norm_max_w = _normalize_report_max_width(max_width)
+        norm_fig_al = _normalize_block_align(figure_align, "figure_align")
+        norm_tbl_al = _normalize_block_align(table_align, "table_align")
         self.title, self.description, self.footer = title, description, footer
         self.font: str | None = resolve_font(font)
         self.tooltips = bool(tooltips)
@@ -2096,6 +2174,8 @@ class HtmlReport:
         self.references_tab: bool | Literal["auto"] = references_tab
         self.math = bool(math)
         self.max_width: str = norm_max_w
+        self.figure_align: BlockAlign = norm_fig_al
+        self.table_align: BlockAlign = norm_tbl_al
         self._refs = RefBook(self.numbering)
         self._tabs: list[_ReportTab] = []
         self._anchor_seq = 0
@@ -2178,10 +2258,16 @@ class HtmlReport:
         caption: str | None = None,
         label: str | None = None,
         numbered: bool | None = None,
+        align: BlockAlign | None = None,
+        position: BlockAlign | None = None,
     ) -> "HtmlReport":
         """Append a tab (holding ``plots`` or subsequent sections/figures/tables) and return ``self``."""
         if plots is not None and not isinstance(plots, DataFramePlots):
             raise TypeError("addTab expects a DataFramePlots instance (or None for a custom block tab)")
+        if align is not None and position is not None and align != position:
+            raise ValueError("pass either align or position, not both")
+        raw_al = align if align is not None else position
+        eff_align = _normalize_block_align(raw_al, "align") if raw_al is not None else self.figure_align
         resolved_name = name or (plots.name if plots is not None else None) or f"Table {len(self._tabs) + 1}"
         if any(resolved_name == existing.name for existing in self._tabs):
             raise ValueError(f"duplicate tab name {resolved_name!r}")
@@ -2203,6 +2289,7 @@ class HtmlReport:
                 anchor_id=anchor_id,
                 caption_prefix=prefix,
                 caption_body=caption,
+                align=eff_align,
             )
         )
         return self
@@ -2333,16 +2420,24 @@ class HtmlReport:
         label: str | None = None,
         width: Number | None = None,
         numbered: bool | None = None,
+        align: BlockAlign | None = None,
+        position: BlockAlign | None = None,
     ) -> "HtmlReport":
         """Append a figure (:class:`Canvas`, :class:`Plot`, :class:`Flow`, :class:`Figure`, :class:`DataFramePlots` or raster image).
 
         Raster image sources (file paths, raw bytes, ``data:`` URIs, NumPy
         arrays or PIL images) are embedded as base64 inside an inline SVG canvas
         so they receive the same zoom and PNG/SVG export toolbar with zero
-        external dependencies. When ``caption`` or ``label`` is provided, the
-        figure is numbered automatically (``Figure 1: ...``, or ``Figure 1.1: ...``
-        when ``numbering="section"``).
+        external dependencies. ``align`` (or alias ``position``) places the
+        figure ``"left"`` (default, or ``self.figure_align``), ``"center"`` or
+        ``"right"`` within the report column. When ``caption`` or ``label`` is
+        provided, the figure is numbered automatically (``Figure 1: ...``, or
+        ``Figure 1.1: ...`` when ``numbering="section"``).
         """
+        if align is not None and position is not None and align != position:
+            raise ValueError("pass either align or position, not both")
+        raw_al = align if align is not None else position
+        eff_align = _normalize_block_align(raw_al, "align") if raw_al is not None else self.figure_align
         tab_idx, tab = self._currentTab()
         anchor_id = self._nextAnchor("fig")
         num_str, prefix, _ = self._refs.allocate(
@@ -2360,6 +2455,7 @@ class HtmlReport:
                 "id": anchor_id,
                 "prefix": prefix,
                 "caption": caption,
+                "align": eff_align,
             })
             return self
         if isinstance(figure, Canvas):
@@ -2390,6 +2486,7 @@ class HtmlReport:
             "caption": caption,
             "base": base_name,
             "title": ttl,
+            "align": eff_align,
         })
         return self
 
@@ -2404,6 +2501,8 @@ class HtmlReport:
         headers: Sequence[str] | bool | None = None,
         columns: Sequence[str] | None = None,
         align: TableAlign | Sequence[TableAlign] | Mapping[Any, TableAlign] | None = None,
+        position: BlockAlign | None = None,
+        table_align: BlockAlign | None = None,
         decimals: int | None = 2,
         formats: Mapping[Any, Any] | Sequence[Any] | None = None,
         missing: str = "\u2014",
@@ -2442,8 +2541,15 @@ class HtmlReport:
         Accepts DataFrames, column ``dict`` mappings, lists of row ``dict``
         mappings, or 2D sequences, and shares the same :class:`~svgflow.TableStyle`
         and inline rule/color/padding customization options as
-        :meth:`Canvas.addTable` and :meth:`Slide.addTable`.
+        :meth:`Canvas.addTable` and :meth:`Slide.addTable`. ``align`` controls
+        per-column cell text alignment, while ``position`` (or ``table_align``)
+        places the table block ``"left"`` (default, or ``self.table_align``),
+        ``"center"`` or ``"right"`` within the report column.
         """
+        if position is not None and table_align is not None and position != table_align:
+            raise ValueError("pass either position or table_align, not both")
+        raw_tbl_pos = position if position is not None else table_align
+        eff_tbl_align = _normalize_block_align(raw_tbl_pos, "position") if raw_tbl_pos is not None else self.table_align
         tab_idx, tab = self._currentTab()
         anchor_id = self._nextAnchor("tbl")
         num_str, prefix, _ = self._refs.allocate(
@@ -2506,6 +2612,7 @@ class HtmlReport:
             "base_name": base_name,
             "max_height": max_height,
             "id": anchor_id,
+            "block_align": eff_tbl_align,
         })
         return self
 
@@ -2951,6 +3058,8 @@ class HtmlReport:
                     tab_obj["caption_html"] = cap_html
                 if tab.anchor_id:
                     tab_obj["id"] = tab.anchor_id
+                if tab.align != "left":
+                    tab_obj["align"] = tab.align
             else:
                 tab_obj = {
                     "name": tab.name,
@@ -3022,6 +3131,7 @@ class HtmlReport:
                         base_name=blk["base_name"],
                         max_height=blk["max_height"],
                         anchor_id=blk["id"],
+                        block_align=blk["block_align"],
                         cell_formatter=lambda cell_txt: self._formatHtmlWithRefs(cell_txt, tex_sink=tex_sink),
                     )
                     out_blocks.append({"type": "html_table", **svg_field(tbl_html, compress)})
@@ -3029,7 +3139,7 @@ class HtmlReport:
                     raw_svg, used = block_svgs[(t, b)]
                     svg = self._resolveSvgTextRefs(raw_svg)
                     fonts |= used
-                    out_blocks.append({
+                    svg_blk: dict[str, Any] = {
                         "type": "svg",
                         "id": blk["id"],
                         "width": blk["width"],
@@ -3037,15 +3147,21 @@ class HtmlReport:
                         "title": self._resolvePlainTextRefs(str(blk["title"])),
                         "caption_html": self._formatCaptionHtml(blk["prefix"], blk["caption"], tex_sink=tex_sink),
                         **svg_field(uniquify_svg_ids(svg, f"t{t}b{b}"), compress),
-                    })
+                    }
+                    if blk["align"] != "left":
+                        svg_blk["align"] = blk["align"]
+                    out_blocks.append(svg_blk)
                 elif bkind == "df_plots":
-                    out_blocks.append({
+                    df_blk: dict[str, Any] = {
                         "type": "df_plots",
                         "name": blk["plots"].name or tab.name,
                         "id": blk["id"],
                         "caption_html": self._formatCaptionHtml(blk["prefix"], blk["caption"], tex_sink=tex_sink),
                         **self._serializePrerenderedPlots(blk["plots"], block_df_panels[(t, b)], f"t{t}b{b}", compress, fonts),
-                    })
+                    }
+                    if blk["align"] != "left":
+                        df_blk["align"] = blk["align"]
+                    out_blocks.append(df_blk)
 
             if auto_append_bib and not use_separate_bib_tab and t == len(self._tabs) - 1:
                 sec_blk: dict[str, Any] = {

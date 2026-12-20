@@ -636,10 +636,11 @@ class ReportAndPresentationMarginsTests(unittest.TestCase):
     def test_html_report_auto_and_explicit_max_width_and_unified_column(self) -> None:
         # 1. Single-column report without TOC gets a compact centered shell (1136px):
         r_plain = HtmlReport("Plain Report")
-        r_plain.addText("Narrative paragraph aligned to the 106ch content column.")
+        r_plain.addText("Narrative paragraph aligned to the full content column.")
         h_plain = r_plain.toHtml(compress=False)
         self.assertEqual(self._shell_max_w(h_plain), "1136px")
-        self.assertIn(".sf-prose { max-width: 106ch;", h_plain)
+        self.assertIn(".sf-prose { width: 100%; max-width: 100%;", h_plain)
+        self.assertIn(".sf-eq-block { width: 100%; max-width: 100%;", h_plain)
 
         # 2. Report with sticky TOC automatically adds TOC + gap room (1400px):
         r_toc = HtmlReport("TOC Report", toc="auto")
@@ -732,6 +733,47 @@ class ReportAndPresentationMarginsTests(unittest.TestCase):
 
         html = deck.toHtml(compress=False)
         self.assertIn("clamp(10px, 2vmin, 28px)", html)
+
+    def test_html_report_figure_and_table_horizontal_alignment(self) -> None:
+        df = {"k": ["A", "A"], "x": [1, 2], "y": [10, 20]}
+        # Report-level defaults + per-block overrides ("left", "center", "right", plus "centre" spelling):
+        rep = HtmlReport("Aligned Report", figure_align="center", table_align="center")
+        rep.addTab(DataFramePlots(df, keys="k", x="x", y="y"), name="CenteredTab")
+        rep.addTab(name="Narrative")
+        rep.addFigure(Plot(200, 360), caption="Default centered figure")
+        rep.addFigure(Plot(200, 360), caption="Right figure", align="right")
+        rep.addFigure(Plot(200, 360), caption="Explicit left figure", align="left")
+        rep.addFigure(DataFramePlots(df, keys="k", x="x", y="y"), caption="Right explorer", position="right")
+        rep.addTable({"Col": ["A"], "Val": [1]}, caption="Default centered table")
+        rep.addTable({"Col": ["B"], "Val": [2]}, caption="Right table", position="right", align={"Val": "right"})
+        rep.addTable({"Col": ["C"], "Val": [3]}, caption="Left table", table_align="left")
+
+        html = rep.toHtml(compress=False)
+        data = _extract_payload(html)
+
+        self.assertEqual(data["tabs"][0].get("align"), "center")
+        blocks = data["tabs"][1]["blocks"]
+        # Figures: [0]=center, [1]=right, [2]=left (omitted from JSON when "left"), [3]=df_plots right
+        self.assertEqual(blocks[0].get("align"), "center")
+        self.assertEqual(blocks[1].get("align"), "right")
+        self.assertIsNone(blocks[2].get("align"))
+        self.assertEqual(blocks[3].get("align"), "right")
+
+        # Tables: [4]=sf-align-center, [5]=sf-align-right (with right-aligned Val cell), [6]=default left
+        self.assertIn('class="sf-table-block sf-align-center"', blocks[4]["s"])
+        self.assertIn('class="sf-table-block sf-align-right"', blocks[5]["s"])
+        self.assertIn("text-align:right;", blocks[5]["s"])
+        self.assertIn('class="sf-table-block"', blocks[6]["s"])
+
+        # Validation of invalid or conflicting alignment options:
+        with self.assertRaises(ValueError):
+            rep.addFigure(Plot(100, 100), align="diagonal")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            rep.addFigure(Plot(100, 100), align="left", position="right")
+        with self.assertRaises(ValueError):
+            rep.addTable({"A": [1]}, position="left", table_align="right")
+        with self.assertRaises(ValueError):
+            HtmlReport("Bad", figure_align="top")  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":

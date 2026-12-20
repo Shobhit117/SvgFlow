@@ -210,10 +210,16 @@ report.save("q4_report.html")
   automatically centers its page shell with responsive horizontal padding and a
   content-aware `max-width` computed from whether a sticky TOC sidebar, wide
   figures, or multi-column `DataFramePlots` grids are present—aligning headings,
-  prose (`106ch`), equations, KPI cards, tables, and charts to a unified column.
+  prose, equations, KPI cards, tables, and charts across the full content column.
   Pass `max_width="wide"` (`1680px`), `max_width="full"` (full viewport width),
   an integer pixel width (e.g. `max_width=1280`), or a CSS length string (e.g.
   `"92vw"`).
+- **Horizontal figure & table alignment (`"left"`, `"center"`, `"right"`)**:
+  set report-wide defaults via `HtmlReport(..., figure_align="center", table_align="center")`,
+  or override individual blocks via `report.addFigure(fig, align="center")`
+  (also works on `DataFramePlots` figures and `report.addTab(plots, align="center")`)
+  and `report.addTable(df, position="center")` (or `table_align="center"`,
+  keeping `align=...` for per-column cell text alignment).
 - **Bundled custom `.ttf` fonts**: pass `font="fonts/MyFont.ttf"` (or a
   registered font name from `register_font`, or a `{"regular": ..., "bold": ...}`
   dict) to `HtmlReport(..., font=...)` to bundle the font inline as a compressed

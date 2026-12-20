@@ -774,6 +774,7 @@ def render_html_table(
     base_name: str = "table",
     max_height: Number | None = None,
     anchor_id: str | None = None,
+    block_align: Literal["left", "center", "right"] = "left",
     cell_formatter: Callable[[str], str] | None = None,
 ) -> str:
     """Render a self-contained HTML ``<figure>`` containing a styled ``<table>``."""
@@ -836,8 +837,9 @@ def render_html_table(
     id_attr = f' id="{html.escape(anchor_id, quote=True)}"' if anchor_id else ""
     safe_base = html.escape(base_name, quote=True)
     cap_el = f'<figcaption class="sf-tbl-cap">{caption_html}</figcaption>' if caption_html else ""
+    align_cls = f" sf-align-{block_align}" if block_align in ("center", "right") else ""
 
-    parts: list[str] = [f'<figure class="sf-table-block" data-sf-tname="{safe_base}"{id_attr}>']
+    parts: list[str] = [f'<figure class="sf-table-block{align_cls}" data-sf-tname="{safe_base}"{id_attr}>']
     if cap_el and caption_position == "top":
         parts.append(cap_el)
     parts.append('<div class="sf-tbl-box">')

@@ -83,19 +83,22 @@ report = HtmlReport(
     references_tab="auto",         # "auto" (dedicated References tab if >1 tabs; inline if 1 tab) | True | False
     math=True,                     # bundle KaTeX on-demand when $...$ / $$...$$ / \(...\) / \[...\] or addEquation is used
     max_width="auto",              # "auto" (centered content-aware shell) | "wide" (1680px) | "full" | int (px)
+    figure_align="left",           # default horizontal placement for figures: "left" | "center" | "right"
+    table_align="left",            # default horizontal placement for tables: "left" | "center" | "right"
 )
 ```
 - `report.addSection(title, *, level=1, label=None, numbered=None)` / `report.addSubsection(title, *, label=None)`
 - `report.addKpis(items, *, columns=None)` — executive summary KPI cards banner; each item is `(value, label)`, `(value, label, subtext)`, `(value, label, subtext, tone)` (`"positive"` | `"negative"` | `"warning"` | `"neutral"` | `"accent"` | `"#hex"`), or `{"value": ..., "label": ..., "sub": ..., "tone": ...}` (supports `{ref:...}`, `{cite:...}`, and `$...$` math).
 - `report.addText(text_or_paragraph_list)` — supports `{ref:label}`, `{cite:key1, key2}`, and inline/display KaTeX math (`\n\n` or list splits paragraphs).
 - `report.addEquation(tex, *, caption=None, label=None, numbered=None)` — offline KaTeX display equation (single TeX string or sequence of stacked equations) with automatic `(1)` / `(1.1)` numbering and `{ref:eq:...}` cross-references.
-- `report.addFigure(figure, *, caption=None, label=None, width=None, numbered=None)` — accepts `Plot`, `Figure`, `Flow`, `Canvas`, **`DataFramePlots`**, or raster image (path, bytes, NumPy array, PIL image).
-- `report.addTable(data, *, caption=None, caption_position="top", label=None, headers=None, columns=None, align=None, decimals=2, formats=None, missing="—", sortable=True, searchable="auto", export_csv=True, max_height=None, style=None, lines=None, bold_rows=None, row_fills=None)`
+- `report.addFigure(figure, *, caption=None, label=None, width=None, numbered=None, align=None)` — accepts `Plot`, `Figure`, `Flow`, `Canvas`, **`DataFramePlots`**, or raster image (path, bytes, NumPy array, PIL image); `align="left" | "center" | "right"` sets horizontal placement in the report column.
+- `report.addTable(data, *, caption=None, caption_position="top", label=None, headers=None, columns=None, align=None, position=None, decimals=2, formats=None, missing="—", sortable=True, searchable="auto", export_csv=True, max_height=None, style=None, lines=None, bold_rows=None, row_fills=None)`
   - `data`: pandas/polars DataFrame, `{col: values}` dict, list of row dicts, or 2D list (with `headers=[...]`).
   - `lines`: `"horizontal"` (default), `"booktabs"`, `"grid"`, `"outer"`, `"none"`.
   - `formats`: dict by column name/index, e.g. `{"WMAPE": "{:.1%}", "Units": "{:,.0f}"}` or callables `{"Delta": lambda v: f"{v:+.2f}"}`.
-  - `align`: `"left"` | `"center"` | `"right"`, sequence per column, or `{col_name: "right"}` (numbers auto-align right by default).
-- `report.addTab(plots=None, name=None, *, description=None, caption=None, label=None)` — pass `plots=DataFramePlots(...)` for a dedicated explorer tab, or `plots=None, name="Overview"` to start a narrative tab populated by subsequent `addSection`/`addText`/`addTable`/`addFigure` calls.
+  - `align`: per-column cell text alignment (`"left"` | `"center"` | `"right"`, sequence per column, or `{col_name: "right"}`; numbers auto-align right by default).
+  - `position` (alias `table_align`): horizontal placement of the table block itself (`"left"` | `"center"` | `"right"`).
+- `report.addTab(plots=None, name=None, *, description=None, caption=None, label=None, align=None)` — pass `plots=DataFramePlots(...)` for a dedicated explorer tab, or `plots=None, name="Overview"` to start a narrative tab populated by subsequent `addSection`/`addText`/`addTable`/`addFigure` calls.
 - `report.addReference(key, text, *, url=None)` / `report.addReferences({...})`
 - `report.save("report.html", compress=True)` (single gzip-compressed HTML file; pass `compress=False` only if grepping raw SVG in tests).
 

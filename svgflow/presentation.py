@@ -375,7 +375,7 @@ class SlideStyle:
         self.flow_style = (
             flow_style
             if flow_style is not None
-            else FlowStyle.theme("ocean", text_size=16, node_shape=("rectangle", 56, 140, 10))
+            else FlowStyle.theme("ocean", text_size=16, node_shape="auto")
         )
         self.table_style = (
             table_style
@@ -407,7 +407,7 @@ class SlideStyle:
         plot_overrides = raw.pop("plot_overrides", {})
         flow_theme = raw.pop("flow_theme", "ocean")
         raw.setdefault("plot_style", PlotStyle.theme(palette, base_size=14, **plot_overrides))
-        raw.setdefault("flow_style", FlowStyle.theme(flow_theme, text_size=16, node_shape=("rectangle", 56, 140, 10)))
+        raw.setdefault("flow_style", FlowStyle.theme(flow_theme, text_size=16, node_shape="auto"))
         raw.update(overrides)
         return cls(**raw)
 

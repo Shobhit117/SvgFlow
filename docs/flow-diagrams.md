@@ -2,9 +2,13 @@
 
 [Documentation home](README.md) · [Flow / FlowStyle reference](api/flow.md)
 
-`Flow` draws manually positioned nodes and connects their outlines. It has
-straight, quadratic curved, self-loop and orthogonal edge helpers. It does
-not choose node positions or avoid unrelated nodes automatically.
+`Flow` draws named nodes and connects their outlines with straight, quadratic
+curved, self-loop, and obstacle-aware orthogonal edges. You can either let
+`addRow`, `addColumn`, and `addGrid` lay out diagrams with zero coordinates
+(and even omit `height` and `width` via `Flow()` for automatic tight canvas
+sizing), or place nodes at custom coordinates while `Flow` automatically wraps
+labels, avoids node obstacles on elbow routes, spreads shared ports, and
+expands canvas bounds so loops and labels never clip.
 
 ## Build a workflow
 
@@ -194,10 +198,12 @@ f.save("elbow.svg")
 
 Without explicit ports, the dominant center displacement chooses facing
 sides: predominantly horizontal pairs use E/W; predominantly vertical pairs
-use S/N. `stub` controls the nominal straight departure/arrival space before
-bending. The router handles facing, perpendicular, and same-side ports with
-simple geometric rules; it does not search for obstacles. Tight geometry and
-path simplification can reduce visibly distinct stub segments.
+use S/N—unless intervening nodes block the direct path, in which case
+`addElbowEdge` automatically switches ports (e.g. a bottom `S -> S` feedback
+channel or top `N -> N` bypass) and routes around obstacle bounding boxes.
+Multiple auto-routed elbow edges sharing the same cardinal face are spread
+along that side automatically, and parallel trunks separate into distinct lanes.
+`stub` controls the nominal straight departure/arrival space before bending.
 
 `corner_radius=0` creates sharp corners. Positive radii round bends and are
 limited by available adjacent segment lengths. `addElbowEdge()` defaults to
@@ -240,12 +246,14 @@ appear to its right. For a route needing arbitrary label placement, omit
 
 | Fields | Defaults |
 | --- | --- |
-| `node_shape` | `("circle", 20)` |
-| `node_color`, `node_border`, `node_thickness` | `"none"`, `"black"`, 2 |
-| `text_size`, `text_color`, `text_style` | 16, `"black"`, `None` |
-| `edge_color`, `edge_thickness` | `"black"`, 2 |
-| `edge_text_size`, `edge_text_color` | `None` (follow node text defaults) |
-| `label_gap` | 0.4 label-font units |
+| `node_shape` | `"auto"` (rounded rectangle sized to label, or `("circle", 20)` when unlabeled) |
+| `node_color`, `node_border`, `node_thickness` | `"#f8fafc"`, `"#1e293b"`, 2 |
+| `text_size`, `text_color`, `text_style` | 16, `"#0f172a"`, `None` |
+| `max_node_width` | `"auto"` (`max(185, 13 * text_size)` balanced word-wrapping; `None` disables) |
+| `edge_color`, `edge_thickness` | `"#334155"`, 2 |
+| `edge_text_size`, `edge_text_color` | `None` (`0.875 * text_size` default; color follows `text_color`) |
+| `edge_halo`, `directed` | `True` (background stroke knockout on edge labels), `None` |
+| `label_gap`, `outer_pad` | 0.4 label-font units, 12 canvas units |
 | `arrow_style`, `arrow_size` | `None` (canvas default), 1 |
 | `stub`, `corner_radius` | 20, 6 canvas units |
 | `self_loop_size` | 100 canvas units |

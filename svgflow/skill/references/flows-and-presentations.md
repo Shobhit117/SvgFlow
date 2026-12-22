@@ -13,9 +13,11 @@ from svgflow import Flow, FlowStyle
 
 # Themes: "default", "ocean", "forest", "sunset", "slate", "lavender", "minimal",
 #         "rose", "nord", "earth", "solarized", "midnight", "carbon", "dracula"
-f = Flow(180, 760, style=FlowStyle.theme("ocean"), background="white")
+# Omit height/width (Flow()) for automatic tight sizing, or pass explicit (height, width)
+# — auto_bounds=True automatically expands/shifts bounds if loops or labels overflow!
+f = Flow(style=FlowStyle.theme("ocean"), background="white")
 
-# 1D horizontal pipeline (auto-sizes boxes uniformly & spaces gaps equally):
+# 1D horizontal pipeline (auto-sizes boxes uniformly & reserves arrow/edge-label gaps):
 ids = f.addRow(
     [
         "Ingest ERP",
@@ -26,6 +28,8 @@ ids = f.addRow(
     edge_labels=["raw", "PMF", "s, S"],
     pad=24,
 )
+# Obstacle-aware feedback loop (auto-detours below intermediate boxes with zero waypoints!):
+f.addElbowEdge("Publish", "Ingest ERP", label="nightly recalibration")
 ```
 
 ### Branching DAGs with `addGrid` (Zero Pixel Math)

@@ -210,5 +210,207 @@ class ColorCycleAndThemeTests(unittest.TestCase):
             PlotStyle.theme("unknown_theme")
 
 
+class PlotAndFigureAutomationTests(unittest.TestCase):
+    def test_auto_ranges_irrespective_of_axes_order(self):
+        import xml.etree.ElementTree as ET
+
+        # 1) easyAxes BEFORE series, followed by multiple series, error bars and HLine
+        p1 = Plot(340, 560)
+        p1.easyAxes(grid=True)
+        p1.addPlot([10, 25, 35], [120, 480, 310], label="s1")
+        p1.addPlot([15, 45], [80, 910], label="s2")
+        p1.addErrorBars([45], [910], yerr=50)
+        p1.addHLine(980, label="cap")
+        p1.addAxisLabels("Lead time", "Demand")
+        p1.addTitle("Auto-ranged regardless of call order")
+        p1.addLegend()
+        svg1 = p1.toSvg()
+        ET.fromstring(svg1)
+        self.assertLessEqual(p1._x, 10.0)
+        self.assertGreaterEqual(p1.x_, 45.0)
+        self.assertLessEqual(p1._y, 80.0)
+        self.assertGreaterEqual(p1.y_, 980.0)
+        self.assertIn(">1000<", svg1)
+
+        # 2) Series BEFORE easyAxes produces identical resolved ranges and left margin
+        p2 = Plot(340, 560)
+        p2.addPlot([10, 25, 35], [120, 480, 310], label="s1")
+        p2.addPlot([15, 45], [80, 910], label="s2")
+        p2.addErrorBars([45], [910], yerr=50)
+        p2.addHLine(980, label="cap")
+        p2.easyAxes(grid=True)
+        p2.addAxisLabels("Lead time", "Demand")
+        p2.addTitle("Auto-ranged regardless of call order")
+        p2.addLegend()
+        self.assertEqual((p1._x, p1.x_, p1._y, p1.y_), (p2._x, p2.x_, p2._y, p2.y_))
+        self.assertAlmostEqual(p1.O_x, p2.O_x, places=2)
+
+    def test_auto_bar_width_dense_sparse_and_grouped(self):
+        import re
+        import xml.etree.ElementTree as ET
+
+        # Dense 40-bin PMF -> narrow non-overlapping bars
+        p_dense = Plot(320, 560)
+        xs_dense = list(range(40))
+        ys_dense = [float((i % 7) + 1) for i in xs_dense]
+        p_dense.easyAxes(directed=False)
+        p_dense.addBarPlot(xs_dense, ys_dense)
+        svg_dense = p_dense.toSvg()
+        ET.fromstring(svg_dense)
+        dense_widths = [float(w) for w in re.findall(r'<rect[^>]*\swidth="([0-9.]+)"[^>]*class="sf-mark"', svg_dense)]
+        self.assertEqual(len(dense_widths), 40)
+        pitch_dense = abs(p_dense.mapToCanvas(1, 0)[0] - p_dense.mapToCanvas(0, 0)[0])
+        self.assertLess(dense_widths[0], pitch_dense)
+
+        # Sparse 3-bar chart -> zero-anchored y_range, padded x_range, capped reasonable width
+        p_sparse = Plot(320, 560)
+        p_sparse.addBarPlot([1, 2, 3], [12, 26, 19])
+        p_sparse.easyAxes(directed=False)
+        svg_sparse = p_sparse.toSvg()
+        sparse_widths = [float(w) for w in re.findall(r'<rect[^>]*\swidth="([0-9.]+)"[^>]*class="sf-mark"', svg_sparse)]
+        self.assertEqual(p_sparse._y, 0.0)
+        self.assertLessEqual(p_sparse._x, 0.5)
+        self.assertGreaterEqual(p_sparse.x_, 3.5)
+        self.assertGreater(sparse_widths[0], dense_widths[0] * 2.0)
+        self.assertLessEqual(sparse_widths[0], 68.0)
+
+        # Grouped 2-series bar chart -> second series replays pooled spacing so bars do not collide
+        p_grp = Plot(320, 560)
+        p_grp.easyAxes(directed=False)
+        p_grp.addBarPlot([0.82, 1.82, 2.82], [10, 20, 15], label="A")
+        p_grp.addBarPlot([1.18, 2.18, 3.18], [14, 18, 22], label="B")
+        svg_grp = p_grp.toSvg()
+        grp_root = ET.fromstring(svg_grp)
+        grp_rects = []
+        for el in grp_root.iter():
+            if el.tag.endswith("rect") and "sf-mark" in el.attrib.get("class", ""):
+                m_tr = re.search(r"translate\(([0-9.+-]+)", el.attrib.get("transform", ""))
+                rx = float(m_tr.group(1)) if m_tr else float(el.attrib.get("x", 0.0))
+                grp_rects.append((rx, float(el.attrib["width"])))
+        self.assertEqual(len(grp_rects), 6)
+        x_a, w_a = grp_rects[0]
+        x_b, w_b = grp_rects[3]
+        self.assertAlmostEqual(w_a, w_b, places=2)
+        self.assertLess(x_a + w_a, x_b)
+
+    def test_auto_boxplot_and_gantt_sizing_and_ranges(self):
+        import xml.etree.ElementTree as ET
+
+        p_box = Plot(340, 560)
+        p_box.addBoxPlot([[10, 12, 15, 19], [22, 25, 29, 34]], labels=["Control", "Treatment"])
+        p_box.addAxes(directed=False)
+        self.assertAlmostEqual(p_box._x, 0.4, places=4)
+        self.assertAlmostEqual(p_box.x_, 2.6, places=4)
+        self.assertLessEqual(p_box._y, 10.0)
+        self.assertGreaterEqual(p_box.y_, 34.0)
+        ET.fromstring(p_box.toSvg())
+
+        p_gantt = Plot(320, 620)
+        p_gantt.addGantt([("Design & Architecture", 0, 4), ("Implementation", 3, 9), ("Launch", 9, 12)])
+        p_gantt.addAxes(directed=False)
+        self.assertEqual((p_gantt._y, p_gantt.y_), (0.0, 3.0))
+        self.assertLessEqual(p_gantt._x, 0.0)
+        self.assertGreaterEqual(p_gantt.x_, 12.0)
+        self.assertGreater(p_gantt.O_x, 120.0)
+        ET.fromstring(p_gantt.toSvg())
+
+    def test_latex_title_and_axis_labels_auto_margins(self):
+        from unittest.mock import patch
+        import xml.etree.ElementTree as ET
+
+        base = Plot(320, 520)
+        base_my = base.m_y
+        base_ox = base.O_x
+        base_oy = base.O_y
+
+        with patch("svgflow.canvas.tex2svg", return_value=('<rect width="200" height="72"/>', 200.0, 72.0)):
+            # Pre-data setup expands top, left and bottom margins for tall LaTeX equations
+            p = Plot(320, 520)
+            p.easyAxes(directed=False)
+            p.addAxisLabels(r"\sum_{k=1}^n x_k", r"\frac{\partial \mathcal{L}}{\partial \theta}", xlatex=True, ylatex=True)
+            p.addTitle(r"\int_0^\infty e^{-x^2}\,dx", latex=True)
+            p.addPlot([0, 10], [0, 50])
+            self.assertGreater(p.m_y, base_my + 15.0)
+            self.assertGreater(p.O_x, base_ox + 15.0)
+            self.assertGreater(p.height - p.O_y, (320 - base_oy) + 15.0)
+            ET.fromstring(p.toSvg())
+
+            # Post-data LaTeX title/labels expand canvas bounds so nothing clips
+            p_post = Plot(320, 520, x_range=(0, 10), y_range=(0, 10))
+            p_post.addPlot([0, 10], [0, 10])
+            p_post.addTitle(r"\frac{A}{B}", size=28, latex=True)
+            self.assertGreater(p_post._top_shift_y, 0.0)
+            ET.fromstring(p_post.toSvg())
+
+    def test_figure_auto_spacing_and_plot_box_alignment(self):
+        import xml.etree.ElementTree as ET
+
+        # Font-scaled auto spacing
+        fig_small = Figure(500, 900, rows=2, cols=2, style=PlotStyle.scaled(10))
+        fig_large = Figure(500, 900, rows=2, cols=2, style=PlotStyle.scaled(22))
+        self.assertGreater(fig_large.padding, fig_small.padding)
+        self.assertGreater(fig_large.wspace, fig_small.wspace)
+        self.assertGreater(fig_large.hspace, fig_small.hspace)
+
+        # 2x2 grid with disparate y-tick widths and rotated vs unrotated x-ticks
+        fig = Figure(560, 960, rows=2, cols=2)
+        ax00 = fig.subplot(0, 0)
+        ax00.easyAxes(directed=False)
+        ax00.addPlot([0, 10], [0, 1])
+
+        ax01 = fig.subplot(0, 1)
+        ax01.easyAxes(directed=False)
+        ax01.addPlot([0, 10], [0, 250000])
+
+        ax10 = fig.subplot(1, 0)
+        ax10.addAxes(directed=False)
+        ax10.addTicksX([(i, f"LongCategoryName_{i}") for i in range(6)])
+        ax10.addTicksY([(0, "0"), (5, "5"), (10, "10")])
+        ax10.addBarPlot(list(range(6)), [2, 5, 7, 4, 8, 6])
+
+        ax11 = fig.subplot(1, 1)
+        ax11.easyAxes(directed=False)
+        ax11.addPlot([0, 5], [0, 10])
+
+        svg = fig.toSvg()
+        ET.fromstring(svg)
+
+        # Same-row subplots share top & bottom plot-box edges in figure coordinates
+        _, top00 = fig.mapToFigure(ax00, ax00._x, ax00.y_)
+        _, top01 = fig.mapToFigure(ax01, ax01._x, ax01.y_)
+        _, bot00 = fig.mapToFigure(ax00, ax00._x, ax00._y)
+        _, bot01 = fig.mapToFigure(ax01, ax01._x, ax01._y)
+        self.assertAlmostEqual(top00, top01, places=1)
+        self.assertAlmostEqual(bot00, bot01, places=1)
+
+        _, bot10 = fig.mapToFigure(ax10, ax10._x, ax10._y)
+        _, bot11 = fig.mapToFigure(ax11, ax11._x, ax11._y)
+        self.assertAlmostEqual(bot10, bot11, places=1)
+
+        # Same-column subplots share left & right plot-box edges in figure coordinates
+        left00, _ = fig.mapToFigure(ax00, ax00._x, ax00._y)
+        left10, _ = fig.mapToFigure(ax10, ax10._x, ax10._y)
+        right01, _ = fig.mapToFigure(ax01, ax01.x_, ax01._y)
+        right11, _ = fig.mapToFigure(ax11, ax11.x_, ax11._y)
+        self.assertAlmostEqual(left00, left10, places=1)
+        self.assertAlmostEqual(right01, right11, places=1)
+
+        # Uniform-width columns also receive equal plot-box widths across the row
+        w00 = (ax00.width - ax00.m_x) - ax00.O_x
+        w01 = (ax01.width - ax01.m_x) - ax01.O_x
+        self.assertAlmostEqual(w00, w01, places=1)
+
+        # align_axes=False disables cross-panel margin harmonization
+        fig_raw = Figure(320, 800, rows=1, cols=2, align_axes=False)
+        r0 = fig_raw.subplot(0, 0)
+        r0.easyAxes(directed=False)
+        r0.addPlot([0, 10], [0, 1])
+        r1 = fig_raw.subplot(0, 1)
+        r1.easyAxes(directed=False)
+        r1.addPlot([0, 10], [0, 250000])
+        fig_raw.toSvg()
+        self.assertLess(r0.O_x, r1.O_x - 10.0)
+
+
 if __name__ == "__main__":
     unittest.main()

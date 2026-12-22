@@ -17,8 +17,8 @@ style = PlotStyle.theme("ocean", base_size=13)  # or PlotStyle.scaled(13)
 p = Plot(
     height=380,
     width=680,                 # HEIGHT FIRST, WIDTH SECOND!
-    x_range=(0, 10),           # required explicit data bounds (no autoscaling)
-    y_range=(0, 100),
+    x_range="auto",            # "auto" (default: inferred from series/ticks) or explicit (lo, hi)
+    y_range="auto",            # "auto" (default: zero-anchored for bars, exact for Gantt/box) or (lo, hi)
     style=style,
     extra_margins=(0, 0, 0, 0),  # (left, bottom, right, top) extra px added to auto margins
     background="white",
@@ -61,12 +61,13 @@ When `color=None` (default), series advance automatically through `style.palette
 - **Scatter**:
   `p.addScatterPlot(x, y, color=None, marker_type="circle", marker_scale=0.85, label=None, *, tooltip=None)`
   - `marker_type`: `"circle"` | `"cross"` | `"square"`.
-- **Vertical & Floating Bars** (`bar_width` is in **canvas pixels**!):
-  `p.addBarPlot(x, y, _y=None, color=None, bar_width=28, label=None, *, opacity=1, border="none", thickness=1, corner_radius=3, tooltip=None)`
-  - `_y`: `None` (starts at `y_range[0]`), scalar (e.g. `_y=0` for +/- diverging bars), or sequence of per-bar start values for floating/stacked/candlestick bars.
+- **Vertical & Floating Bars** (`bar_width="auto"` by default; explicit numbers are in **canvas pixels**!):
+  `p.addBarPlot(x, y, _y=None, color=None, bar_width="auto", label=None, *, opacity=1, border="none", thickness=1, corner_radius=3, tooltip=None)`
+  - `"auto"` computes non-overlapping bar widths from single-series or pooled grouped-series x-pitch automatically.
+  - `_y`: `None` (starts at `y_range[0]`, auto-anchoring `0` when `y_range="auto"`), scalar (e.g. `_y=0` for +/- diverging bars), or sequence of per-bar start values for floating/stacked/candlestick bars.
   - Multi-color bars (e.g. Up/Down candlesticks): partition indices by condition and call `p.addBarPlot` once per subset with its own `color=` and `label=` so each color gets a clean legend entry.
 - **Horizontal Bars**:
-  `p.addHorizontalBar(y, x_end, bar_height, x_start=0, bar_color="orange", opacity=1, corner_radius=3, *, tooltip=None)`
+  `p.addHorizontalBar(y, x_end, bar_height="auto", x_start=0, bar_color="orange", opacity=1, corner_radius=3, *, tooltip=None)`
 - **Shaded Confidence / Range Band**:
   `p.addFillBetween(x, y1, y2=0, color=None, opacity=0.2, border="none", label=None, *, tooltip=None)` (requires `>= 2` points).
 - **Error Bars**:
@@ -77,13 +78,13 @@ When `color=None` (default), series advance automatically through `style.palette
   `p.addVLine(x, y_min=None, y_max=None, color=None, thickness=1.5, dashed=True, label=None)`
   `p.addAbLine(slope=1.0, intercept=0.0, *, color=None, thickness=1.5, dashed=True, opacity=0.75, label=None)` (clipped cleanly to `x_range` and `y_range`; defaults to `y = x` diagonal)
 - **Box-and-Whisker Distributions**:
-  `p.addBoxPlot(data, positions=None, *, box_width=28, color=None, show_outliers=True, show_means=False, labels=None, grid=False, label=None)`
+  `p.addBoxPlot(data, positions=None, *, box_width="auto", color=None, show_outliers=True, show_means=False, labels=None, grid=False, label=None)`
   - `data`: list of 1D sample arrays OR precomputed dicts `{"q1": ..., "median": ..., "q3": ..., "whislo": ..., "whishi": ..., "fliers": [...], "mean": ...}`.
   - `color`: `None` (single palette color), `"cycle"` (distinct palette color per box), color string, or list of colors.
   - Passing `labels=["A", "B", ...]` draws categorical x-ticks automatically.
 - **Gantt Charts**:
-  `p.addGantt(tasks, *, bar_height=22, color="cycle", corner_radius=4, show_labels=True, show_durations=False, grid=True)`
-  - Set `y_range=(0, len(unique_task_names))` on `Plot` before `addGantt`.
+  `p.addGantt(tasks, *, bar_height="auto", color="cycle", corner_radius=4, show_labels=True, show_durations=False, grid=True)`
+  - With default `x_range="auto", y_range="auto", bar_height="auto"`, `Plot` automatically sets `y_range=(0, len(unique_task_names))`, infers timeline bounds, expands left margin for task names, and sizes bars to row height.
   - Each item in `tasks`: `(name, start, end[, color[, progress]])` or `{"task": ..., "start": ..., "end": ..., "progress": 0.6, "text": "60%"}` (`start == end` draws a milestone diamond).
 - **2D Heatmaps**:
   `p.addHeatmap(matrix_2d, *, x_labels=None, y_labels=None, x_rotation="auto", cmap="viridis", vmin=None, vmax=None, colorbar=True, colorbar_label=None, annotate=False, origin="upper")`
@@ -123,21 +124,21 @@ fig = Figure(
     400, 920, rows=1, cols=2,
     title="Demand vs. Service Level",
     style=PlotStyle.theme("nord", base_size=12),
-    wspace=22, hspace=20, padding=12,
+    # wspace="auto", hspace="auto", padding="auto", align_axes=True are defaults!
     width_ratios=[1.2, 1.0],
     background="white",
     numbering="flat",
 )
 
-ax0 = fig.subplot(0, 0, x_range=(0, 12), y_range=(0, 100), caption="Demand profile", label="fig:left")
+ax0 = fig.subplot(0, 0, caption="Demand profile", label="fig:left")
 ax0.easyAxes(directed=False, grid=True, ticks_per_unit=0.018)
 ax0.addPlot([0, 6, 12], [20, 75, 55], thickness=2.2, label="SKU-A")
 ax0.addAxisLabels("Week", "Units")
 ax0.addLegend()
 
-ax1 = fig.subplot(0, 1, x_range=(0.5, 3.5), y_range=(80, 100), caption="Fill rate")
+ax1 = fig.subplot(0, 1, y_range=(80, 100), caption="Fill rate")
 ax1.easyAxes(directed=False, grid=True, ticks_per_unit=0.02)
-ax1.addBarPlot([1, 2, 3], [92, 96, 98], _y=[84, 89, 93], bar_width=32, label="SKU-A")
+ax1.addBarPlot([1, 2, 3], [92, 96, 98], _y=[84, 89, 93], label="SKU-A")
 ax1.addAxisLabels("Tier", "Instock (%)")
 
 # Shared figure-level outside legend (deduplicates labels across subplots, expands fig dimensions,

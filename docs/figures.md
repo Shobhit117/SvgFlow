@@ -5,9 +5,11 @@
 `Figure` divides a canvas into a grid and composes `Plot`, `Flow`, and free-form
 `Canvas` panels into one SVG. Grid positions use zero-based `(row, col)`
 indexing—`row=0` at the top, `col=0` on the left. You specify the outer
-`Figure(height, width, rows=..., cols=...)` dimensions once; each child panel
-created in a cell automatically receives that cell's computed pixel `height` and
-`width` along with its own local coordinates.
+`Figure(height, width, rows=..., cols=...)` dimensions once: `padding`,
+`wspace`, and `hspace` default to `"auto"` (scaling proportionally with
+`style.label_size`), and `align_axes=True` (default) automatically aligns
+subplot data boxes across shared rows and columns even when y-tick widths or
+rotated x-ticks differ across panels.
 
 ## A regular grid
 
@@ -146,7 +148,7 @@ panel types:
 
 | Method | How sizing and coordinates work |
 | --- | --- |
-| `ax = fig.subplot(row, col, ...)` | Creates a `Plot` sized to `(ax.height, ax.width)`. Data series use `x_range` / `y_range`; axis/tick margins adapt automatically (`origin="auto"`, `margins="auto"`). |
+| `ax = fig.subplot(row, col, ...)` | Creates a `Plot` sized to `(ax.height, ax.width)`. `x_range`, `y_range`, `origin`, and `margins` all default to `"auto"`, and plot boxes align automatically across rows and columns (`align_axes=True`). |
 | `flow = fig.subflow(row, col, ...)` | Creates a `Flow` diagram sized to `(flow.height, flow.width)`. Use zero-coordinate `flow.addRow(...)` / `addColumn(...)` / `addGrid(...)`, or position manual nodes with fractions of `flow.width` and `flow.height`. |
 | `sub = fig.subcanvas(row, col, ...)` | Creates a blank `Canvas` sized to `(sub.height, sub.width)` with local coordinates `(0, 0) .. (sub.width, sub.height)`. |
 | `fig.placeCanvas(canvas, row, col, fit=True, ...)` | Embeds an **already-built** `Plot`, `Flow`, `Figure`, or `Canvas` (drawn in its own fixed coordinate system), uniformly scaling and centering it to fit the cell (`fit=False` centers it at native size). |

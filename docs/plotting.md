@@ -24,9 +24,12 @@ p.save("sine.svg")
 
 ![Rendered sine example](figures/plotting-sine.svg)
 
-Choose ranges explicitly; data does not autoscale them. Draw axes/grid first,
-then series, then labels and annotations, and finally the legend. Each call
-adds elements; calling `easyAxes()` twice creates two sets of axes and ticks.
+`x_range` and `y_range` default to `"auto"`, automatically inferring clean,
+rounded `1 / 2 / 2.5 / 5 × 10^k` endpoints from your plotted series, error bars,
+reference lines, box plots, or Gantt tasks (regardless of whether `easyAxes()` is
+called before or after adding data). Pass explicit `(min, max)` tuples whenever
+you want fixed axis bounds. Each call adds elements; calling `easyAxes()` twice
+creates two sets of axes and ticks.
 
 ## Data coordinates and canvas coordinates
 
@@ -211,8 +214,10 @@ p.save("bars.svg")
 
 ![Rendered bars example](figures/plotting-bars.svg)
 
-`bar_width` is in **canvas units**, not x data units. To convert a desired
-data width, subtract mapped x positions:
+`bar_width` defaults to `"auto"` (automatically sizing bars from adjacent x
+spacing across single or grouped series while capping sparse bars cleanly), or
+accepts an explicit width in **canvas units** (not x data units). To convert a
+desired data width manually, subtract mapped x positions:
 
 ```python
 # Continues with p from the previous example.
@@ -269,10 +274,12 @@ p.save("boxplot.svg")
 
 ![Box-and-whisker plot example](figures/plotting-boxplot.svg)
 
-Pass `color="cycle"` to assign a distinct palette color to each box, a sequence
-of colors, or a single color string (leaving `color=None` uses one palette
-color for the whole series). `show_means=True` draws a white circle at each
-sample mean, and `show_outliers=True` marks points outside the whiskers.
+Pass `box_width="auto"` (the default) to size boxes automatically from their
+horizontal spacing, or pass an explicit pixel width. Pass `color="cycle"` to
+assign a distinct palette color to each box, a sequence of colors, or a single
+color string (leaving `color=None` uses one palette color for the whole series).
+`show_means=True` draws a white circle at each sample mean, and
+`show_outliers=True` marks points outside the whiskers.
 
 ## Gantt charts
 
@@ -310,9 +317,10 @@ p.save("gantt.svg")
 ![Gantt chart example](figures/plotting-gantt.svg)
 
 Unique task names are ordered top-to-bottom automatically so the first task in
-the list sits on the top row. When `y_range=(0, len(unique_tasks))`, rows are
-centered at half-integer positions (`N - 0.5` down to `0.5`) so every row has
-comfortable vertical padding and a horizontal guide line.
+the list sits on the top row. With `x_range="auto"`, `y_range="auto"`, and
+`bar_height="auto"` (all defaults), `addGantt` automatically sets
+`y_range=(0, len(unique_tasks))`, infers the horizontal timeline range, expands
+the left margin for task names, and proportions bar heights to row pitch.
 
 ## Heatmaps
 
@@ -446,8 +454,9 @@ the notch-end-to-label gap in canvas units.
 Call `addAxisLabels()` **after ticks**: it uses the measured tick extents.
 The y label rotates -90 degrees by default; `yrot` is added to that rotation.
 `xrot` is the x-label rotation. Optional `xlatex`, `ylatex` and `latex` on
-titles invoke external math rendering. In this version the `color` argument
-is applied to both plain and LaTeX labels/titles.
+titles invoke external math rendering, automatically measuring rendered TeX
+dimensions to expand plot margins and canvas bounds so equations never clip.
+The `color` argument is applied to both plain and LaTeX labels/titles.
 
 `PlotStyle` defines consistent size and spacing defaults:
 

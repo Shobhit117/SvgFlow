@@ -1,10 +1,12 @@
+import math
 import os
 import re
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from unittest.mock import patch
 
-from svgflow import Canvas, Figure, Flow, FlowStyle, Plot
+from svgflow import Canvas, Figure, Flow, FlowStyle, Plot, Presentation
 from svgflow import external_figures
 from svgflow.text_metrics import text_width
 
@@ -291,6 +293,190 @@ class HighValueFeatureTests(unittest.TestCase):
         f.addEdge("stad", "diam", directed=True)
         f.addEdge("diam", "ell", directed=True)
         f.addElbowEdge("diam", "para")
+
+
+class FlowAutomationTests(unittest.TestCase):
+    """Tests for Flow bounds protection, auto-sizing, obstacle routing, port spreading, and smart labels."""
+
+    @staticmethod
+    def _assert_texts_inside_svg(tc: unittest.TestCase, svg: str) -> tuple[float, float]:
+        root = ET.fromstring(svg)
+        svg_w = float(root.attrib["width"])
+        svg_h = float(root.attrib["height"])
+
+        def parse_tf(tf: str) -> tuple[float, float, float]:
+            tx = ty = rot = 0.0
+            m_tr = re.search(r"translate\(\s*([-0-9.]+)[,\s]+([-0-9.]+)\s*\)", tf)
+            if m_tr:
+                tx, ty = float(m_tr.group(1)), float(m_tr.group(2))
+            m_rot = re.search(r"rotate\(\s*([-0-9.]+)\s*\)", tf)
+            if m_rot:
+                rot = float(m_rot.group(1))
+            return tx, ty, rot
+
+        def walk(el: ET.Element, ox: float, oy: float) -> None:
+            tag = el.tag.rsplit("}", 1)[-1]
+            tx, ty, rot = parse_tf(el.attrib.get("transform", ""))
+            if tag == "g":
+                for ch in el:
+                    walk(ch, ox + tx, oy + ty)
+                return
+            if tag != "text":
+                return
+            sz = float(el.attrib.get("font-size", "16"))
+            anc = el.attrib.get("text-anchor", "start")
+            base = el.attrib.get("dominant-baseline", "auto")
+            px, py = ox + tx, oy + ty
+            tspans = [c for c in el if c.tag.rsplit("}", 1)[-1] == "tspan"]
+            lines = [(c.text or "") for c in tspans] if tspans else [el.text or ""]
+            if not any(s.strip() for s in lines):
+                return
+            w = max(text_width(s, sz) for s in lines)
+            h = sz * (1.0 + 1.2 * (len(lines) - 1))
+            lx0, lx1 = (0.0, w) if anc == "start" else ((-w, 0.0) if anc == "end" else (-0.5 * w, 0.5 * w))
+            ly0, ly1 = (0.0, h) if base == "hanging" else ((-0.5 * h, 0.5 * h) if base == "middle" else (-h, 0.0))
+            th = math.radians(rot)
+            ct, st = math.cos(th), math.sin(th)
+            xs = [px + lx * ct - ly * st for lx in (lx0, lx1) for ly in (ly0, ly1)]
+            ys = [py + lx * st + ly * ct for lx in (lx0, lx1) for ly in (ly0, ly1)]
+            tc.assertGreaterEqual(min(xs), -0.5, f"left clip on {lines!r}")
+            tc.assertLessEqual(max(xs), svg_w + 0.5, f"right clip on {lines!r}")
+            tc.assertGreaterEqual(min(ys), -0.5, f"top clip on {lines!r}")
+            tc.assertLessEqual(max(ys), svg_h + 0.5, f"bottom clip on {lines!r}")
+
+        for child in root:
+            walk(child, 0.0, 0.0)
+        return svg_w, svg_h
+
+    def test_default_flow_style_auto_shapes_and_balanced_wrapping(self):
+        f = Flow(300, 600)
+        # Labeled default node becomes an auto-sized rounded rectangle; unlabeled becomes a compact circle.
+        f.addNode("labeled", 140, 100, label="Validate Schema")
+        f.addNode("vertex", 360, 100)
+        self.assertEqual(f.nodes["labeled"]["type"], "rectangle")
+        self.assertGreater(f.nodes["labeled"]["w"], text_width("Validate Schema", 16))
+        self.assertEqual(f.nodes["vertex"]["type"], "circle")
+
+        # Long single-line label wraps automatically with balanced line widths.
+        f.addNode(
+            "long_auto",
+            260,
+            210,
+            label="Validate the incoming customer record against master ERP schema",
+        )
+        wrapped = f.nodes["long_auto"]["label"]
+        self.assertIsInstance(wrapped, list)
+        self.assertGreaterEqual(len(wrapped), 2)
+        self.assertLess(f.nodes["long_auto"]["w"], 260.0)
+
+        # Fixed-width rectangle wraps an over-wide string instead of spilling outside the box.
+        f.addNode("fixed_w", 480, 210, ("rectangle", "auto", 130, 8), label="Reconcile multi-echelon inventory buffers")
+        self.assertEqual(f.nodes["fixed_w"]["w"], 130)
+        self.assertIsInstance(f.nodes["fixed_w"]["label"], list)
+        self.assertGreater(len(f.nodes["fixed_w"]["label"]), 1)
+        self._assert_texts_inside_svg(self, f.toSvg())
+
+    def test_zero_dimension_flow_and_overflow_bounds_protection(self):
+        # Flow() with omitted dimensions sizes itself tightly around rows, upper self-loops, and bottom feedback loops.
+        f = Flow(style=FlowStyle.theme("ocean"), background="white")
+        ids = f.addRow(
+            ["Order History", "Demand PMF", "FFT Convolution", "Reorder Point"],
+            edge_labels=["365d log", "FFT", "exact p95"],
+        )
+        f.addSelfEdge(ids[2], theta1=240, theta2=300, curvature=95, directed=True, label="cache warm")
+        f.addElbowEdge(ids[-1], ids[0], label="nightly recalibration")
+        svg = f.toSvg()
+        w, h = self._assert_texts_inside_svg(self, svg)
+        self.assertGreater(w, 450.0)
+        self.assertGreater(h, 170.0)
+        self.assertGreater(f._top_shift_y, 10.0)  # upper self-loop shifted down into view
+
+        # Inside a Figure, an expanding subflow grows the figure cleanly; inside a Slide, slide stays 720x1280.
+        fig = Figure(180, 620, rows=1, cols=1, background="white")
+        sf = fig.subflow(0, 0, style=FlowStyle.theme("slate"))
+        sf.addRow(["Step A", "Step B", "Step C"])
+        sf.addSelfEdge("Step B", theta1=240, theta2=300, curvature=110, label="top loop")
+        fig_svg = fig.toSvg()
+        ET.fromstring(fig_svg)
+        self.assertGreater(fig.height, 180.0)
+
+        deck = Presentation("Flow Deck")
+        slide = deck.addSlide("Pipeline")
+        s_flow = slide.subflow(0, 0)
+        s_flow.addRow(["Ingest Historical Demand", "Fit Discrete PMF", "Convolve Lead Time", "Optimize Base Stock", "Export"])
+        s_flow.addElbowEdge("Export", "Ingest Historical Demand", label="feedback")
+        self.assertEqual((slide.height, slide.width), (720, 1280))
+        ET.fromstring(slide.toSvg())
+
+    def test_edge_label_aware_gaps_prevent_node_and_label_collisions(self):
+        f = Flow(160, 520, style=FlowStyle.theme("ocean"))
+        long_edge = "convolve with one-period demand"
+        ids = f.addRow(["Stage 1", "Stage 2", "Stage 3"], edge_labels=[long_edge, "ok"])
+        n0, n1, n2 = (f.nodes[i] for i in ids)
+        gap01 = (n1["x"] - n1["w"] / 2.0) - (n0["x"] + n0["w"] / 2.0)
+        gap12 = (n2["x"] - n2["w"] / 2.0) - (n1["x"] + n1["w"] / 2.0)
+        lbl_w = text_width(long_edge, f._defaultEdgeTextSize())
+        self.assertGreater(gap01, lbl_w + 10.0)
+        self.assertGreater(gap12, 20.0)
+        self._assert_texts_inside_svg(self, f.toSvg())
+
+    def test_obstacle_aware_elbow_routing_and_shared_port_spreading(self):
+        f = Flow(260, 760, style=FlowStyle.theme("slate"))
+        ids = f.addRow(["Load", "Validate", "Transform", "Publish"])
+        # Place an extra obstacle node below Validate to verify deeper obstacle clearance too.
+        val_x, val_y = f.nodes["Validate"]["x"], f.nodes["Validate"]["y"]
+        f.addNode("Quarantine", val_x, val_y + 75, label="Quarantine")
+
+        # 1. Omitted from_port/to_port/waypoints between non-adjacent row nodes must detour around all middle nodes!
+        pts_back = f.addElbowEdge("Publish", "Load", label="full retry")
+        self.assertTrue(_orthogonal(pts_back))
+        for mid_id in ("Validate", "Transform", "Quarantine"):
+            box = f._nodeBBox(mid_id, pad=2.0)
+            for pa, pb in zip(pts_back[:-1], pts_back[1:]):
+                self.assertFalse(Flow._segHitsBox(pa, pb, box), f"elbow route hit obstacle {mid_id}: {pts_back}")
+
+        # 2. Second feedback loop sharing Load'sarrival face spreads ports and separates parallel horizontal trunks!
+        pts_inner = f.addElbowEdge("Transform", "Load", from_port="S", to_port="S", label="partial retry")
+        # Re-fetch updated first edge route from record after live port spreading:
+        pts_outer_updated = f._elbow_records[0]["points"]
+        self.assertNotAlmostEqual(pts_inner[-1][0], pts_outer_updated[-1][0], places=2)
+        horiz_y_inner = max(p[1] for p in pts_inner)
+        horiz_y_outer = max(p[1] for p in pts_outer_updated)
+        self.assertGreater(abs(horiz_y_outer - horiz_y_inner), 12.0)
+        self._assert_texts_inside_svg(self, f.toSvg())
+
+    def test_outward_elbow_labels_halo_and_latex_label_gap(self):
+        f = Flow(240, 500, style=FlowStyle.theme("midnight"), background="#0f172a")
+        f.addNode("a", 120, 80, label="Start")
+        f.addNode("b", 380, 80, label="End")
+        pts_u = f.addElbowEdge("b", "a", from_port="S", to_port="S", stub=30, label="bottom loop")
+        u_y = max(p[1] for p in pts_u)
+        # Bottom U-turn label must sit BELOW u_y with hanging baseline and dark-theme halo.
+        lbl_el = next(el for el in reversed(f.contents) if el.startswith("<text"))
+        m_tr = re.search(r"translate\(([-0-9.]+) ([-0-9.]+)\)", lbl_el)
+        self.assertIsNotNone(m_tr)
+        self.assertGreater(float(m_tr.group(2)), u_y)
+        self.assertIn('dominant-baseline="hanging"', lbl_el)
+        self.assertIn('paint-order="stroke"', lbl_el)
+        self.assertIn('stroke="#0f172a"', lbl_el)
+
+        # Left U-turn label must sit to the LEFT of the vertical trunk with text-anchor="end".
+        f.addNode("c", 120, 180, label="Below")
+        pts_left = f.addElbowEdge("a", "c", from_port="W", to_port="W", stub=25, label="left loop")
+        left_x = min(p[0] for p in pts_left)
+        lbl_left = next(el for el in reversed(f.contents) if el.startswith("<text"))
+        m_tr2 = re.search(r"translate\(([-0-9.]+) ([-0-9.]+)\)", lbl_left)
+        self.assertLess(float(m_tr2.group(1)), left_x)
+        self.assertIn('text-anchor="end"', lbl_left)
+
+        # Canvas.addLine and addCurvedLine apply nonzero label_gap for latex=True as well.
+        c = Canvas(200, 300)
+        recorded = []
+        with patch.object(c, "addLaTeX", side_effect=lambda tex, x, y, **kw: recorded.append((x, y))):
+            c.addLine(50, 100, 250, 100, label="x^2", text_size=16, latex=True, label_gap=0.5)
+            c.addCurvedLine(50, 100, 250, 100, 40, label="y^2", text_size=16, latex=True, label_gap=0.5)
+        self.assertLess(recorded[0][1], 100.0 - 7.0)
+        self.assertLess(recorded[1][1], 80.0 - 7.0)
 
 
 if __name__ == "__main__":

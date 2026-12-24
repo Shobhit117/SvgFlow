@@ -18,7 +18,20 @@ import numpy as np
 from .external_figures import ExecutablePaths, import_svg_from_file, tex2svg, uniquify_svg_ids
 from .images import image_data_uri
 from .inkscape_fonts import inkscape_font_env
+from .katex_bundle import (
+    approx_math_plain_text,
+    has_math_tokens,
+    has_tall_math,
+    measure_mixed_line_metrics,
+    split_math_tokens,
+)
 from .numbering import BibEntry, CaptionPosition, NumberingMode, RefBook, RefEntry
+from ._scientific_plots import (
+    auto_contour_levels,
+    gaussian_kde_1d,
+    marching_squares_bands,
+    marching_squares_lines,
+)
 from subprocess import run, CalledProcessError
 from .tables import (
     TableAlign,
@@ -70,6 +83,8 @@ NodeShape: TypeAlias = tuple[Any, ...] | str
 Port: TypeAlias = Literal["N", "S", "E", "W"]
 ArrowStyle: TypeAlias = Literal["curved", "open", "triangle", "stealth"]
 Directed: TypeAlias = bool | Literal["start", "end", "both"]
+AxisScale: TypeAlias = Literal["linear", "log"]
+_SUPERSCRIPT_MAP = str.maketrans("-0123456789", "\u207b\u2070\u00b9\u00b2\u00b3\u2074\u2075\u2076\u2077\u2078\u2079")
 PaletteName: TypeAlias = Literal[
     "default", "vibrant", "pastel", "colorblind", "ocean", "warm", "monochrome",
     "forest", "lavender", "rose", "sunset", "nord", "earth", "solarized", "neon",
@@ -378,6 +393,9 @@ def _layout_legend_columns(
     *,
     title_width: float = 0.0,
     has_title: bool = False,
+    row_heights: Sequence[float] | None = None,
+    title_height: float | None = None,
+    has_math: bool = False,
 ) -> tuple[int, int, list[float], float, float, float]:
     """Compute multi-column legend geometry: ``(eff_ncols, nrows, col_offsets, width, height, title_h)``."""
     n = len(line_widths)
@@ -389,18 +407,137 @@ def _layout_legend_columns(
     col_gap = 1.1 * float(text_size)
     col_offsets: list[float] = []
     cursor = 0.0
+    max_col_h = 0.0
+    def_rh = _LEGEND_ROW_LH * float(text_size)
     for c in range(eff_ncols):
         col_slice = line_widths[c * nrows : (c + 1) * nrows]
         col_w = swatch_w + max(col_slice, default=0.0)
         col_offsets.append(cursor)
         cursor += col_w + (col_gap if c + 1 < eff_ncols else 0.0)
+        if row_heights is not None:
+            rh_slice = row_heights[c * nrows : (c + 1) * nrows]
+            max_col_h = max(max_col_h, sum(rh_slice))
+        else:
+            max_col_h = max(max_col_h, len(col_slice) * def_rh)
     leg_w = cursor + right_pad
-    title_h = 1.5 * float(text_size) if has_title else 0.0
+    title_h = (max(1.5 * float(text_size), float(title_height or 0.0)) if has_title else 0.0)
     if has_title:
         leg_w = max(leg_w, title_width + 2.0 * max(right_pad, _LEGEND_PAD_LEFT * float(marker_scale)))
-    v_pad = (0.16 * float(text_size)) if nrows > 0 else 0.0
-    leg_h = title_h + nrows * _LEGEND_ROW_LH * float(text_size) + v_pad
+    v_pad = ((0.32 if has_math else 0.16) * float(text_size)) if nrows > 0 else 0.0
+    body_h = max_col_h if row_heights is not None else (nrows * def_rh)
+    leg_h = title_h + body_h + v_pad
     return eff_ncols, nrows, col_offsets, leg_w, leg_h, title_h
+
+
+def _measure_line_metrics(
+    line: str,
+    size: Number,
+    font: str,
+    bold: bool = False,
+    italic: bool = False,
+) -> tuple[float, float, float]:
+    """Return ``(width_px, ascent_px, descent_px)`` using exact font + vendored KaTeX glyph metrics."""
+    sz = float(size)
+    if not line:
+        return (0.0, 0.80 * sz, 0.22 * sz)
+    if "$" not in line and "\\(" not in line and "\\[" not in line:
+        return (text_width(line, size, font, bold, italic), 0.80 * sz, 0.22 * sz)
+    return measure_mixed_line_metrics(line, sz, lambda seg_s: text_width(seg_s, size, font, bold, italic))
+
+
+def _measure_text_width(
+    line: str,
+    size: Number,
+    font: str,
+    bold: bool = False,
+    italic: bool = False,
+) -> float:
+    """Measure ``line`` width, using exact vendored KaTeX ``1.21em`` box metrics when math is present."""
+    return _measure_line_metrics(line, size, font, bold, italic)[0]
+
+
+def _measure_legend_entries(
+    lines: Sequence[str],
+    text_size: float,
+    font: str,
+    title: str | None = None,
+) -> tuple[list[float], list[float], float, float, bool]:
+    """Return ``(line_widths, row_heights, title_width, title_height, any_math)`` for legend layout."""
+    t_sz = float(text_size)
+    def_rh = _LEGEND_ROW_LH * t_sz
+    l_widths: list[float] = []
+    r_heights: list[float] = []
+    any_m = False
+    for ln in lines:
+        is_m = ("$" in ln or "\\(" in ln or "\\[" in ln) and has_math_tokens(ln)
+        w_i, asc_i, desc_i = _measure_line_metrics(ln, t_sz, font)
+        l_widths.append(w_i)
+        if is_m:
+            any_m = True
+            r_heights.append(max(def_rh, asc_i + desc_i + 0.44 * t_sz))
+        else:
+            r_heights.append(def_rh)
+    t_w = 0.0
+    t_h = 0.0
+    if title:
+        t_str = str(title)
+        if ("$" in t_str or "\\(" in t_str or "\\[" in t_str) and has_math_tokens(t_str):
+            any_m = True
+        tw_m, tasc_m, tdesc_m = _measure_line_metrics(t_str, t_sz, font, bold=True)
+        t_w = tw_m
+        t_h = max(1.5 * t_sz, tasc_m + tdesc_m + 0.48 * t_sz)
+    return (l_widths, r_heights, t_w, t_h, any_m)
+
+
+def _wrap_text_math_aware(
+    text: str,
+    size: Number,
+    max_width: Number,
+    font: str,
+    bold: bool = False,
+    italic: bool = False,
+) -> list[str]:
+    """Wrap ``text`` to ``max_width`` without splitting inline/display KaTeX math spans across line breaks."""
+    if not text or ("$" not in text and "\\(" not in text and "\\[" not in text) or not has_math_tokens(text):
+        return wrap_text(text, size, max_width, font, bold, italic)
+    limit = float(max_width)
+    out_lines: list[str] = []
+    for raw_ln in text.split("\n"):
+        segs, has_m = split_math_tokens(raw_ln)
+        if not has_m:
+            out_lines.extend(wrap_text(raw_ln, size, limit, font, bold, italic))
+            continue
+        math_map: dict[str, str] = {}
+        masked_parts: list[str] = []
+        for idx, seg in enumerate(segs):
+            if seg.is_math:
+                key = f"\x01SFM{idx}\x02"
+                math_map[key] = f"$${seg.text}$$" if seg.display else f"${seg.text}$"
+                masked_parts.append(key)
+            else:
+                masked_parts.append(seg.text)
+        masked = "".join(masked_parts)
+        raw_tokens = masked.split()
+        if not raw_tokens:
+            out_lines.append("")
+            continue
+        words: list[str] = []
+        for tok in raw_tokens:
+            restored = tok
+            for k, v in math_map.items():
+                if k in restored:
+                    restored = restored.replace(k, v)
+            words.append(restored)
+        cur = words[0]
+        for w in words[1:]:
+            cand = f"{cur} {w}"
+            if _measure_text_width(cand, size, font, bold, italic) <= limit + 0.5:
+                cur = cand
+            else:
+                out_lines.append(cur)
+                cur = w
+        out_lines.append(cur)
+    return out_lines or [""]
 
 
 def _format_tooltip_number(v: Any, decimals: int = 2) -> str:
@@ -551,12 +688,12 @@ class Canvas:
         return spec
 
     def _textLines(self, text: Any, size: Number, font: str, bold: bool, italic: bool, max_width: Number | None) -> list[str]:
-        """Normalize a value or line sequence and optionally wrap using font metrics."""
+        """Normalize a value or line sequence and optionally wrap using font metrics (keeping inline math tokens atomic)."""
         if isinstance(text, (list, tuple)):
             text = '\n'.join(str(t) for t in text)
         text = str(text)
         if max_width is not None:
-            return wrap_text(text, size, max_width, font, bold, italic)
+            return _wrap_text_math_aware(text, size, max_width, font, bold, italic)
         return text.split('\n')
 
     def addText(self, text: Any, x: Number, y: Number, color: Color = "black", rotation: Number = 0, baseline: TextBaseline = "middle", anchor: TextAnchor = "middle", size: Number = 16, style: str | None = None, weight: str | Number | None = None, *, font: FontInput | None = None, line_height: Number = 1.2, max_width: Number | None = None, fit_width: bool = False, valign: Literal["top", "center", "bottom"] | None = None) -> tuple[float, float]:
@@ -588,7 +725,7 @@ class Canvas:
         self.used_fonts.add(font_name)
 
         lines = self._textLines(text, size, font_name, bold, italic, max_width)
-        widths = [text_width(line, size, font_name, bold, italic) for line in lines]
+        widths = [_measure_text_width(line, size, font_name, bold, italic) for line in lines]
         n = len(lines)
 
         text_options = [f'font-family="{xml_escape(spec.css_family(), {chr(34): "&quot;"})}"', f'font-size="{size}"']
@@ -600,7 +737,7 @@ class Canvas:
 
         def length_options(i: int) -> str:
             """Return SVG textLength constraints when measured-width fitting is enabled."""
-            if not fit_width or "{ref:" in lines[i] or "{cite:" in lines[i]:
+            if not fit_width or "{ref:" in lines[i] or "{cite:" in lines[i] or has_math_tokens(lines[i]):
                 return ''
             return f' textLength="{widths[i]:.2f}" lengthAdjust="spacingAndGlyphs"'
 
@@ -1457,11 +1594,20 @@ class Canvas:
     ) -> tuple[float, float]:
         """Render a single- or multi-column legend box and return ``(legend_width, legend_height)``."""
         lines = [it[0] for it in items]
-        line_widths = [text_width(line, text_size, self.default_font) for line in lines]
         has_title = bool(title)
-        title_w = text_width(str(title), text_size, self.default_font, bold=True) if has_title else 0.0
+        line_widths, item_row_heights, title_w, title_req_h, any_leg_math = _measure_legend_entries(
+            lines, float(text_size), self.default_font, title=title if has_title else None
+        )
         eff_ncols, nrows, col_offsets, legend_width, legend_height, title_h = _layout_legend_columns(
-            line_widths, float(text_size), float(marker_scale), ncols, title_width=title_w, has_title=has_title
+            line_widths,
+            float(text_size),
+            float(marker_scale),
+            ncols,
+            title_width=title_w,
+            has_title=has_title,
+            row_heights=item_row_heights if any_leg_math else None,
+            title_height=title_req_h if any_leg_math else None,
+            has_math=any_leg_math,
         )
         m_scale_f = float(marker_scale)
         t_size_f = float(text_size)
@@ -1480,10 +1626,11 @@ class Canvas:
         )
         if has_title:
             pad_x = max(0.56 * t_size_f, _LEGEND_PAD_LEFT * m_scale_f)
+            title_cy = box_y + (0.5 * title_h if any_leg_math else 0.78 * t_size_f)
             self.addText(
                 str(title),
                 box_x + pad_x,
-                box_y + 0.78 * t_size_f,
+                title_cy,
                 text_color,
                 size=text_size,
                 anchor="start",
@@ -1492,7 +1639,7 @@ class Canvas:
             )
 
         row_h = _LEGEND_ROW_LH * t_size_f
-        top_v_pad = 0.08 * t_size_f
+        top_v_pad = (0.16 if any_leg_math else 0.08) * t_size_f
         line_len = _LEGEND_LINE_LEN * m_scale_f
         text_factor = max(0.94, min(1.24, t_size_f / 13.0))
         max_ms_for_row = (0.78 * row_h) / 10.0
@@ -1523,9 +1670,22 @@ class Canvas:
             c_items = list(items[c * nrows : (c + 1) * nrows])
             if not c_items:
                 continue
+            c_rh = list(item_row_heights[c * nrows : (c + 1) * nrows])
+            col_any_math = any(
+                ("$" in it[0] or "\\(" in it[0] or "\\[" in it[0]) and has_math_tokens(it[0])
+                for it in c_items
+            )
+            row_tops: list[float] = []
+            row_centers: list[float] = []
+            cur_ry = box_y + title_h + top_v_pad
+            for rh_val in c_rh:
+                row_tops.append(cur_ry)
+                row_centers.append(cur_ry + 0.5 * rh_val)
+                cur_ry += rh_val
+
             col_x = float(x) + col_offsets[c]
             x_text = col_x + (_LEGEND_LINE_LEN + _LEGEND_TEXT_GAP) * m_scale_f
-            y_text = box_y + title_h + top_v_pad + 0.5 * row_h
+            y_text = row_centers[0]
             c_lines = [it[0] for it in c_items]
             self.addText(
                 c_lines,
@@ -1542,18 +1702,32 @@ class Canvas:
             text_elem = self.contents[text_idx]
             if len(c_items) == 1:
                 sid0 = c_items[0][1].get(id_key)
+                extra_a = ""
                 if sid0 is not None:
+                    extra_a += f' {txt_attr}="{sid0}"'
+                if col_any_math:
+                    extra_a += f' data-sf-rh="{c_rh[0]:.2f}"'
+                if extra_a:
                     close = text_elem.find(">")
                     if close > 0:
-                        self.contents[text_idx] = text_elem[:close] + f' {txt_attr}="{sid0}"' + text_elem[close:]
+                        self.contents[text_idx] = text_elem[:close] + extra_a + text_elem[close:]
             else:
                 parts = text_elem.split("<tspan ")
                 if len(parts) == len(c_items) + 1:
                     rebuilt = [parts[0]]
                     for i, (_, pinfo) in enumerate(c_items):
                         lsid = pinfo.get(id_key)
-                        attr = f'{txt_attr}="{lsid}" ' if lsid is not None else ""
-                        rebuilt.append(f"<tspan {attr}" + parts[i + 1])
+                        attr_bits: list[str] = []
+                        if lsid is not None:
+                            attr_bits.append(f'{txt_attr}="{lsid}"')
+                        if col_any_math:
+                            attr_bits.append(f'data-sf-rh="{c_rh[i]:.2f}"')
+                        attr = (" ".join(attr_bits) + " ") if attr_bits else ""
+                        seg_part = parts[i + 1]
+                        if col_any_math and i >= 1:
+                            step_em = (row_centers[i] - row_centers[i - 1]) / max(t_size_f, 1e-6)
+                            seg_part = re.sub(r'dy="[^"]*"', f'dy="{step_em:.4f}em"', seg_part, count=1)
+                        rebuilt.append(f"<tspan {attr}" + seg_part)
                     self.contents[text_idx] = "".join(rebuilt)
 
             col_hit_x = box_x + col_offsets[c]
@@ -1565,7 +1739,7 @@ class Canvas:
                 col_hit_w = float(legend_width) - col_offsets[c]
 
             for i, (_, plot_info) in enumerate(c_items):
-                y_item = y_text + i * row_h
+                y_item = row_centers[i]
                 lsid = plot_info.get(id_key)
                 before_sw = len(self.contents)
                 cx = col_x + 0.5 * line_len
@@ -1653,7 +1827,7 @@ class Canvas:
                     self._tagAttrRange(before_sw, f' {sw_attr}="{lsid}"')
 
                 if lsid is not None and hits_out is not None:
-                    hits_out.append((col_hit_x, box_y + title_h + top_v_pad + i * row_h, col_hit_w, row_h, int(lsid)))
+                    hits_out.append((col_hit_x, row_tops[i], col_hit_w, c_rh[i], int(lsid)))
         return float(legend_width), float(legend_height)
 
     def _renderParts(self) -> tuple[list[str], list[str], set[str]]:
@@ -2004,25 +2178,47 @@ class Plot(Canvas):
     for data annotations.
     """
 
-    def __init__(self, height: Number, width: Number, origin: Point | Literal["auto"] | None = "auto", margins: Point | Literal["auto"] | None = "auto", x_range: Point | Literal["auto"] | None = "auto", y_range: Point | Literal["auto"] | None = "auto", *, style: PlotStyle | None = None, font: FontInput | None = None, extra_margins: Sequence[Number] = (0, 0, 0, 0), xformat: Any = None, yformat: Any = None, background: Color | None = None, tooltips: bool = True, executables: ExecutablePaths | None = None) -> None:
-        """Create a plotting canvas with data-to-canvas coordinate mapping.
+    def __init__(self, height: Number, width: Number, origin: Point | Literal["auto"] | None = "auto", margins: Point | Literal["auto"] | None = "auto", x_range: Point | Literal["auto"] | None = "auto", y_range: Point | Literal["auto"] | None = "auto", *, style: PlotStyle | None = None, font: FontInput | None = None, extra_margins: Sequence[Number] = (0, 0, 0, 0), xformat: Any = None, yformat: Any = None, xscale: AxisScale = "linear", yscale: AxisScale = "linear", xbase: Number = 10, ybase: Number = 10, background: Color | None = None, tooltips: bool = True, executables: ExecutablePaths | None = None) -> None:
+        """Create a plotting canvas with linear or logarithmic data-to-canvas coordinate mapping.
 
         ``origin`` and ``margins`` default to ``"auto"`` (sized from font metrics).
         ``x_range`` and ``y_range`` also default to ``"auto"``, inferring clean
-        rounded axis bounds from plotted series (bars, lines, scatter, error bars,
-        box plots, Gantt tasks, bubbles); pass explicit ``(min, max)`` tuples to
-        pin either axis. ``None`` on ``origin``/``margins`` restores legacy
-        percentage margins (15%/15% left/bottom, 10%/10% right/top).
+        rounded axis bounds from plotted series; pass explicit ``(min, max)`` tuples
+        to pin either axis. Set ``xscale="log"`` and/or ``yscale="log"`` (with
+        optional ``xbase`` / ``ybase``, default ``10``) for logarithmic axes.
+        ``None`` on ``origin``/``margins`` restores legacy percentage margins.
         """
+        norm_xs = self._normalizeAxisScale(xscale, "xscale")
+        norm_ys = self._normalizeAxisScale(yscale, "yscale")
+        fx_base = float(xbase)
+        fy_base = float(ybase)
+        if not (math.isfinite(fx_base) and fx_base > 1.0):
+            raise ValueError(f"xbase must be a finite number > 1, got {xbase!r}")
+        if not (math.isfinite(fy_base) and fy_base > 1.0):
+            raise ValueError(f"ybase must be a finite number > 1, got {ybase!r}")
         resolved_style = style if style is not None else PlotStyle()
         eff_font = resolve_font(font) if font is not None else resolved_style.font
         Canvas.__init__(self, height, width, background=background, font=eff_font, executables=executables)
         self.style = resolved_style
         self.tooltips = bool(tooltips)
+        self.xscale: AxisScale = norm_xs
+        self.yscale: AxisScale = norm_ys
+        self.xbase: float = fx_base
+        self.ybase: float = fy_base
         self._auto_x: bool = self._isAutoRangeSpec(x_range)
         self._auto_y: bool = self._isAutoRangeSpec(y_range)
-        (self._x, self.x_) = (0.0, 1.0) if self._auto_x else (x_range[0], x_range[1])  # type: ignore[index]
-        (self._y, self.y_) = (0.0, 1.0) if self._auto_y else (y_range[0], y_range[1])  # type: ignore[index]
+        if self._auto_x:
+            (self._x, self.x_) = (1.0, fx_base) if norm_xs == "log" else (0.0, 1.0)
+        else:
+            if norm_xs == "log" and (float(x_range[0]) <= 0.0 or float(x_range[1]) <= 0.0):  # type: ignore[index]
+                raise ValueError(f"logarithmic x_range endpoints must be strictly positive, got {x_range!r}")
+            (self._x, self.x_) = (x_range[0], x_range[1])  # type: ignore[index]
+        if self._auto_y:
+            (self._y, self.y_) = (1.0, fy_base) if norm_ys == "log" else (0.0, 1.0)
+        else:
+            if norm_ys == "log" and (float(y_range[0]) <= 0.0 or float(y_range[1]) <= 0.0):  # type: ignore[index]
+                raise ValueError(f"logarithmic y_range endpoints must be strictly positive, got {y_range!r}")
+            (self._y, self.y_) = (y_range[0], y_range[1])  # type: ignore[index]
         self._extra_margins = tuple(extra_margins)
         self._axis_format: dict[str, Any] = {'x': xformat, 'y': yformat}
         self._init_height: float = float(height)
@@ -2065,6 +2261,8 @@ class Plot(Canvas):
         self._tick_extent: dict[str, float | None] = {'x': None, 'y': None}
         self._tick_labels: dict[str, list[tuple[float, str]]] = {'x': [], 'y': []}
         self._in_easy_ticks = False
+        self._drew_easy_ticks_x: bool = False
+        self._drew_easy_ticks_y: bool = False
         self._color_index = 0
         self._series_seq = 0
         self._active_series_id: int | None = None
@@ -2072,6 +2270,91 @@ class Plot(Canvas):
         self._legend_hits: list[tuple[float, float, float, float, int]] = []
         self._legend_obstacles: list[tuple[Any, ...]] = []
         self._last_legend_anchor: str | None = None
+
+    @staticmethod
+    def _normalizeAxisScale(scale: Any, name: str) -> AxisScale:
+        """Validate and normalize ``'linear'`` or ``'log'`` axis scale specifiers."""
+        if isinstance(scale, str):
+            low = scale.strip().lower()
+            if low in ("linear", "log"):
+                return low  # type: ignore[return-value]
+        raise ValueError(f"{name} must be 'linear' or 'log', got {scale!r}")
+
+    @staticmethod
+    def _resolveNiceLogAutoSpan(
+        lo: float,
+        hi: float,
+        *,
+        base: float = 10.0,
+        exact: bool = False,
+    ) -> tuple[float, float]:
+        """Snap strictly positive ``(lo, hi)`` to clean logarithmic power/sub-decade bounds."""
+        lo_p = max(float(lo), 1e-300)
+        hi_p = max(float(hi), lo_p)
+        lb = math.log(base)
+        e_lo = math.log(lo_p) / lb
+        e_hi = math.log(hi_p) / lb
+        if exact and (e_hi - e_lo) > 1e-9:
+            return (lo_p, hi_p)
+        if (e_hi - e_lo) <= 1e-9:
+            k = math.floor(e_lo + 1e-9)
+            return (round(base ** k, 14), round(base ** (k + 1), 14))
+        if abs(base - 10.0) < 1e-9 and (e_hi - e_lo) < 1.35:
+            # Tight sub-2-decade span: snap to clean 1, 2, 5 x 10^k bounds
+            k0 = math.floor(e_lo) - 1
+            k1 = math.ceil(e_hi) + 1
+            grid = sorted(m * (10.0 ** k) for k in range(k0, k1 + 1) for m in (1.0, 2.0, 5.0))
+            slo = max((g for g in grid if g <= lo_p * (1.0 + 1e-9)), default=10.0 ** math.floor(e_lo))
+            shi = min((g for g in grid if g >= hi_p * (1.0 - 1e-9)), default=10.0 ** math.ceil(e_hi))
+            if shi > slo * (1.0 + 1e-9):
+                return (slo, shi)
+        slo = base ** math.floor(e_lo + 1e-9)
+        shi = base ** math.ceil(e_hi - 1e-9)
+        if shi <= slo * (1.0 + 1e-9):
+            shi = slo * base
+        return (slo, shi)
+
+    def _makeXBounds(
+        self,
+        vals: Iterable[Any],
+        *,
+        exact: bool = False,
+        bar_pad: bool = False,
+    ) -> tuple[float, float, bool] | None:
+        """Build ``(lo, hi, exact)`` x-bounds from ``vals``, filtering ``<= 0`` when ``xscale='log'``."""
+        is_log = self.xscale == "log"
+        fin = [float(v) for v in vals if np.isfinite(float(v)) and (not is_log or float(v) > 0.0)]
+        if not fin:
+            return None
+        if bar_pad:
+            if is_log:
+                ux = sorted(set(fin))
+                if len(ux) >= 2:
+                    min_rat = min((b / a for a, b in zip(ux[:-1], ux[1:]) if b / a > 1.0 + 1e-8), default=1.5)
+                    fac = min_rat ** 0.6
+                    return (ux[0] / fac, ux[-1] * fac, True)
+                return (ux[0] / 1.5, ux[0] * 1.5, True)
+            ux = sorted({round(v, 9) for v in fin})
+            if len(ux) >= 2:
+                step_x = min((b - a for a, b in zip(ux[:-1], ux[1:]) if b - a > 1e-8), default=1.0)
+                return (ux[0] - 0.6 * step_x, ux[-1] + 0.6 * step_x, True)
+            half_s = 0.35 if 0.0 <= ux[0] <= 1.0 else 0.5
+            return (ux[0] - half_s, ux[0] + half_s, True)
+        return (min(fin), max(fin), exact)
+
+    def _makeYBounds(
+        self,
+        vals: Iterable[Any],
+        *,
+        include_zero: bool = False,
+        exact: bool = False,
+    ) -> tuple[float, float, bool, bool] | None:
+        """Build ``(lo, hi, include_zero, exact)`` y-bounds from ``vals``, filtering ``<= 0`` when ``yscale='log'``."""
+        is_log = self.yscale == "log"
+        fin = [float(v) for v in vals if np.isfinite(float(v)) and (not is_log or float(v) > 0.0)]
+        if not fin:
+            return None
+        return (min(fin), max(fin), False if is_log else include_zero, exact)
 
     @staticmethod
     def _isAutoRangeSpec(spec: Any) -> bool:
@@ -2170,17 +2453,33 @@ class Plot(Canvas):
         if self._auto_x and self._data_x_bounds:
             x_lo = min(b[0] for b in self._data_x_bounds)
             x_hi = max(b[1] for b in self._data_x_bounds)
-            all_exact_x = all(b[2] for b in self._data_x_bounds)
-            nx0, nx1 = self._resolveNiceAutoSpan(x_lo, x_hi, exact=all_exact_x)
+            exact_xs = [b for b in self._data_x_bounds if b[2]]
+            tol_x = 1e-9 * max(1.0, abs(x_hi - x_lo))
+            use_exact_x = bool(exact_xs) and (
+                min(b[0] for b in exact_xs) <= x_lo + tol_x
+                and max(b[1] for b in exact_xs) >= x_hi - tol_x
+            )
+            if self.xscale == "log":
+                nx0, nx1 = self._resolveNiceLogAutoSpan(x_lo, x_hi, base=self.xbase, exact=use_exact_x)
+            else:
+                nx0, nx1 = self._resolveNiceAutoSpan(x_lo, x_hi, exact=use_exact_x)
         if self._auto_y and self._data_y_bounds:
             y_lo = min(b[0] for b in self._data_y_bounds)
             y_hi = max(b[1] for b in self._data_y_bounds)
-            all_exact_y = all(b[3] for b in self._data_y_bounds)
-            inc_zero_y = any(b[2] for b in self._data_y_bounds)
-            pad_f = 0.04 if inc_zero_y else 0.0
-            ny0, ny1 = self._resolveNiceAutoSpan(
-                y_lo, y_hi, include_zero=inc_zero_y, exact=all_exact_y, pad_frac=pad_f
+            exact_ys = [b for b in self._data_y_bounds if b[3]]
+            tol_y = 1e-9 * max(1.0, abs(y_hi - y_lo))
+            use_exact_y = bool(exact_ys) and (
+                min(b[0] for b in exact_ys) <= y_lo + tol_y
+                and max(b[1] for b in exact_ys) >= y_hi - tol_y
             )
+            if self.yscale == "log":
+                ny0, ny1 = self._resolveNiceLogAutoSpan(y_lo, y_hi, base=self.ybase, exact=use_exact_y)
+            else:
+                inc_zero_y = any(b[2] for b in self._data_y_bounds)
+                pad_f = 0.04 if inc_zero_y else 0.0
+                ny0, ny1 = self._resolveNiceAutoSpan(
+                    y_lo, y_hi, include_zero=inc_zero_y, exact=use_exact_y, pad_frac=pad_f
+                )
         return (nx0, nx1, ny0, ny1)
 
     @staticmethod
@@ -2203,6 +2502,21 @@ class Plot(Canvas):
     ) -> float:
         """Compute an automatic canvas-unit bar or box width from adjacent data spacing."""
         plot_w = max(20.0, abs(float(self.width - self.m_x) - float(self.O_x)))
+        if self.xscale == "log":
+            pool_vals = (
+                [v for seq in self._auto_bar_series_xs for v in seq if np.isfinite(v) and v > 0]
+                if (use_grouped_pool and self._auto_bar_series_xs)
+                else [float(v) for v in xs if np.isfinite(float(v)) and float(v) > 0]
+            )
+            cxs = sorted({round(float(self.mapToCanvas(v, self._y)[0]), 4) for v in pool_vals})
+            if len(cxs) >= 2:
+                px_diffs = [b - a for a, b in zip(cxs[:-1], cxs[1:]) if b - a > 0.25]
+                if px_diffs:
+                    pitch_px = min(px_diffs)
+                    lo_c = min(min_px, 0.84 * pitch_px)
+                    hi_c = max(lo_c, min(max_px, 0.28 * plot_w))
+                    return round(max(lo_c, min(hi_c, frac * pitch_px)), 2)
+            return round(min(44.0, max(12.0, 0.14 * plot_w)), 2)
         min_dx: float | None = None
         if use_grouped_pool and self._combined_bar_min_dx is not None:
             min_dx = self._combined_bar_min_dx
@@ -2218,6 +2532,28 @@ class Plot(Canvas):
             hi_c = max(lo_c, min(max_px, 0.28 * plot_w))
             return round(max(lo_c, min(hi_c, frac * pitch_px)), 2)
         return round(min(44.0, max(12.0, 0.14 * plot_w)), 2)
+
+    def _opsHaveCustomTicks(self) -> tuple[bool, bool]:
+        """Return ``(has_custom_x, has_custom_y)`` across recorded top-level plot ops."""
+        cx = False
+        cy = False
+        for rec in self._plot_ops:
+            nm = rec["name"]
+            kw = rec["kwargs"]
+            if nm == "addTicksX":
+                cx = True
+            elif nm == "addTicksY":
+                cy = True
+            elif nm in ("addBoxPlot", "addViolinPlot", "addCandlestick") and kw.get("labels") is not None:
+                cx = True
+            elif nm == "addHeatmap":
+                if kw.get("x_labels") is not None:
+                    cx = True
+                if kw.get("y_labels") is not None:
+                    cy = True
+            elif nm == "addGantt" and kw.get("show_labels", True):
+                cy = True
+        return (cx, cy)
 
     def _beginPlotOp(
         self,
@@ -2258,11 +2594,23 @@ class Plot(Canvas):
 
         range_changed = False
         if self._auto_x and x_bounds is not None and np.isfinite(x_bounds[0]) and np.isfinite(x_bounds[1]):
-            self._data_x_bounds.append((min(x_bounds[0], x_bounds[1]), max(x_bounds[0], x_bounds[1]), x_bounds[2]))
-            range_changed = True
+            xb_lo, xb_hi = min(x_bounds[0], x_bounds[1]), max(x_bounds[0], x_bounds[1])
+            if self.xscale == "log":
+                if xb_hi > 0.0:
+                    self._data_x_bounds.append((xb_lo if xb_lo > 0.0 else xb_hi * 0.1, xb_hi, x_bounds[2]))
+                    range_changed = True
+            else:
+                self._data_x_bounds.append((xb_lo, xb_hi, x_bounds[2]))
+                range_changed = True
         if self._auto_y and y_bounds is not None and np.isfinite(y_bounds[0]) and np.isfinite(y_bounds[1]):
-            self._data_y_bounds.append((min(y_bounds[0], y_bounds[1]), max(y_bounds[0], y_bounds[1]), y_bounds[2], y_bounds[3]))
-            range_changed = True
+            yb_lo, yb_hi = min(y_bounds[0], y_bounds[1]), max(y_bounds[0], y_bounds[1])
+            if self.yscale == "log":
+                if yb_hi > 0.0:
+                    self._data_y_bounds.append((yb_lo if yb_lo > 0.0 else yb_hi * 0.1, yb_hi, False, y_bounds[3]))
+                    range_changed = True
+            else:
+                self._data_y_bounds.append((yb_lo, yb_hi, y_bounds[2], y_bounds[3]))
+                range_changed = True
 
         if range_changed:
             nx0, nx1, ny0, ny1 = self._computeCurrentAutoRanges()
@@ -2279,6 +2627,9 @@ class Plot(Canvas):
                     needs_replay = True
 
         self._plot_ops.append({"name": name, "args": args, "kwargs": kwargs, "state": op_state})
+        cx_ticks, cy_ticks = self._opsHaveCustomTicks()
+        if (cx_ticks and self._drew_easy_ticks_x) or (cy_ticks and self._drew_easy_ticks_y):
+            needs_replay = True
         if needs_replay and not self._has_raw_canvas:
             self._replayPlotOps()
             return True
@@ -2317,6 +2668,8 @@ class Plot(Canvas):
         self._tick_extent = {'x': None, 'y': None}
         self._tick_labels = {'x': [], 'y': []}
         self._in_easy_ticks = False
+        self._drew_easy_ticks_x = False
+        self._drew_easy_ticks_y = False
         self._color_index = 0
         self._series_seq = 0
         self._active_series_id = None
@@ -2462,13 +2815,21 @@ class Plot(Canvas):
         font = self.default_font
         tick_out = s.tick_length / 2
         def label_width(v: Number, axis: str = "y") -> float:
-            """Measure an endpoint tick label using any active axis formatter or 2-decimal default."""
+            """Measure an endpoint tick label using any active axis formatter, log superscript, or 2-decimal default."""
             fmt = self._axis_format.get(axis)
             if fmt is not None:
                 try:
                     return text_width(_apply_tick_format(v, fmt), s.tick_size, font)
                 except Exception:
                     pass
+            sc = self.yscale if axis == "y" else self.xscale
+            if sc == "log":
+                base = self.ybase if axis == "y" else self.xbase
+                fv = max(float(v), 1e-300)
+                exp_f = round(math.log(fv) / math.log(base))
+                if abs(fv - (base ** exp_f)) <= 1e-6 * fv:
+                    return text_width(self._formatLogPowerLabel(exp_f, base, wide_span=True), s.tick_size, font)
+                return text_width(f"{fv:g}", s.tick_size, font)
             return text_width(f'{v:.2f}', s.tick_size, font)
         ytick_w = max(label_width(self._y, "y"), label_width(self.y_, "y"))
         left = s.outer_pad + s.label_size + s.label_pad * s.label_size + ytick_w + s.tick_pad * s.tick_size + tick_out
@@ -2491,11 +2852,18 @@ class Plot(Canvas):
     def _blockSize(self, text: Any, size: Number) -> tuple[float, float]:
         # Measured (width, height) of an unrotated text block. A single line is
         # taken to be ~1 em tall (ascender to descender of the glyphs).
-        """Estimate unrotated text width and glyph-block height for plot spacing."""
+        """Estimate unrotated text width and glyph-block height for plot spacing (using exact KaTeX box metrics)."""
         lines = self._textLines(text, size, self.default_font, False, False, None)
-        width = max((text_width(line, size, self.default_font) for line in lines), default=0.0)
-        height = size * (1 + self.style.line_height * (len(lines) - 1))
-        return width, height
+        sz = float(size)
+        if not any(("$" in ln or "\\(" in ln or "\\[" in ln) and has_math_tokens(ln) for ln in lines):
+            width = max((text_width(line, size, self.default_font) for line in lines), default=0.0)
+            height = sz * (1 + self.style.line_height * (len(lines) - 1))
+            return width, height
+        metrics = [_measure_line_metrics(ln, sz, self.default_font) for ln in lines]
+        width = max((m[0] for m in metrics), default=0.0)
+        line_hs = [max(sz, m[1] + m[2]) for m in metrics]
+        gap_h = max(0.0, (float(self.style.line_height) - 0.92) * sz) * max(0, len(lines) - 1)
+        return width, sum(line_hs) + gap_h
 
     def _recordTickExtent(self, axis: str, extent: float) -> None:
         """Retain the maximum recorded outward tick-label extent for an axis."""
@@ -2512,12 +2880,7 @@ class Plot(Canvas):
         return self.style.tick_length / 2 if extent is None else extent
 
     def mapToCanvas(self, x: Number, y: Number) -> Point:
-        """Return the user-unit position of data point ``(x, y)``.
-
-        Range minima map to the bottom-left plot corner and maxima to the
-        top-right for increasing ranges. Values outside the ranges extrapolate
-        without clipping. Equal range endpoints cause division by zero.
-        """
+        """Return the user-unit position of data point ``(x, y)`` under linear or logarithmic scaling."""
         if (
             self._internal_depth == 0
             and not self._replaying_plot_ops
@@ -2525,8 +2888,18 @@ class Plot(Canvas):
             and self._parent_figure is not None
         ):
             self._parent_figure._harmonizePlotMargins()
-        alpha = (x - self._x) / (self.x_ - self._x)
-        beta = (y - self._y) / (self.y_ - self._y)
+        if self.xscale == "log":
+            fx = max(float(x), min(float(self._x), float(self.x_)) * 1e-6, 1e-300)
+            lx0, lx1 = math.log(float(self._x)), math.log(float(self.x_))
+            alpha = (math.log(fx) - lx0) / (lx1 - lx0)
+        else:
+            alpha = (x - self._x) / (self.x_ - self._x)
+        if self.yscale == "log":
+            fy = max(float(y), min(float(self._y), float(self.y_)) * 1e-6, 1e-300)
+            ly0, ly1 = math.log(float(self._y)), math.log(float(self.y_))
+            beta = (math.log(fy) - ly0) / (ly1 - ly0)
+        else:
+            beta = (y - self._y) / (self.y_ - self._y)
         x_canvas = self.O_x * (1 - alpha) + (self.width - self.m_x) * alpha
         y_canvas = self.O_y * (1 - beta) + self.m_y * beta
         return (x_canvas, y_canvas)
@@ -2986,6 +3359,30 @@ class Plot(Canvas):
         if any_dim_grew and self._parent_figure is not None:
             self._parent_figure._syncSubplotGrowth()
 
+    def _normXFrac(self, x_val: float) -> float | None:
+        """Return normalized ``[0, 1]`` horizontal axis fraction for ``x_val`` (linear or log)."""
+        x0, x1 = float(self._x), float(self.x_)
+        if self.xscale == "log":
+            if x_val <= 0.0 or x0 <= 0.0 or x1 <= 0.0:
+                return None
+            lx0, lx1 = math.log(x0), math.log(x1)
+            denom = lx1 - lx0
+            return None if abs(denom) <= 1e-12 else (math.log(x_val) - lx0) / denom
+        denom = x1 - x0
+        return None if abs(denom) <= 1e-12 else (x_val - x0) / denom
+
+    def _normYFrac(self, y_val: float) -> float | None:
+        """Return normalized ``[0, 1]`` vertical axis fraction for ``y_val`` (linear or log)."""
+        y0, y1 = float(self._y), float(self.y_)
+        if self.yscale == "log":
+            if y_val <= 0.0 or y0 <= 0.0 or y1 <= 0.0:
+                return None
+            ly0, ly1 = math.log(y0), math.log(y1)
+            denom = ly1 - ly0
+            return None if abs(denom) <= 1e-12 else (math.log(y_val) - ly0) / denom
+        denom = y1 - y0
+        return None if abs(denom) <= 1e-12 else (y_val - y0) / denom
+
     def _measureXTicksForAngle(
         self,
         measured: Sequence[tuple[float, float, float]],
@@ -3000,7 +3397,6 @@ class Plot(Canvas):
         sin_abs = abs(sin_t)
         probe_extent = float(offset)
         reaches: list[tuple[float, float, float]] = []
-        span_x = float(self.x_) - float(self._x)
         for x_val, w, h in measured:
             if sin_abs < 1e-9:
                 anc = text_anchor or "middle"
@@ -3018,8 +3414,8 @@ class Plot(Canvas):
                     right_reach = w * cos_t + 0.5 * h * sin_abs
                 else:
                     left_reach = right_reach = 0.5 * (w * cos_t + h * sin_abs)
-            if abs(span_x) > 1e-12 and (w > 0 or h > 0):
-                alpha = (x_val - float(self._x)) / span_x
+            alpha = self._normXFrac(x_val)
+            if alpha is not None and (w > 0 or h > 0):
                 reaches.append((alpha, left_reach, right_reach))
 
         needed_left = float(self.O_x)
@@ -3053,9 +3449,7 @@ class Plot(Canvas):
                 measured.append((float(xv), w, h))
         if len(measured) < 2:
             return 0.0
-
-        span_x = float(self.x_) - float(self._x)
-        if abs(span_x) <= 1e-12:
+        if self._normXFrac(measured[0][0]) is None and self._normXFrac(measured[-1][0]) is None:
             return 0.0
 
         sign = 1.0 if text_anchor == "start" else -1.0
@@ -3083,7 +3477,9 @@ class Plot(Canvas):
 
             boxes: list[tuple[float, float, float, float, float]] = []
             for xv, w, h in measured:
-                alpha = (xv - float(self._x)) / span_x
+                alpha = self._normXFrac(xv)
+                if alpha is None:
+                    continue
                 x_tick = eff_Ox * (1.0 - alpha) + eff_right * alpha
                 if sin_abs < 1e-9:
                     anc = text_anchor or "middle"
@@ -3162,7 +3558,7 @@ class Plot(Canvas):
         """Add x-axis tick labels and optional vertical grid lines."""
         labels_list = list(labels)
         tx_vals = [float(xv) for xv, _ in labels_list if np.isfinite(float(xv))]
-        xb = (min(tx_vals), max(tx_vals), False) if (tx_vals and not self._in_easy_ticks and not self._data_x_bounds) else None
+        xb = self._makeXBounds(tx_vals) if (tx_vals and not self._in_easy_ticks and not self._data_x_bounds) else None
         if self._beginPlotOp(
             "addTicksX",
             (labels_list, color, notch_thickness, notch_length, rotation, text_anchor, text_size, grid),
@@ -3244,7 +3640,7 @@ class Plot(Canvas):
         """Add y-axis tick labels and optional horizontal grid lines."""
         labels_list = list(labels)
         ty_vals = [float(yv) for yv, _ in labels_list if np.isfinite(float(yv))]
-        yb = (min(ty_vals), max(ty_vals), False, False) if (ty_vals and not self._in_easy_ticks and not self._data_y_bounds) else None
+        yb = self._makeYBounds(ty_vals) if (ty_vals and not self._in_easy_ticks and not self._data_y_bounds) else None
         if self._beginPlotOp(
             "addTicksY",
             (labels_list, color, notch_thickness, notch_length, rotation, text_baseline, text_size, grid),
@@ -3268,14 +3664,13 @@ class Plot(Canvas):
                 probe_extent = float(offset)
                 needed_top = float(self.m_y)
                 needed_bottom = float(self.height) - float(self.O_y)
-                span_y = float(self.y_) - float(self._y)
                 for y_val, lbl in labels_list:
                     w, h = self._blockSize(lbl, size)
                     box_w = w if sin_t < 1e-9 else (w * cos_t + h * sin_t)
                     box_h = h if sin_t < 1e-9 else (w * sin_t + h * cos_t)
                     probe_extent = max(probe_extent, float(offset + box_w))
-                    if abs(span_y) > 1e-12 and (w > 0 or h > 0):
-                        beta = (float(y_val) - float(self._y)) / span_y
+                    beta = self._normYFrac(float(y_val))
+                    if beta is not None and (w > 0 or h > 0):
                         if sin_t < 1e-9:
                             top_r = 0.0 if text_baseline == "hanging" else (box_h if text_baseline in ("text-top", "auto") else 0.5 * box_h)
                             bot_r = box_h if text_baseline == "hanging" else (0.0 if text_baseline in ("text-top", "auto") else 0.5 * box_h)
@@ -3337,19 +3732,22 @@ class Plot(Canvas):
         """
         fx, fy, fbase = float(x), float(y), float(_y)
         is_auto_bw = self._isAutoSizeSpec(bar_width)
+        xb = self._makeXBounds([fx], bar_pad=True)
+        yb = self._makeYBounds([fy] if (self.yscale == "log" and fbase <= 0.0) else [fy, fbase], include_zero=(abs(fbase) <= 1e-12))
         if self._beginPlotOp(
             "addBar",
             (x, y, bar_width, _y, bar_color, opacity, border, thickness, corner_radius),
             {"tooltip": tooltip},
-            x_bounds=(fx - 0.5, fx + 0.5, True),
-            y_bounds=(min(fy, fbase), max(fy, fbase), abs(fbase) <= 1e-12, False),
+            x_bounds=xb,
+            y_bounds=yb,
             auto_bar_xs=[fx] if is_auto_bw else None,
         ):
             return
         self._internal_depth += 1
         try:
             eff_bw = self._resolveAutoBarWidth([fx], use_grouped_pool=True) if is_auto_bw else float(bar_width)  # type: ignore[arg-type]
-            (x1, y1) = self.mapToCanvas(x, _y)
+            eff_base = min(float(self._y), float(self.y_)) if (self.yscale == "log" and fbase <= 0.0) else _y
+            (x1, y1) = self.mapToCanvas(x, eff_base)
             (_, y2) = self.mapToCanvas(x, y)
             top = min(y1, y2)
             height = abs(y1 - y2)
@@ -3433,16 +3831,16 @@ class Plot(Canvas):
             if has_x and not xlatex and (self._auto_origin or self._auto_margins):
                 max_xw = max(120.0, float(self.width) - 2.0 * op)
                 x_lines = self._textLines(eff_xlabel, eff_xsize, self.default_font, False, False, None)
-                if any(text_width(ln, eff_xsize, self.default_font) > max_xw for ln in x_lines):
-                    eff_xlabel = "\n".join(wrap_text(eff_xlabel, eff_xsize, max_xw, self.default_font))
+                if any(_measure_text_width(ln, eff_xsize, self.default_font) > max_xw for ln in x_lines):
+                    eff_xlabel = "\n".join(_wrap_text_math_aware(eff_xlabel, eff_xsize, max_xw, self.default_font))
 
             eff_ylabel = str(ylabel) if has_y else ""
             y_ang = math.radians(float(yrot) - 90.0)
             if has_y and not ylatex and (self._auto_origin or self._auto_margins) and abs(math.sin(y_ang)) > 0.5:
                 max_yh = max(100.0, float(self.height) - 2.0 * op)
                 y_lines = self._textLines(eff_ylabel, eff_ysize, self.default_font, False, False, None)
-                if any(text_width(ln, eff_ysize, self.default_font) > max_yh for ln in y_lines):
-                    eff_ylabel = "\n".join(wrap_text(eff_ylabel, eff_ysize, max_yh, self.default_font))
+                if any(_measure_text_width(ln, eff_ysize, self.default_font) > max_yh for ln in y_lines):
+                    eff_ylabel = "\n".join(_wrap_text_math_aware(eff_ylabel, eff_ysize, max_yh, self.default_font))
 
             req_bottom: float | None = None
             req_left: float | None = None
@@ -3473,7 +3871,9 @@ class Plot(Canvas):
 
             if has_x:
                 eff_xpad = (self.tickExtent('x') + s.label_pad * eff_xsize) if xpad is None else xpad
-                x_mid, y_axis = self.mapToCanvas((self._x + self.x_) / 2, self._y)
+                (x_ax0, y_axis) = self.mapToCanvas(self._x, self._y)
+                (x_ax1, _) = self.mapToCanvas(self.x_, self._y)
+                x_mid = 0.5 * (x_ax0 + x_ax1)
                 y = float(y_axis + eff_xpad)
                 xw, lbl_h = self._measureLatexBox(eff_xlabel, eff_xsize) if xlatex else self._blockSize(eff_xlabel, eff_xsize)
                 xr_rad = math.radians(float(xrot))
@@ -3496,7 +3896,9 @@ class Plot(Canvas):
                 self._bottom_ink_y = max(self._bottom_ink_y, float(y + lbl_h))
 
             if has_y:
-                x_axis, y_mid = self.mapToCanvas(self._x, (self._y + self.y_) / 2)
+                (x_axis, y_ax0) = self.mapToCanvas(self._x, self._y)
+                (_, y_ax1) = self.mapToCanvas(self._x, self.y_)
+                y_mid = 0.5 * (y_ax0 + y_ax1)
                 edge = self.tickExtent('y') + s.label_pad * eff_ysize
                 yw, yh = self._measureLatexBox(eff_ylabel, eff_ysize) if ylatex else self._blockSize(eff_ylabel, eff_ysize)
                 y_half_x = 0.5 * (yw * abs(math.cos(y_ang)) + yh * abs(math.sin(y_ang)))
@@ -3552,8 +3954,8 @@ class Plot(Canvas):
             if not latex and (self._auto_origin or self._auto_margins):
                 max_tw = max(120.0, float(self.width) - 2.0 * op)
                 t_lines = self._textLines(eff_title, eff_size, self.default_font, False, False, None)
-                if any(text_width(ln, eff_size, self.default_font) > max_tw for ln in t_lines):
-                    eff_title = "\n".join(wrap_text(eff_title, eff_size, max_tw, self.default_font))
+                if any(_measure_text_width(ln, eff_size, self.default_font) > max_tw for ln in t_lines):
+                    eff_title = "\n".join(_wrap_text_math_aware(eff_title, eff_size, max_tw, self.default_font))
 
             tw, th = self._measureLatexBox(eff_title, eff_size) if latex else self._blockSize(eff_title, eff_size)
             if can_adjust or self._replaying_setup:
@@ -3561,7 +3963,9 @@ class Plot(Canvas):
                 needed_top = float(op + th + eff_pad + extra_top)
                 self._requestOrExpandLayout(needed_top=needed_top)
 
-            x_mid, y_top = self.mapToCanvas((self._x + self.x_) / 2, self.y_)
+            (x_ax0, y_top) = self.mapToCanvas(self._x, self.y_)
+            (x_ax1, _) = self.mapToCanvas(self.x_, self.y_)
+            x_mid = 0.5 * (x_ax0 + x_ax1)
             x_draw = float(x_mid)
             if self._auto_origin or self._auto_margins:
                 vis_x0 = -float(self._left_shift_x)
@@ -3600,10 +4004,8 @@ class Plot(Canvas):
         orig_pairs = list(zip(x, y))
         xs_in = [p[0] for p in orig_pairs]
         ys_in = [p[1] for p in orig_pairs]
-        fin_x = [float(v) for v in xs_in if np.isfinite(float(v))]
-        fin_y = [float(v) for v in ys_in if np.isfinite(float(v))]
-        xb = (min(fin_x), max(fin_x), False) if fin_x else None
-        yb = (min(fin_y), max(fin_y), False, False) if fin_y else None
+        xb = self._makeXBounds(xs_in)
+        yb = self._makeYBounds(ys_in)
         if self._beginPlotOp(
             "addPlot",
             (xs_in, ys_in, color, thickness, interp, opacity, dashed, label),
@@ -3615,7 +4017,17 @@ class Plot(Canvas):
         self._internal_depth += 1
         try:
             color = self.nextColor() if color is None else color
-            raw_pairs = [(float(a), float(b)) for (a, b) in orig_pairs]
+            valid_orig: list[tuple[int, tuple[Number, Number], tuple[float, float]]] = []
+            for idx_p, (oa, ob) in enumerate(orig_pairs):
+                fa, fb = float(oa), float(ob)
+                if not (np.isfinite(fa) and np.isfinite(fb)):
+                    continue
+                if (self.xscale == "log" and fa <= 0.0) or (self.yscale == "log" and fb <= 0.0):
+                    continue
+                valid_orig.append((idx_p, (oa, ob), (fa, fb)))
+            if not valid_orig:
+                return
+            raw_pairs = [t[2] for t in valid_orig]
             pairs = raw_pairs
             if step is not None and len(raw_pairs) >= 2:
                 expanded: list[tuple[float, float]] = []
@@ -3669,8 +4081,8 @@ class Plot(Canvas):
                 self._active_series_id = sid
                 self._line_markers = True
                 try:
-                    for i, ((ox, oy), (xi, yi)) in enumerate(zip(orig_pairs, raw_pairs)):
-                        hdr, body = self._resolvePointTooltip(tip_spec, i, ox, oy, label=label)
+                    for idx_p, (ox, oy), (xi, yi) in valid_orig:
+                        hdr, body = self._resolvePointTooltip(tip_spec, idx_p, ox, oy, label=label)
                         before_m = len(self.contents)
                         self.putMarker(xi, yi, m_type, marker_scale, color, tooltip=(hdr, body) if body else False)
                         if not body:
@@ -3681,8 +4093,8 @@ class Plot(Canvas):
             elif tip_spec is not False and (tip_spec is not None or self.tooltips):
                 hit_r = max(4.5, min(7.0, float(thickness) * 1.2 + 2.5))
                 hit_fill = self.style.ink_color if color == "none" else color
-                for i, ((ox, oy), (xi, yi)) in enumerate(zip(orig_pairs, raw_pairs)):
-                    hdr, body = self._resolvePointTooltip(tip_spec, i, ox, oy, label=label)
+                for idx_p, (ox, oy), (xi, yi) in valid_orig:
+                    hdr, body = self._resolvePointTooltip(tip_spec, idx_p, ox, oy, label=label)
                     if body:
                         (cx, cy) = self.mapToCanvas(xi, yi)
                         attrs = _tooltip_attrs(body, header=hdr, color=color, cls="sf-hit", series_id=sid, xy=(float(cx), float(cy)))
@@ -3704,10 +4116,8 @@ class Plot(Canvas):
         orig_pairs = list(zip(x, y))
         xs_in = [p[0] for p in orig_pairs]
         ys_in = [p[1] for p in orig_pairs]
-        fin_x = [float(v) for v in xs_in if np.isfinite(float(v))]
-        fin_y = [float(v) for v in ys_in if np.isfinite(float(v))]
-        xb = (min(fin_x), max(fin_x), False) if fin_x else None
-        yb = (min(fin_y), max(fin_y), False, False) if fin_y else None
+        xb = self._makeXBounds(xs_in)
+        yb = self._makeYBounds(ys_in)
         if self._beginPlotOp(
             "addScatterPlot",
             (xs_in, ys_in, color, marker_type, marker_scale, label),
@@ -3724,9 +4134,12 @@ class Plot(Canvas):
             self._active_series_id = sid
             try:
                 for i, (a, b) in enumerate(orig_pairs):
+                    fa, fb = float(a), float(b)
+                    if (self.xscale == "log" and fa <= 0.0) or (self.yscale == "log" and fb <= 0.0):
+                        continue
                     hdr, body = self._resolvePointTooltip(tip_spec, i, a, b, label=label)
                     before_m = len(self.contents)
-                    self.putMarker(float(a), float(b), marker_type, marker_scale, color, tooltip=(hdr, body) if body else False)
+                    self.putMarker(fa, fb, marker_type, marker_scale, color, tooltip=(hdr, body) if body else False)
                     if not body:
                         self._tagAttrLast(f' data-sf-s="{sid}"', count=len(self.contents) - before_m)
             finally:
@@ -3762,16 +4175,8 @@ class Plot(Canvas):
             ]
             inc_zero = any(abs(float(v)) <= 1e-12 for v in bases_list if np.isfinite(float(v)))
 
-        fin_x = sorted({round(float(v), 9) for v in xs_list if np.isfinite(float(v))})
-        if len(fin_x) >= 2:
-            step_x = min((b - a for a, b in zip(fin_x[:-1], fin_x[1:]) if b - a > 1e-8), default=1.0)
-            xb: tuple[float, float, bool] | None = (fin_x[0] - 0.6 * step_x, fin_x[-1] + 0.6 * step_x, True)
-        elif len(fin_x) == 1:
-            half_s = 0.35 if 0.0 <= fin_x[0] <= 1.0 else 0.5
-            xb = (fin_x[0] - half_s, fin_x[0] + half_s, True)
-        else:
-            xb = None
-        yb = (min(y_vals_all), max(y_vals_all), inc_zero, False) if y_vals_all else None
+        xb = self._makeXBounds(xs_list, bar_pad=True)
+        yb = self._makeYBounds(y_vals_all, include_zero=inc_zero)
 
         if self._beginPlotOp(
             "addBarPlot",
@@ -3835,22 +4240,27 @@ class Plot(Canvas):
         if n < 2:
             raise ValueError("addFillBetween requires at least 2 points")
         xs, y1s, y2s = xs[:n], y1s[:n], y2s[:n]
-        fin_x = [v for v in xs if np.isfinite(v)]
-        fin_y = [v for v in (y1s + y2s) if np.isfinite(v)]
+        xb = self._makeXBounds(xs)
+        yb = self._makeYBounds(y1s + y2s)
         if self._beginPlotOp(
             "addFillBetween",
             (xs, y1s, y2_arg, color, opacity, border, thickness, label),
             {"tooltip": tooltip},
-            x_bounds=(min(fin_x), max(fin_x), False) if fin_x else None,
-            y_bounds=(min(fin_y), max(fin_y), False, False) if fin_y else None,
+            x_bounds=xb,
+            y_bounds=yb,
         ):
             return
         self._internal_depth += 1
         try:
             color = self.nextColor() if color is None else color
             sid = self._nextSeriesId()
-            upper = [self.mapToCanvas(xs[i], y1s[i]) for i in range(n)]
-            lower_fwd = [self.mapToCanvas(xs[i], y2s[i]) for i in range(n)]
+            x_floor = min(float(self._x), float(self.x_))
+            y_floor = min(float(self._y), float(self.y_))
+            eff_xs = [max(v, x_floor) if self.xscale == "log" else v for v in xs]
+            eff_y1s = [max(v, y_floor) if self.yscale == "log" else v for v in y1s]
+            eff_y2s = [max(v, y_floor) if self.yscale == "log" else v for v in y2s]
+            upper = [self.mapToCanvas(eff_xs[i], eff_y1s[i]) for i in range(n)]
+            lower_fwd = [self.mapToCanvas(eff_xs[i], eff_y2s[i]) for i in range(n)]
             lower = list(reversed(lower_fwd))
             self.addPolygon(upper + lower, color=color, border=border, thickness=thickness, opacity=opacity)
             for i in range(n - 1):
@@ -4056,14 +4466,16 @@ class Plot(Canvas):
             "addErrorBars",
             (xs_in, ys_in, y_bounds, x_bounds, color, thickness, cap_size, opacity),
             {"tooltip": tip_spec},
-            x_bounds=(min(ex_xs), max(ex_xs), False) if ex_xs else None,
-            y_bounds=(min(ex_ys), max(ex_ys), False, False) if ex_ys else None,
+            x_bounds=self._makeXBounds(ex_xs),
+            y_bounds=self._makeYBounds(ex_ys),
         ):
             return
         self._internal_depth += 1
         try:
             color = self.style.ink_color if color is None else color
             half_cap = cap_size / 2
+            x_floor = min(float(self._x), float(self.x_))
+            y_floor = min(float(self._y), float(self.y_))
 
             resolved_tips: list[tuple[str | None, str | None]] = []
             for i, ((ox, oy), (xi, yi)) in enumerate(zip(orig_pts, pts)):
@@ -4091,13 +4503,17 @@ class Plot(Canvas):
             if y_bounds is not None:
                 y_lo, y_hi = y_bounds
                 for i, ((xi, yi), dlo, dhi) in enumerate(zip(pts, y_lo, y_hi)):
+                    if (self.xscale == "log" and xi <= 0.0) or (self.yscale == "log" and yi + dhi <= 0.0):
+                        continue
                     before = len(self.contents)
-                    (cx, cy_lo) = self.mapToCanvas(xi, yi - dlo)
+                    ylo_pt = max(yi - dlo, y_floor) if self.yscale == "log" else (yi - dlo)
+                    (cx, cy_lo) = self.mapToCanvas(xi, ylo_pt)
                     (_, cy_hi) = self.mapToCanvas(xi, yi + dhi)
                     self.addLine(cx, cy_lo, cx, cy_hi, color=color, thickness=thickness, opacity=opacity)
                     self._recordObstacleSeg(cx, cy_lo, cx, cy_hi, float(thickness) / 2.0)
                     if cap_size > 0:
-                        self.addLine(cx - half_cap, cy_lo, cx + half_cap, cy_lo, color=color, thickness=thickness, opacity=opacity)
+                        if not (self.yscale == "log" and yi - dlo <= 0.0):
+                            self.addLine(cx - half_cap, cy_lo, cx + half_cap, cy_lo, color=color, thickness=thickness, opacity=opacity)
                         self.addLine(cx - half_cap, cy_hi, cx + half_cap, cy_hi, color=color, thickness=thickness, opacity=opacity)
                     hdr, body = resolved_tips[i]
                     self._tagLast(body, header=hdr, color=color, count=len(self.contents) - before)
@@ -4105,13 +4521,17 @@ class Plot(Canvas):
             if x_bounds is not None:
                 x_lo, x_hi = x_bounds
                 for i, ((xi, yi), dlo, dhi) in enumerate(zip(pts, x_lo, x_hi)):
+                    if (self.yscale == "log" and yi <= 0.0) or (self.xscale == "log" and xi + dhi <= 0.0):
+                        continue
                     before = len(self.contents)
-                    (cx_lo, cy) = self.mapToCanvas(xi - dlo, yi)
+                    xlo_pt = max(xi - dlo, x_floor) if self.xscale == "log" else (xi - dlo)
+                    (cx_lo, cy) = self.mapToCanvas(xlo_pt, yi)
                     (cx_hi, _) = self.mapToCanvas(xi + dhi, yi)
                     self.addLine(cx_lo, cy, cx_hi, cy, color=color, thickness=thickness, opacity=opacity)
                     self._recordObstacleSeg(cx_lo, cy, cx_hi, cy, float(thickness) / 2.0)
                     if cap_size > 0:
-                        self.addLine(cx_lo, cy - half_cap, cx_lo, cy + half_cap, color=color, thickness=thickness, opacity=opacity)
+                        if not (self.xscale == "log" and xi - dlo <= 0.0):
+                            self.addLine(cx_lo, cy - half_cap, cx_lo, cy + half_cap, color=color, thickness=thickness, opacity=opacity)
                         self.addLine(cx_hi, cy - half_cap, cx_hi, cy + half_cap, color=color, thickness=thickness, opacity=opacity)
                     hdr, body = resolved_tips[i]
                     self._tagLast(body, header=hdr, color=color, count=len(self.contents) - before)
@@ -5035,6 +5455,1115 @@ class Plot(Canvas):
         finally:
             self._internal_depth -= 1
             self._endPlotOp()
+
+    def addCandlestick(
+        self,
+        x: Iterable[Number],
+        open: Iterable[Number],
+        high: Iterable[Number],
+        low: Iterable[Number],
+        close: Iterable[Number],
+        *,
+        bar_width: Number | Literal["auto"] = "auto",
+        up_color: Color = "#16a34a",
+        down_color: Color = "#dc2626",
+        hollow_up: bool = False,
+        wick_color: Color | None = None,
+        wick_thickness: Number = 1.4,
+        border_thickness: Number = 1.2,
+        opacity: Number = 1.0,
+        corner_radius: Number = 1.5,
+        labels: Sequence[Any] | None = None,
+        x_rotation: Number | Literal["auto"] = "auto",
+        grid: bool = False,
+        label: str | None = None,
+        tooltip: TooltipSpec = None,
+    ) -> None:
+        """Draw financial / interval OHLC candlesticks at ``x``.
+
+        Candles with ``close >= open`` use ``up_color`` (hollow when
+        ``hollow_up=True``); candles with ``close < open`` use ``down_color``.
+        ``bar_width="auto"`` sizes bodies from adjacent ``x`` spacing, and
+        ``y_range="auto"`` spans ``(min(low), max(high))`` tightly without
+        forcing ``y = 0``. Pass ``labels=[...]`` to draw categorical/date
+        x-axis ticks automatically.
+        """
+        xs = [float(v) for v in x]
+        opens = [float(v) for v in open]
+        highs = [float(v) for v in high]
+        lows = [float(v) for v in low]
+        closes = [float(v) for v in close]
+        n = min(len(xs), len(opens), len(highs), len(lows), len(closes))
+        if n == 0:
+            return
+        xs, opens, highs, lows, closes = xs[:n], opens[:n], highs[:n], lows[:n], closes[:n]
+        labels_m = None if labels is None else list(labels)[:n]
+        tip_spec = self._materializeTooltipSeq(tooltip)
+        is_auto_bw = self._isAutoSizeSpec(bar_width)
+
+        all_y = [
+            v
+            for row in zip(opens, highs, lows, closes)
+            if all(np.isfinite(c) for c in row)
+            for v in row
+        ]
+        xb = self._makeXBounds(xs, bar_pad=True)
+        yb = self._makeYBounds(all_y, include_zero=False)
+        if self._beginPlotOp(
+            "addCandlestick",
+            (xs, opens, highs, lows, closes),
+            {
+                "bar_width": bar_width,
+                "up_color": up_color,
+                "down_color": down_color,
+                "hollow_up": hollow_up,
+                "wick_color": wick_color,
+                "wick_thickness": wick_thickness,
+                "border_thickness": border_thickness,
+                "opacity": opacity,
+                "corner_radius": corner_radius,
+                "labels": labels_m,
+                "x_rotation": x_rotation,
+                "grid": grid,
+                "label": label,
+                "tooltip": tip_spec,
+            },
+            x_bounds=xb,
+            y_bounds=yb,
+            auto_bar_xs=[v for v in xs if np.isfinite(v)] if is_auto_bw else None,
+        ):
+            return
+
+        self._internal_depth += 1
+        try:
+            ticks_drawn = False
+            if labels_m is not None and self._canAdjustAutoLayout():
+                self.addTicksX(list(zip(xs, labels_m)), rotation=x_rotation, grid=grid)
+                ticks_drawn = True
+
+            eff_bw = self._resolveAutoBarWidth(xs, frac=0.64, max_px=42.0, min_px=2.0, use_grouped_pool=True) if is_auto_bw else float(bar_width)  # type: ignore[arg-type]
+            sid = self._nextSeriesId()
+            tips_active = tip_spec is not False and (tip_spec is not None or self.tooltips)
+            hollow_bg = self.background if (self.background and self.background != "none") else "#ffffff"
+            rx = max(0.0, float(corner_radius))
+            rx_attr = f' rx="{rx:.2f}" ry="{rx:.2f}"' if rx > 0 else ""
+            alpha_attr = "" if opacity == 1 else f' opacity="{opacity}"'
+
+            for i in range(n):
+                xv, ov, hv, lv, cv = xs[i], opens[i], highs[i], lows[i], closes[i]
+                if not all(np.isfinite(val) for val in (xv, ov, hv, lv, cv)):
+                    continue
+                if (self.xscale == "log" and xv <= 0.0) or (self.yscale == "log" and min(ov, hv, lv, cv) <= 0.0):
+                    continue
+                hi_v = max(hv, ov, cv)
+                lo_v = min(lv, ov, cv)
+                is_up = cv >= ov
+                col = up_color if is_up else down_color
+                w_col = col if wick_color is None else wick_color
+
+                (cx, cy_o) = self.mapToCanvas(xv, ov)
+                (_, cy_c) = self.mapToCanvas(xv, cv)
+                (_, cy_h) = self.mapToCanvas(xv, hi_v)
+                (_, cy_l) = self.mapToCanvas(xv, lo_v)
+
+                b_top = min(cy_o, cy_c)
+                b_bot = max(cy_o, cy_c)
+                b_h = b_bot - b_top
+                left_x = cx - eff_bw / 2.0
+
+                parts: list[str] = []
+                if cy_h < b_top - 0.1:
+                    parts.append(
+                        f'<line x1="{cx:.2f}" y1="{cy_h:.2f}" x2="{cx:.2f}" y2="{b_top:.2f}" '
+                        f'stroke="{w_col}" stroke-width="{wick_thickness}" stroke-linecap="round"/>'
+                    )
+                if cy_l > b_bot + 0.1:
+                    parts.append(
+                        f'<line x1="{cx:.2f}" y1="{b_bot:.2f}" x2="{cx:.2f}" y2="{cy_l:.2f}" '
+                        f'stroke="{w_col}" stroke-width="{wick_thickness}" stroke-linecap="round"/>'
+                    )
+                if b_h < 1.5:
+                    mid_y = 0.5 * (b_top + b_bot)
+                    parts.append(
+                        f'<line x1="{left_x:.2f}" y1="{mid_y:.2f}" x2="{left_x + eff_bw:.2f}" y2="{mid_y:.2f}" '
+                        f'stroke="{col}" stroke-width="{max(1.8, float(border_thickness) * 1.25):.2f}" stroke-linecap="round"/>'
+                    )
+                else:
+                    fill_c = hollow_bg if (is_up and hollow_up) else col
+                    parts.append(
+                        f'<rect x="{left_x:.2f}" y="{b_top:.2f}" width="{eff_bw:.2f}" height="{b_h:.2f}"'
+                        f'{rx_attr} fill="{fill_c}" stroke="{col}" stroke-width="{border_thickness}"/>'
+                    )
+
+                self._recordObstacleRect(left_x, min(cy_h, b_top), left_x + eff_bw, max(cy_l, b_bot))
+                tip_attrs = ""
+                if tips_active:
+                    x_lbl = str(labels_m[i]) if labels_m is not None else self._formatAxisValue("x", xv)
+                    chg = cv - ov
+                    pct = (chg / abs(ov) * 100.0) if abs(ov) > 1e-12 else 0.0
+                    sgn = "+" if chg >= 0 else ""
+                    info = {
+                        "i": i,
+                        "x": xv,
+                        "x_label": x_lbl,
+                        "open": ov,
+                        "high": hv,
+                        "low": lv,
+                        "close": cv,
+                        "change": chg,
+                        "pct_change": pct,
+                        "direction": "up" if is_up else "down",
+                    }
+                    def_hdr = f"{label} \u00b7 {x_lbl}" if label else x_lbl
+                    def_body = (
+                        f"open: {self._formatAxisValue('y', ov)}\n"
+                        f"high: {self._formatAxisValue('y', hv)}\n"
+                        f"low: {self._formatAxisValue('y', lv)}\n"
+                        f"close: {self._formatAxisValue('y', cv)}\n"
+                        f"change: {sgn}{_format_tooltip_number(chg)} ({sgn}{pct:.2f}%)"
+                    )
+                    hdr, body = self._resolveItemTooltip(tip_spec, i, info, def_hdr, def_body)
+                    if body:
+                        tip_attrs = _tooltip_attrs(body, header=hdr, color=col, cls="sf-mark", series_id=sid, xy=(float(cx), float(cy_c)))
+                if not tip_attrs:
+                    tip_attrs = f' data-sf-s="{sid}"'
+                self.contents.append(f"<g{alpha_attr}{tip_attrs}>{''.join(parts)}</g>")
+
+            if labels_m is not None and not ticks_drawn:
+                self.addTicksX(list(zip(xs, labels_m)), rotation=x_rotation, grid=grid)
+
+            if label is not None:
+                self.legend_items.append(
+                    (label, {"type": "bar", "marker_type": "square", "marker_scale": 1, "color": up_color, "sid": sid})
+                )
+        finally:
+            self._internal_depth -= 1
+            self._endPlotOp()
+
+    def addContour(
+        self,
+        z: Any,
+        x: Any = None,
+        y: Any = None,
+        *,
+        levels: int | Sequence[Number] = 10,
+        filled: bool = False,
+        cmap: ColormapName | Sequence[Color] = "viridis",
+        color: Color | None = None,
+        colors: Color | Sequence[Color] | None = None,
+        vmin: Number | None = None,
+        vmax: Number | None = None,
+        colorbar: bool | None = None,
+        colorbar_label: str | None = None,
+        colorbar_width: Number = 14,
+        colorbar_pad: Number = 14,
+        thickness: Number = 1.6,
+        dashed: bool | str = False,
+        opacity: Number = 1.0,
+        inline_labels: bool = False,
+        label_size: Number | None = None,
+        label_fmt: Any = None,
+        frame: bool = True,
+        label: str | None = None,
+        tooltip: TooltipSpec = None,
+    ) -> None:
+        """Draw 2D iso-line contours (``filled=False``) or filled iso-band contours (``filled=True``).
+
+        Accepts either ``addContour(Z, x=..., y=...)`` or Matplotlib-style
+        ``addContour(x, y, Z)`` where ``Z`` is a 2D array of shape ``(ny, nx)``
+        or a callable ``Z(X, Y)`` evaluated on ``np.meshgrid(x, y)``. Pure-NumPy
+        Marching Squares with a 4-triangle bilinear saddle resolver produces
+        watertight vector SVG paths without external dependencies. Pass
+        ``inline_labels=True`` on line contours to print level values directly
+        along curves with a readable background stroke halo, or
+        ``dashed="negative"`` to dash negative levels.
+        """
+        # Support both addContour(Z, x, y) and Matplotlib-style addContour(x, y, Z):
+        if y is not None and x is not None and not callable(z):
+            if callable(y) or (np.ndim(z) == 1 and np.ndim(x) == 1 and np.ndim(y) == 2):
+                z, x, y = y, z, x
+
+        x_m = None if x is None else [float(v) for v in x]
+        y_m = None if y is None else [float(v) for v in y]
+        if callable(z):
+            if x_m is None or y_m is None:
+                raise ValueError("callable z(X, Y) requires explicit 1D x and y coordinate sequences")
+            xg, yg = np.meshgrid(np.asarray(x_m, dtype=float), np.asarray(y_m, dtype=float))
+            arr = np.asarray(z(xg, yg), dtype=float)
+        else:
+            arr = np.asarray(z, dtype=float)
+        if arr.ndim != 2 or arr.shape[0] < 2 or arr.shape[1] < 2:
+            raise ValueError("contour z must be a 2D array with shape (ny >= 2, nx >= 2)")
+        ny, nx = arr.shape
+        if x_m is not None and len(x_m) != nx:
+            raise ValueError(f"x length ({len(x_m)}) must match z column count ({nx})")
+        if y_m is not None and len(y_m) != ny:
+            raise ValueError(f"y length ({len(y_m)}) must match z row count ({ny})")
+
+        color_seq: list[Color] | None = None
+        eff_color = color
+        if colors is not None:
+            if isinstance(colors, str):
+                eff_color = colors
+            else:
+                color_seq = list(colors)
+                if not color_seq:
+                    raise ValueError("colors sequence for addContour must not be empty")
+
+        stops = _resolve_colormap(cmap)
+        levels_arg: Any = int(levels) if isinstance(levels, (int, np.integer)) else [float(v) for v in levels]
+        tip_spec = self._materializeTooltipSeq(tooltip)
+
+        xb = self._makeXBounds(x_m, exact=True) if x_m is not None else (
+            (0.0, float(nx - 1), True) if (self._auto_x and not self._data_x_bounds and self.xscale != "log") else None
+        )
+        yb = self._makeYBounds(y_m, exact=True) if y_m is not None else (
+            (0.0, float(ny - 1), False, True) if (self._auto_y and not self._data_y_bounds and self.yscale != "log") else None
+        )
+        if self._beginPlotOp(
+            "addContour",
+            (arr, x_m, y_m),
+            {
+                "levels": levels_arg,
+                "filled": filled,
+                "cmap": cmap,
+                "color": eff_color,
+                "colors": color_seq,
+                "vmin": vmin,
+                "vmax": vmax,
+                "colorbar": colorbar,
+                "colorbar_label": colorbar_label,
+                "colorbar_width": colorbar_width,
+                "colorbar_pad": colorbar_pad,
+                "thickness": thickness,
+                "dashed": dashed,
+                "opacity": opacity,
+                "inline_labels": inline_labels,
+                "label_size": label_size,
+                "label_fmt": label_fmt,
+                "frame": frame,
+                "label": label,
+                "tooltip": tip_spec,
+            },
+            x_bounds=xb,
+            y_bounds=yb,
+        ):
+            return
+
+        self._internal_depth += 1
+        try:
+            xs = np.linspace(float(self._x), float(self.x_), nx) if x_m is None else np.asarray(x_m, dtype=float)
+            ys = np.linspace(float(self._y), float(self.y_), ny) if y_m is None else np.asarray(y_m, dtype=float)
+
+            finite = arr[np.isfinite(arr)]
+            lo = float(np.min(finite)) if (vmin is None and finite.size) else float(0.0 if vmin is None else vmin)
+            hi = float(np.max(finite)) if (vmax is None and finite.size) else float(1.0 if vmax is None else vmax)
+            span = hi - lo
+            show_cbar = bool(filled) if colorbar is None else bool(colorbar)
+
+            if show_cbar:
+                s = self.style
+                probe_ticks = self._niceTicks(lo, hi, 5) or [(lo, _format_tooltip_number(lo)), (hi, _format_tooltip_number(hi))]
+                max_lbl_w = max((text_width(lbl, s.tick_size, self.default_font) for _, lbl in probe_ticks), default=0.0)
+                lbl_h = self._blockSize(colorbar_label, s.label_size)[1] if colorbar_label else 0.0
+                lbl_extra = (lbl_h + s.label_pad * s.label_size) if colorbar_label else 0.0
+                extra_right = getattr(self, "_extra_margins", (0, 0, 0, 0))[2]
+                needed_right = float(colorbar_pad) + float(colorbar_width) + 5.0 + s.tick_pad * s.tick_size + max_lbl_w + lbl_extra + s.outer_pad + extra_right
+                if self._canAdjustAutoLayout():
+                    self._expandAutoLayout(needed_right=needed_right)
+                elif len(self.contents) == 0 and needed_right > self.m_x and self.O_x + 40.0 < self.width - needed_right:
+                    self.m_x = needed_right
+
+            lvls = auto_contour_levels(lo, hi, levels_arg)
+            sid = self._nextSeriesId()
+            alpha_attr = "" if opacity == 1 else f' opacity="{opacity}"'
+            tips_active = tip_spec is not False and (tip_spec is not None or self.tooltips)
+
+            if filled:
+                bounds = [min(lo, lvls[0])]
+                for v in lvls:
+                    if v > bounds[-1] + 1e-12 * max(1.0, abs(span)):
+                        bounds.append(v)
+                top_b = max(hi, lvls[-1])
+                if top_b > bounds[-1] + 1e-12 * max(1.0, abs(span)):
+                    bounds.append(top_b)
+                if len(bounds) < 2:
+                    bounds = [lo, hi if hi > lo else lo + 1.0]
+                band_pairs = list(zip(bounds[:-1], bounds[1:]))
+                band_polys = marching_squares_bands(xs, ys, arr, band_pairs)
+
+                for b_idx, ((b_lo, b_hi), polys) in enumerate(zip(band_pairs, band_polys)):
+                    if not polys:
+                        continue
+                    b_mid = 0.5 * (b_lo + b_hi)
+                    t = 0.5 if abs(span) < 1e-12 else max(0.0, min(1.0, (b_mid - lo) / span))
+                    fill_hex = color_seq[b_idx % len(color_seq)] if color_seq is not None else _sample_colormap(stops, t)[0]
+                    subpaths: list[str] = []
+                    for poly in polys:
+                        c_pts = [self.mapToCanvas(px, py) for px, py in poly]
+                        coords = " L ".join(f"{cx:.2f} {cy:.2f}" for cx, cy in c_pts)
+                        subpaths.append(f"M {coords} Z")
+                    d_str = " ".join(subpaths)
+                    tip_attrs = ""
+                    if tips_active:
+                        lo_s = _apply_tick_format(b_lo, label_fmt) if label_fmt is not None else _format_tooltip_number(b_lo)
+                        hi_s = _apply_tick_format(b_hi, label_fmt) if label_fmt is not None else _format_tooltip_number(b_hi)
+                        info = {"band": b_idx, "low": b_lo, "high": b_hi, "mid": b_mid, "level": b_mid}
+                        hdr, body = self._resolveItemTooltip(tip_spec, b_idx, info, label, f"level: {lo_s} \u2013 {hi_s}")
+                        if body:
+                            tip_attrs = _tooltip_attrs(body, header=hdr, color=fill_hex, cls="sf-mark sf-contour-band", series_id=sid)
+                    if not tip_attrs:
+                        tip_attrs = f' class="sf-contour-band" data-sf-s="{sid}"'
+                    self.contents.append(
+                        f'<path d="{d_str}" fill="{fill_hex}" stroke="{fill_hex}" stroke-width="0.45" '
+                        f'stroke-linejoin="round"{alpha_attr}{tip_attrs}/>'
+                    )
+            else:
+                level_lines = marching_squares_lines(xs, ys, arr, lvls)
+                lbl_sz = float(0.84 * self.style.tick_size if label_size is None else label_size)
+                font_esc = xml_escape(get_font(self.default_font).css_family(), {'"': "&quot;"})
+                halo_col = self.background if (self.background and self.background != "none") else "#ffffff"
+                placed_lbls: list[tuple[float, float]] = []
+                if inline_labels:
+                    self.used_fonts.add(self.default_font)
+
+                for l_idx, (lvl, polylines) in enumerate(zip(lvls, level_lines)):
+                    if not polylines:
+                        continue
+                    t = 0.5 if abs(span) < 1e-12 else max(0.0, min(1.0, (lvl - lo) / span))
+                    if color_seq is not None:
+                        l_col = color_seq[l_idx % len(color_seq)]
+                    elif eff_color is not None:
+                        l_col = eff_color
+                    else:
+                        l_col = _sample_colormap(stops, t)[0]
+                    if dashed == "negative":
+                        dash_attr = ' stroke-dasharray="5,3.5"' if lvl < -1e-12 else ""
+                    elif isinstance(dashed, str) and dashed:
+                        dash_attr = f' stroke-dasharray="{xml_escape(dashed)}"'
+                    elif dashed:
+                        dash_attr = ' stroke-dasharray="6,4"'
+                    else:
+                        dash_attr = ""
+
+                    mapped_chains: list[list[Point]] = []
+                    subpaths = []
+                    for chain in polylines:
+                        if len(chain) < 2:
+                            continue
+                        c_chain = [self.mapToCanvas(px, py) for px, py in chain]
+                        mapped_chains.append(c_chain)
+                        subpaths.append("M " + " L ".join(f"{cx:.2f} {cy:.2f}" for cx, cy in c_chain))
+                        for (ax_c, ay_c), (bx_c, by_c) in zip(c_chain[:-1], c_chain[1:]):
+                            self._recordObstacleSeg(ax_c, ay_c, bx_c, by_c, float(thickness) / 2.0)
+                    if not subpaths:
+                        continue
+
+                    lvl_str = _apply_tick_format(lvl, label_fmt) if label_fmt is not None else _format_tooltip_number(lvl)
+                    tip_attrs = ""
+                    if tips_active:
+                        info = {"i": l_idx, "level": lvl, "value": lvl}
+                        hdr, body = self._resolveItemTooltip(tip_spec, l_idx, info, label, f"level: {lvl_str}")
+                        if body:
+                            tip_attrs = _tooltip_attrs(body, header=hdr, color=l_col, cls="sf-mark sf-contour-line", series_id=sid)
+                    if not tip_attrs:
+                        tip_attrs = f' class="sf-contour-line" data-sf-s="{sid}"'
+
+                    self.contents.append(
+                        f'<path d="{" ".join(subpaths)}" fill="none" stroke="{l_col}" stroke-width="{thickness}" '
+                        f'stroke-linecap="round" stroke-linejoin="round"{dash_attr}{alpha_attr}{tip_attrs}/>'
+                    )
+
+                    if inline_labels and mapped_chains:
+                        lw_txt = text_width(lvl_str, lbl_sz, self.default_font)
+                        # Pick longest polyline and choose an interior segment away from prior labels
+                        best_pos: tuple[float, float, float] | None = None
+                        best_score = -1e9
+                        for c_chain in mapped_chains:
+                            seg_lens = [
+                                float(math.hypot(b[0] - a[0], b[1] - a[1]))
+                                for a, b in zip(c_chain[:-1], c_chain[1:])
+                            ]
+                            tot_len = sum(seg_lens)
+                            if tot_len < max(2.2 * lw_txt, 26.0):
+                                continue
+                            cum = 0.0
+                            for s_k, slen in enumerate(seg_lens):
+                                mid_s = cum + 0.5 * slen
+                                cum += slen
+                                frac_s = mid_s / tot_len
+                                if frac_s < 0.18 or frac_s > 0.82 or slen < 1.5:
+                                    continue
+                                mx_p = 0.5 * (float(c_chain[s_k][0]) + float(c_chain[s_k + 1][0]))
+                                my_p = 0.5 * (float(c_chain[s_k][1]) + float(c_chain[s_k + 1][1]))
+                                min_d = min(
+                                    (math.hypot(mx_p - px, my_p - py) for px, py in placed_lbls),
+                                    default=120.0,
+                                )
+                                ang = math.degrees(
+                                    math.atan2(
+                                        float(c_chain[s_k + 1][1]) - float(c_chain[s_k][1]),
+                                        float(c_chain[s_k + 1][0]) - float(c_chain[s_k][0]),
+                                    )
+                                )
+                                if ang > 90.0:
+                                    ang -= 180.0
+                                elif ang < -90.0:
+                                    ang += 180.0
+                                # Prefer gentle angles, central arc fraction, and clearance from earlier labels
+                                sc = min(min_d, 80.0) - 24.0 * abs(frac_s - 0.5) - 0.18 * abs(ang) + 0.05 * tot_len
+                                if min_d >= max(24.0, 0.85 * lw_txt) and sc > best_score:
+                                    best_score = sc
+                                    best_pos = (mx_p, my_p, ang)
+                        if best_pos is not None:
+                            lx_c, ly_c, l_ang = best_pos
+                            placed_lbls.append((lx_c, ly_c))
+                            rot_tf = f' transform="rotate({l_ang:.2f} {lx_c:.2f} {ly_c:.2f})"' if abs(l_ang) > 0.5 else ""
+                            lc_norm = str(l_col).strip().lower()
+                            is_light_lbl = lc_norm in (
+                                "white", "snow", "ivory", "whitesmoke", "aliceblue", "ghostwhite", "yellow", "lightyellow"
+                            )
+                            if not is_light_lbl:
+                                try:
+                                    r_l, g_l, b_l = _parse_rgb_stop(lc_norm)
+                                    is_light_lbl = (0.2126 * r_l + 0.7152 * g_l + 0.0722 * b_l) / 255.0 > 0.58
+                                except ValueError:
+                                    is_light_lbl = False
+                            if is_light_lbl:
+                                eff_halo = "#0f172a"
+                            else:
+                                bg_is_light = True
+                                if halo_col and str(halo_col).strip().lower() not in ("white", "#fff", "#ffffff"):
+                                    try:
+                                        rb, gb, bb = _parse_rgb_stop(str(halo_col).strip().lower())
+                                        bg_is_light = (0.2126 * rb + 0.7152 * gb + 0.0722 * bb) / 255.0 > 0.45
+                                    except ValueError:
+                                        bg_is_light = True
+                                eff_halo = halo_col if bg_is_light else "#ffffff"
+                            halo_w = max(2.0, min(2.8, 0.22 * lbl_sz))
+                            self.contents.append(
+                                f'<text x="{lx_c:.2f}" y="{ly_c:.2f}"{rot_tf} fill="{l_col}" '
+                                f'stroke="{eff_halo}" stroke-width="{halo_w:.2f}" stroke-opacity="0.84" '
+                                f'stroke-linejoin="round" stroke-linecap="round" paint-order="stroke" '
+                                f'style="paint-order:stroke fill" '
+                                f'font-family="{font_esc}" font-size="{lbl_sz:.2f}" font-weight="600" '
+                                f'text-anchor="middle" dominant-baseline="middle" pointer-events="none" '
+                                f'data-sf-s="{sid}">{xml_escape(lvl_str)}</text>'
+                            )
+
+            if frame:
+                (fx0, fy0) = self.mapToCanvas(float(xs[0]), float(ys[0]))
+                (fx1, fy1) = self.mapToCanvas(float(xs[-1]), float(ys[-1]))
+                self.addRectangle(
+                    abs(fy1 - fy0),
+                    abs(fx1 - fx0),
+                    min(fx0, fx1),
+                    min(fy0, fy1),
+                    color="none",
+                    border=self.style.ink_color,
+                    thickness=1.2,
+                )
+
+            if show_cbar:
+                self._drawColorbar(
+                    stops,
+                    lo,
+                    hi,
+                    label=colorbar_label,
+                    bar_width=colorbar_width,
+                    pad=colorbar_pad,
+                    reserve_margin=False,
+                )
+
+            if label is not None:
+                rep_col = eff_color if (not filled and eff_color is not None) else (color_seq[0] if color_seq is not None else _sample_colormap(stops, 0.6)[0])
+                if filled:
+                    self.legend_items.append((label, {"type": "bar", "marker_type": "square", "marker_scale": 1, "color": rep_col, "sid": sid}))
+                else:
+                    self.legend_items.append((label, {"type": "plot", "color": rep_col, "thickness": thickness, "opacity": opacity, "dashed": bool(dashed and dashed != "negative"), "sid": sid}))
+        finally:
+            self._internal_depth -= 1
+            self._endPlotOp()
+
+    def addHistogram(
+        self,
+        data: Iterable[Number],
+        *,
+        bins: int | str | Sequence[Number] = "auto",
+        range: tuple[Number, Number] | None = None,
+        density: bool = False,
+        cumulative: bool = False,
+        histtype: Literal["bar", "stepfilled", "step"] = "bar",
+        kde: bool = False,
+        kde_bandwidth: Literal["scott", "silverman"] | float = "scott",
+        kde_color: Color | None = None,
+        kde_thickness: Number = 2.2,
+        color: Color | None = None,
+        opacity: Number = 0.76,
+        border: Color | None = "#ffffff",
+        thickness: Number = 1.2,
+        corner_radius: Number = 1.5,
+        label: str | None = None,
+        kde_label: str | None = None,
+        tooltip: TooltipSpec = None,
+    ) -> None:
+        """Draw a 1D histogram (``bar``, ``stepfilled``, or ``step``) with an optional Gaussian KDE overlay.
+
+        ``bins`` accepts ``"auto"`` (default Freedman-Diaconis / Sturges),
+        ``"fd"``, ``"sturges"``, ``"scott"``, ``"sqrt"``, a positive bin count,
+        or explicit bin edges. When ``kde=True``, a pure-NumPy Gaussian kernel
+        density curve is overlaid automatically—scaled to probability density
+        when ``density=True`` or bin-scaled sample counts when ``density=False``.
+        """
+        if histtype not in ("bar", "stepfilled", "step"):
+            raise ValueError(f"invalid histtype {histtype!r}; choose 'bar', 'stepfilled' or 'step'")
+        arr = np.asarray(list(data), dtype=float).ravel()
+        arr = arr[np.isfinite(arr)]
+        if self.xscale == "log":
+            arr = arr[arr > 0.0]
+        if arr.size == 0:
+            raise ValueError("addHistogram requires at least one finite sample")
+
+        bins_arg: Any = list(bins) if (isinstance(bins, Sequence) and not isinstance(bins, (str, bytes))) else bins
+        rng_arg = None if range is None else (float(range[0]), float(range[1]))
+        if self.xscale == "log" and isinstance(bins_arg, (int, str)):
+            lo_v = max(float(np.min(arr)), 1e-300) if rng_arg is None else max(float(rng_arg[0]), 1e-300)
+            hi_v = float(np.max(arr)) if rng_arg is None else float(rng_arg[1])
+            if hi_v <= lo_v:
+                hi_v = lo_v * self.xbase
+            nb = int(bins_arg) if isinstance(bins_arg, int) else max(8, min(40, int(round(2.0 * (arr.size ** (1.0 / 3.0))))))
+            edges_arr = np.geomspace(lo_v, hi_v, max(2, nb) + 1)
+            raw_counts, edges = np.histogram(arr, bins=edges_arr)
+        else:
+            raw_counts, edges = np.histogram(arr, bins=bins_arg, range=rng_arg)
+
+        widths = np.diff(edges)
+        n_tot = float(arr.size)
+        if cumulative:
+            cum_counts = np.cumsum(raw_counts).astype(float)
+            heights = (cum_counts / n_tot) if density else cum_counts
+        elif density:
+            heights = raw_counts.astype(float) / np.maximum(n_tot * widths, 1e-300)
+        else:
+            heights = raw_counts.astype(float)
+
+        kde_xs: np.ndarray | None = None
+        kde_ys: np.ndarray | None = None
+        if kde and arr.size >= 2 and not cumulative:
+            kx, ky, _ = gaussian_kde_1d(arr, bandwidth=kde_bandwidth, cut=0.5)
+            if self.xscale == "log":
+                pos_mask = kx > 0.0
+                kx, ky = kx[pos_mask], ky[pos_mask]
+            scale_fac = 1.0 if density else (n_tot * float(np.mean(widths)))
+            kde_xs = kx
+            kde_ys = ky * scale_fac
+
+        x_ext = [float(edges[0]), float(edges[-1])]
+        if kde_xs is not None and kde_xs.size:
+            x_ext.extend((float(np.min(kde_xs)), float(np.max(kde_xs))))
+        y_ext = [float(v) for v in heights if np.isfinite(float(v)) and (self.yscale != "log" or float(v) > 0.0)]
+        if kde_ys is not None and kde_ys.size:
+            y_ext.extend(float(v) for v in kde_ys if np.isfinite(float(v)) and (self.yscale != "log" or float(v) > 0.0))
+
+        tip_spec = self._materializeTooltipSeq(tooltip)
+        xb = self._makeXBounds(x_ext)
+        yb = self._makeYBounds(y_ext if y_ext else [1.0], include_zero=True)
+        if self._beginPlotOp(
+            "addHistogram",
+            (arr.tolist(),),
+            {
+                "bins": bins_arg,
+                "range": rng_arg,
+                "density": density,
+                "cumulative": cumulative,
+                "histtype": histtype,
+                "kde": kde,
+                "kde_bandwidth": kde_bandwidth,
+                "kde_color": kde_color,
+                "kde_thickness": kde_thickness,
+                "color": color,
+                "opacity": opacity,
+                "border": border,
+                "thickness": thickness,
+                "corner_radius": corner_radius,
+                "label": label,
+                "kde_label": kde_label,
+                "tooltip": tip_spec,
+            },
+            x_bounds=xb,
+            y_bounds=yb,
+        ):
+            return
+
+        self._internal_depth += 1
+        try:
+            col = self.nextColor() if color is None else color
+            sid = self._nextSeriesId()
+            base_y = min(float(self._y), float(self.y_)) if self.yscale == "log" else (
+                0.0 if (min(float(self._y), float(self.y_)) <= 0.0 <= max(float(self._y), float(self.y_))) else float(self._y)
+            )
+            (_, cy_base) = self.mapToCanvas(float(edges[0]), base_y)
+            tips_active = tip_spec is not False and (tip_spec is not None or self.tooltips)
+
+            if histtype == "bar":
+                stroke_c = "none" if border is None else border
+                for i, h_raw in enumerate(heights):
+                    h_val = float(h_raw)
+                    cnt_i = int(raw_counts[i])
+                    if self.yscale == "log" and h_val <= 0.0:
+                        continue
+                    e0, e1 = float(edges[i]), float(edges[i + 1])
+                    (cx0, _) = self.mapToCanvas(e0, base_y)
+                    (cx1, cy_top) = self.mapToCanvas(e1, max(h_val, base_y) if self.yscale == "log" else h_val)
+                    rx_left = min(cx0, cx1)
+                    rw = max(0.5, abs(cx1 - cx0))
+                    ry_top = min(cy_base, cy_top)
+                    rh = abs(cy_base - cy_top)
+                    self.addRectangle(
+                        height=rh,
+                        width=rw,
+                        x=rx_left,
+                        y=ry_top,
+                        color=col,
+                        border=stroke_c,
+                        thickness=thickness,
+                        opacity=opacity,
+                        corner_radius=corner_radius,
+                    )
+                    self._recordObstacleRect(rx_left, ry_top, rx_left + rw, ry_top + rh)
+                    if tips_active:
+                        b0_s = self._formatAxisValue("x", e0)
+                        b1_s = self._formatAxisValue("x", e1)
+                        br_r = "]" if i == len(heights) - 1 else ")"
+                        pct = (cnt_i / n_tot * 100.0) if n_tot > 0 else 0.0
+                        info = {
+                            "i": i,
+                            "bin_left": e0,
+                            "bin_right": e1,
+                            "count": cnt_i,
+                            "height": h_val,
+                            "pct": pct,
+                        }
+                        metric_line = (
+                            f"density: {_format_tooltip_number(h_val)}\ncount: {cnt_i} ({pct:.1f}%)"
+                            if density
+                            else f"count: {_format_tooltip_number(h_val)} ({pct:.1f}%)"
+                        )
+                        hdr, body = self._resolveItemTooltip(
+                            tip_spec, i, info, label, f"bin: [{b0_s}, {b1_s}{br_r}\n{metric_line}"
+                        )
+                        if body:
+                            self._tagLast(body, header=hdr, color=col, cls="sf-mark", series_id=sid, xy=(float(rx_left + rw / 2.0), float(ry_top)))
+                        else:
+                            self._tagAttrLast(f' data-sf-s="{sid}"')
+                    else:
+                        self._tagAttrLast(f' data-sf-s="{sid}"')
+            else:
+                step_pts: list[Point] = [(self.mapToCanvas(float(edges[0]), base_y))]
+                for i, h_val in enumerate(heights):
+                    eff_h = max(float(h_val), base_y) if self.yscale == "log" else float(h_val)
+                    e0, e1 = float(edges[i]), float(edges[i + 1])
+                    p_l = self.mapToCanvas(e0, eff_h)
+                    p_r = self.mapToCanvas(e1, eff_h)
+                    step_pts.append(p_l)
+                    step_pts.append(p_r)
+                    if histtype == "stepfilled" and abs(float(p_l[1]) - float(cy_base)) > 0.5:
+                        self._recordObstacleRect(min(p_l[0], p_r[0]), min(cy_base, p_l[1]), max(p_l[0], p_r[0]), max(cy_base, p_l[1]))
+                step_pts.append(self.mapToCanvas(float(edges[-1]), base_y))
+
+                if histtype == "stepfilled":
+                    self.addPolygon(step_pts, color=col, border="none", opacity=opacity * 0.45)
+                    self._tagAttrLast(f' data-sf-s="{sid}"')
+                stroke_col = col if (border is None or border == "#ffffff" or histtype == "step") else border
+                self.addLinePath(step_pts, color=stroke_col, thickness=max(1.6, float(thickness)), opacity=1.0 if histtype == "stepfilled" else opacity)
+                self._tagAttrLast(f' data-sf-s="{sid}"')
+                for (px0, py0), (px1, py1) in zip(step_pts[:-1], step_pts[1:]):
+                    self._recordObstacleSeg(px0, py0, px1, py1, float(thickness) / 2.0)
+
+            if label is not None:
+                if histtype == "step":
+                    self.legend_items.append((label, {"type": "plot", "color": col, "thickness": max(1.6, float(thickness)), "opacity": opacity, "dashed": False, "sid": sid}))
+                else:
+                    self.legend_items.append((label, {"type": "bar", "marker_type": "square", "marker_scale": 1, "color": col, "sid": sid}))
+
+            if kde_xs is not None and kde_ys is not None and kde_xs.size >= 2:
+                k_col = col if kde_color is None else kde_color
+                k_lbl = kde_label if kde_label is not None else (f"{label} (KDE)" if (label and kde_color is not None) else None)
+                prev_sid = self._active_series_id
+                if k_lbl is None:
+                    self._active_series_id = sid
+                try:
+                    self.addPlot(kde_xs.tolist(), kde_ys.tolist(), color=k_col, thickness=kde_thickness, label=k_lbl, tooltip=False)
+                finally:
+                    self._active_series_id = prev_sid
+        finally:
+            self._internal_depth -= 1
+            self._endPlotOp()
+
+    def addEcdf(
+        self,
+        data: Iterable[Number],
+        *,
+        complementary: bool = False,
+        color: Color | None = None,
+        thickness: Number = 2.2,
+        dashed: bool | str = False,
+        opacity: Number = 1.0,
+        pad_ends: bool = True,
+        label: str | None = None,
+        tooltip: TooltipSpec = None,
+    ) -> None:
+        """Draw an exact empirical cumulative distribution step curve ``F_n(x)`` (or survival ``1 - F_n(x)`` when ``complementary=True``)."""
+        arr = np.asarray(list(data), dtype=float).ravel()
+        arr = arr[np.isfinite(arr)]
+        if self.xscale == "log":
+            arr = arr[arr > 0.0]
+        if arr.size == 0:
+            raise ValueError("addEcdf requires at least one finite sample")
+        arr.sort()
+        ux, counts = np.unique(arr, return_counts=True)
+        cum = np.cumsum(counts).astype(float) / float(arr.size)
+        ys_step = (1.0 - cum + counts.astype(float) / float(arr.size)) if complementary else cum
+        if complementary:
+            # Exact right-continuous survival P(X > x) = 1 - F_n(x)
+            surv = 1.0 - cum
+            xs_pts = [float(v) for v in ux]
+            ys_pts = [float(v) for v in surv]
+            if pad_ends and self.yscale != "log":
+                span_x = float(ux[-1] - ux[0]) or max(1.0, abs(float(ux[0])) * 0.1)
+                if self.xscale != "log":
+                    xs_pts = [float(ux[0]) - 0.04 * span_x, *xs_pts]
+                    ys_pts = [1.0, *ys_pts]
+            if self.yscale == "log":
+                pairs = [(xv, yv) for xv, yv in zip(xs_pts, ys_pts) if yv > 0.0]
+                if not pairs:
+                    pairs = [(float(ux[0]), 1.0 / float(arr.size))]
+                xs_pts = [p[0] for p in pairs]
+                ys_pts = [p[1] for p in pairs]
+        else:
+            xs_pts = [float(v) for v in ux]
+            ys_pts = [float(v) for v in ys_step]
+            if pad_ends and self.xscale != "log" and self.yscale != "log":
+                span_x = float(ux[-1] - ux[0]) or max(1.0, abs(float(ux[0])) * 0.1)
+                xs_pts = [float(ux[0]) - 0.04 * span_x, *xs_pts, float(ux[-1]) + 0.04 * span_x]
+                ys_pts = [0.0, *ys_pts, 1.0]
+
+        tip_spec = self._materializeTooltipSeq(tooltip)
+        xb = self._makeXBounds(xs_pts)
+        yb = self._makeYBounds(ys_pts, include_zero=(not complementary and self.yscale != "log"))
+        if self._beginPlotOp(
+            "addEcdf",
+            (arr.tolist(),),
+            {
+                "complementary": complementary,
+                "color": color,
+                "thickness": thickness,
+                "dashed": dashed,
+                "opacity": opacity,
+                "pad_ends": pad_ends,
+                "label": label,
+                "tooltip": tip_spec,
+            },
+            x_bounds=xb,
+            y_bounds=yb,
+        ):
+            return
+
+        self._internal_depth += 1
+        try:
+            self.addPlot(
+                xs_pts,
+                ys_pts,
+                color=color,
+                thickness=thickness,
+                dashed=dashed,
+                opacity=opacity,
+                step="post",
+                label=label,
+                tooltip=tip_spec,
+            )
+        finally:
+            self._internal_depth -= 1
+            self._endPlotOp()
+
+    def addViolinPlot(
+        self,
+        data: Sequence[Sequence[Number]],
+        positions: Sequence[Number] | None = None,
+        *,
+        violin_width: Number | Literal["auto"] = "auto",
+        side: Literal["both", "left", "right"] = "both",
+        bandwidth: Literal["scott", "silverman"] | float = "scott",
+        cut: Number = 0.0,
+        grid_size: int = 96,
+        color: Color | Sequence[Color] | None = None,
+        border: Color | None = None,
+        thickness: Number = 1.5,
+        opacity: Number = 0.72,
+        show_box: bool = True,
+        show_median: bool = True,
+        show_means: bool = False,
+        show_points: bool = False,
+        jitter: Number = 0.22,
+        point_scale: Number = 0.48,
+        labels: Sequence[str] | None = None,
+        x_rotation: Number | Literal["auto"] = "auto",
+        grid: bool = False,
+        label: str | None = None,
+        tooltip: TooltipSpec = None,
+    ) -> None:
+        """Draw kernel-density violin distributions at ``positions`` along the x axis.
+
+        Uses a pure-NumPy Gaussian KDE with automatic ``violin_width="auto"``
+        sizing. ``side="both"`` draws classic symmetric violins, while
+        ``"left"`` / ``"right"`` draw half-violins (pairable with
+        ``show_points=True`` for raincloud-style plots). ``show_box=True`` draws
+        a compact inner Tukey whisker spine, IQR capsule, and white median dot.
+        Pass ``color="cycle"`` for one palette color per violin and
+        ``labels=[...]`` for auto-rotating categorical x-ticks.
+        """
+        if side not in ("both", "left", "right"):
+            raise ValueError(f"invalid side {side!r}; choose 'both', 'left' or 'right'")
+        samples_list: list[np.ndarray] = []
+        for s_in in data:
+            arr = np.asarray(list(s_in), dtype=float).ravel()
+            arr = arr[np.isfinite(arr)]
+            if self.yscale == "log":
+                arr = arr[arr > 0.0]
+            if arr.size == 0:
+                raise ValueError("each sample in addViolinPlot must contain at least one finite value")
+            samples_list.append(arr)
+        n = len(samples_list)
+        if n == 0:
+            return
+
+        if positions is None:
+            if self._auto_x:
+                pos_list = [float(i + 1) for i in range(n)]
+            elif self._x <= 0 and abs(self.x_ - n) < 1e-9:
+                pos_list = [i + 0.5 for i in range(n)]
+            elif self._x > 0:
+                pos_list = [float(i + 1) for i in range(n)]
+            else:
+                pos_list = [float(i) for i in range(n)]
+        else:
+            pos_list = [float(p) for p in positions]
+            if len(pos_list) != n:
+                raise ValueError(f"positions length ({len(pos_list)}) must match sample count ({n})")
+
+        profiles: list[tuple[np.ndarray, np.ndarray, float, float, float, float, float, float, float, float]] = []
+        y_ext: list[float] = []
+        for arr in samples_list:
+            q1, med, q3 = (float(v) for v in np.percentile(arr, [25, 50, 75]))
+            iqr = q3 - q1
+            lo_f, hi_f = q1 - 1.5 * iqr, q3 + 1.5 * iqr
+            inside = arr[(arr >= lo_f) & (arr <= hi_f)]
+            wlo = float(np.min(inside)) if inside.size else q1
+            whi = float(np.max(inside)) if inside.size else q3
+            mean_v = float(np.mean(arr))
+            min_v, max_v = float(np.min(arr)), float(np.max(arr))
+            if self.yscale == "log":
+                log_arr = np.log10(arr)
+                g_log, dens_log, _ = gaussian_kde_1d(log_arr, bandwidth=bandwidth, cut=float(cut), grid_size=grid_size)
+                grid_y = 10.0 ** g_log
+                dens = dens_log
+            else:
+                grid_y, dens, _ = gaussian_kde_1d(arr, bandwidth=bandwidth, cut=float(cut), grid_size=grid_size)
+            profiles.append((grid_y, dens, q1, med, q3, wlo, whi, mean_v, min_v, max_v))
+            y_ext.extend((float(grid_y[0]), float(grid_y[-1]), min_v, max_v))
+
+        tip_spec = self._materializeTooltipSeq(tooltip)
+        labels_arg = None if labels is None else list(labels)
+        xb = self._makeXBounds(pos_list, bar_pad=True)
+        yb = self._makeYBounds(y_ext, include_zero=False)
+        if self._beginPlotOp(
+            "addViolinPlot",
+            ([a.tolist() for a in samples_list], pos_list),
+            {
+                "violin_width": violin_width,
+                "side": side,
+                "bandwidth": bandwidth,
+                "cut": cut,
+                "grid_size": grid_size,
+                "color": color,
+                "border": border,
+                "thickness": thickness,
+                "opacity": opacity,
+                "show_box": show_box,
+                "show_median": show_median,
+                "show_means": show_means,
+                "show_points": show_points,
+                "jitter": jitter,
+                "point_scale": point_scale,
+                "labels": labels_arg,
+                "x_rotation": x_rotation,
+                "grid": grid,
+                "label": label,
+                "tooltip": tip_spec,
+            },
+            x_bounds=xb,
+            y_bounds=yb,
+        ):
+            return
+
+        self._internal_depth += 1
+        try:
+            is_auto_vw = self._isAutoSizeSpec(violin_width)
+            eff_vw = self._resolveAutoBarWidth(pos_list, frac=0.66, max_px=72.0, min_px=10.0) if is_auto_vw else float(violin_width)  # type: ignore[arg-type]
+            half_w = eff_vw / 2.0
+
+            if color is None:
+                base_color = self.nextColor()
+                v_colors = [base_color] * n
+            elif isinstance(color, str):
+                if color == "cycle":
+                    v_colors = [self.nextColor() for _ in range(n)]
+                else:
+                    v_colors = [color] * n
+            else:
+                c_seq = list(color)
+                if not c_seq:
+                    raise ValueError("color sequence for addViolinPlot must not be empty")
+                v_colors = [c_seq[i % len(c_seq)] for i in range(n)]
+
+            ticks_drawn = False
+            if labels_arg is not None and self._canAdjustAutoLayout():
+                self.addTicksX(list(zip(pos_list, labels_arg)), rotation=x_rotation, grid=grid)
+                ticks_drawn = True
+
+            sid = self._nextSeriesId()
+            tips_active = tip_spec is not False and (tip_spec is not None or self.tooltips)
+
+            for i, (arr, (grid_y, dens, q1, med, q3, wlo, whi, mean_v, min_v, max_v), x_pos) in enumerate(
+                zip(samples_list, profiles, pos_list)
+            ):
+                v_col = v_colors[i]
+                edge_col = v_col if border is None else border
+                d_max = float(np.max(dens)) if dens.size else 1.0
+                norm_d = (dens / d_max) if d_max > 1e-15 else np.zeros_like(dens)
+
+                (cx, _) = self.mapToCanvas(x_pos, med)
+                cys = [float(self.mapToCanvas(x_pos, float(yv))[1]) for yv in grid_y]
+                dxs = [float(nd) * half_w for nd in norm_d]
+
+                if side == "both":
+                    right_side = [(cx + dx, cy) for dx, cy in zip(dxs, cys)]
+                    left_side = [(cx - dx, cy) for dx, cy in zip(reversed(dxs), reversed(cys))]
+                    poly_pts = right_side + left_side
+                elif side == "right":
+                    poly_pts = [(cx, cys[0])] + [(cx + dx, cy) for dx, cy in zip(dxs, cys)] + [(cx, cys[-1])]
+                else:
+                    poly_pts = [(cx, cys[0])] + [(cx - dx, cy) for dx, cy in zip(dxs, cys)] + [(cx, cys[-1])]
+
+                before_v = len(self.contents)
+                self.addPolygon(poly_pts, color=v_col, border=edge_col, thickness=thickness, opacity=opacity)
+                self._recordObstacleRect(
+                    cx - (half_w if side != "right" else 0.0),
+                    min(cys),
+                    cx + (half_w if side != "left" else 0.0),
+                    max(cys),
+                )
+
+                spine_col = "#1e293b" if (border is None or border == "none") else border
+                box_shift = 0.0 if side == "both" else (0.16 * half_w if side == "right" else -0.16 * half_w)
+                bx_c = cx + box_shift
+                if show_box:
+                    (_, cy_wlo) = self.mapToCanvas(x_pos, wlo)
+                    (_, cy_whi) = self.mapToCanvas(x_pos, whi)
+                    (_, cy_q1) = self.mapToCanvas(x_pos, q1)
+                    (_, cy_q3) = self.mapToCanvas(x_pos, q3)
+                    iqr_w = max(4.0, min(8.5, 0.16 * eff_vw))
+                    self.addLine(bx_c, cy_wlo, bx_c, cy_whi, color=spine_col, thickness=1.35)
+                    self.addRectangle(
+                        height=max(1.5, abs(cy_q1 - cy_q3)),
+                        width=iqr_w,
+                        x=bx_c - iqr_w / 2.0,
+                        y=min(cy_q1, cy_q3),
+                        color=spine_col,
+                        border=spine_col,
+                        thickness=0.8,
+                        corner_radius=iqr_w / 2.0,
+                    )
+                if show_median:
+                    (_, cy_med) = self.mapToCanvas(x_pos, med)
+                    dot_r = max(2.2, min(3.6, 0.065 * eff_vw))
+                    self.addCircle(bx_c, cy_med, dot_r, color="#ffffff", border=spine_col, thickness=1.2)
+                if show_means:
+                    (_, cy_mean) = self.mapToCanvas(x_pos, mean_v)
+                    m_r = max(2.4, min(3.8, 0.07 * eff_vw))
+                    self.addPolygon(
+                        [(bx_c, cy_mean - m_r), (bx_c + m_r, cy_mean), (bx_c, cy_mean + m_r), (bx_c - m_r, cy_mean)],
+                        color="#fbbf24",
+                        border=spine_col,
+                        thickness=1.0,
+                    )
+
+                v_elems = "".join(str(x_el) for x_el in self.contents[before_v:])
+                del self.contents[before_v:]
+
+                has_lbl = labels_arg is not None and i < len(labels_arg)
+                v_name = str(labels_arg[i]) if has_lbl else self._formatAxisValue("x", x_pos)
+                tip_attrs = ""
+                if tips_active:
+                    def_hdr = f"{label} \u00b7 {v_name}" if (label and has_lbl) else (v_name if has_lbl else (label or f"x = {v_name}"))
+                    lines_tip = [
+                        f"median: {_format_tooltip_number(med)}",
+                        f"Q1 \u2013 Q3: {_format_tooltip_number(q1)} \u2013 {_format_tooltip_number(q3)}",
+                        f"min \u2013 max: {_format_tooltip_number(min_v)} \u2013 {_format_tooltip_number(max_v)}",
+                        f"n: {int(arr.size)}",
+                    ]
+                    if show_means:
+                        lines_tip.insert(2, f"mean: {_format_tooltip_number(mean_v)}")
+                    info = {
+                        "i": i,
+                        "x": x_pos,
+                        "label": v_name,
+                        "q1": q1,
+                        "median": med,
+                        "q3": q3,
+                        "whislo": wlo,
+                        "whishi": whi,
+                        "mean": mean_v,
+                        "min": min_v,
+                        "max": max_v,
+                        "n": int(arr.size),
+                    }
+                    hdr, body = self._resolveItemTooltip(tip_spec, i, info, def_hdr, "\n".join(lines_tip))
+                    if body:
+                        (_, cy_med_xy) = self.mapToCanvas(x_pos, med)
+                        tip_attrs = _tooltip_attrs(body, header=hdr, color=v_col, cls="sf-mark", series_id=sid, xy=(float(cx), float(cy_med_xy)))
+                if not tip_attrs:
+                    tip_attrs = f' data-sf-s="{sid}"'
+                self.contents.append(f"<g{tip_attrs}>{v_elems}</g>")
+
+                if show_points:
+                    # Deterministic golden-ratio quasi-random horizontal jitter for clean raincloud/strip points
+                    j_max = float(jitter) * half_w
+                    phi = 0.6180339887498949
+                    for p_idx, pv in enumerate(arr):
+                        u_j = ((p_idx * phi + 0.37 * (i + 1)) % 1.0)
+                        if side == "left":
+                            jx = cx + 0.14 * half_w + u_j * max(4.0, j_max)
+                        elif side == "right":
+                            jx = cx - 0.14 * half_w - u_j * max(4.0, j_max)
+                        else:
+                            jx = cx + (2.0 * u_j - 1.0) * j_max
+                        (_, py_c) = self.mapToCanvas(x_pos, float(pv))
+                        r_pt = 5.0 * float(point_scale)
+                        self.addCircle(jx, py_c, r_pt, color=v_col, border="#ffffff", thickness=0.7, opacity=0.78)
+                        self._recordObstacleCircle(jx, py_c, r_pt)
+                        self._tagAttrLast(f' data-sf-s="{sid}"')
+
+            if labels_arg is not None and not ticks_drawn:
+                self.addTicksX(list(zip(pos_list, labels_arg)), rotation=x_rotation, grid=grid)
+
+            if label is not None:
+                self.legend_items.append(
+                    (label, {"type": "bar", "marker_type": "square", "marker_scale": 1, "color": v_colors[0], "sid": sid})
+                )
+        finally:
+            self._internal_depth -= 1
+            self._endPlotOp()
     
     @staticmethod
     def _segmentBoxClip(
@@ -5169,48 +6698,34 @@ class Plot(Canvas):
 
     def _computeCompassLegendPosition(self, legend_width: Number, legend_height: Number, anchor: str) -> Point:
         """Return ``(x, y)`` for one of the 8 fixed compass legend anchors inside the data rectangle."""
+        (cx0, cy0) = self.mapToCanvas(self._x, self._y)
+        (cx1, cy1) = self.mapToCanvas(self.x_, self.y_)
+        lw = float(legend_width)
+        lh = float(legend_height)
         if anchor == 'NE':
-            ax = self._x + (self.x_ - self._x) * 0.95
-            ay = self._y + (self.y_ - self._y) * 0.95
-            (ax, ay) = self.mapToCanvas(ax, ay)
-            ax -= legend_width
+            ax = cx0 + (cx1 - cx0) * 0.95 - lw
+            ay = cy0 + (cy1 - cy0) * 0.95
         elif anchor == 'N':
-            ax = self._x + (self.x_ - self._x) * 0.5
-            ay = self._y + (self.y_ - self._y) * 0.95
-            (ax, ay) = self.mapToCanvas(ax, ay)
-            ax -= legend_width / 2
+            ax = cx0 + (cx1 - cx0) * 0.5 - lw / 2.0
+            ay = cy0 + (cy1 - cy0) * 0.95
         elif anchor == 'NW':
-            ax = self._x + (self.x_ - self._x) * 0.05
-            ay = self._y + (self.y_ - self._y) * 0.95
-            (ax, ay) = self.mapToCanvas(ax, ay)
+            ax = cx0 + (cx1 - cx0) * 0.05
+            ay = cy0 + (cy1 - cy0) * 0.95
         elif anchor == 'W':
-            ax = self._x + (self.x_ - self._x) * 0.05
-            ay = self._y + (self.y_ - self._y) * 0.5
-            (ax, ay) = self.mapToCanvas(ax, ay)
-            ay -= legend_height / 2
+            ax = cx0 + (cx1 - cx0) * 0.05
+            ay = cy0 + (cy1 - cy0) * 0.5 - lh / 2.0
         elif anchor == 'SW':
-            ax = self._x + (self.x_ - self._x) * 0.05
-            ay = self._y + (self.y_ - self._y) * 0.05
-            (ax, ay) = self.mapToCanvas(ax, ay)
-            ay -= legend_height
+            ax = cx0 + (cx1 - cx0) * 0.05
+            ay = cy0 + (cy1 - cy0) * 0.05 - lh
         elif anchor == 'S':
-            ax = self._x + (self.x_ - self._x) * 0.5
-            ay = self._y + (self.y_ - self._y) * 0.05
-            (ax, ay) = self.mapToCanvas(ax, ay)
-            ax -= legend_width / 2
-            ay -= legend_height
+            ax = cx0 + (cx1 - cx0) * 0.5 - lw / 2.0
+            ay = cy0 + (cy1 - cy0) * 0.05 - lh
         elif anchor == 'SE':
-            ax = self._x + (self.x_ - self._x) * 0.95
-            ay = self._y + (self.y_ - self._y) * 0.05
-            (ax, ay) = self.mapToCanvas(ax, ay)
-            ax -= legend_width
-            ay -= legend_height
+            ax = cx0 + (cx1 - cx0) * 0.95 - lw
+            ay = cy0 + (cy1 - cy0) * 0.05 - lh
         elif anchor == 'E':
-            ax = self._x + (self.x_ - self._x) * 0.95
-            ay = self._y + (self.y_ - self._y) * 0.5
-            (ax, ay) = self.mapToCanvas(ax, ay)
-            ax -= legend_width
-            ay -= legend_height / 2
+            ax = cx0 + (cx1 - cx0) * 0.95 - lw
+            ay = cy0 + (cy1 - cy0) * 0.5 - lh / 2.0
         else:
             raise ValueError(
                 f"invalid legend anchor: {anchor}. supported anchor types are: "
@@ -5349,13 +6864,22 @@ class Plot(Canvas):
             self.legend_items.sort(key=lambda it: it[1]['type'])
             lines = [it[0] for it in self.legend_items]
             n_items = len(lines)
-            line_widths = [text_width(line, t_size, self.default_font) for line in lines]
             has_title = bool(title)
-            title_w = text_width(str(title), t_size, self.default_font, bold=True) if has_title else 0.0
+            line_widths, item_row_heights, title_w, title_req_h, any_leg_math = _measure_legend_entries(
+                lines, t_size, self.default_font, title=title if has_title else None
+            )
 
             def measure_cols(c: int) -> tuple[int, float, float]:
                 eff_c, _, _, lw, lh, _ = _layout_legend_columns(
-                    line_widths, t_size, m_scale, c, title_width=title_w, has_title=has_title
+                    line_widths,
+                    t_size,
+                    m_scale,
+                    c,
+                    title_width=title_w,
+                    has_title=has_title,
+                    row_heights=item_row_heights if any_leg_math else None,
+                    title_height=title_req_h if any_leg_math else None,
+                    has_math=any_leg_math,
                 )
                 return eff_c, lw, lh
 
@@ -5503,6 +7027,104 @@ class Plot(Canvas):
             self._endPlotOp()
     
     @staticmethod
+    def _formatLogPowerLabel(exp_k: int, base: float, *, wide_span: bool = False) -> str:
+        """Format ``base ** exp_k`` using clean decimals near 1 or Unicode superscript powers."""
+        if abs(base - 10.0) < 1e-9:
+            if exp_k == 0:
+                return "1"
+            if exp_k == 1:
+                return "10"
+            if not wide_span and -2 <= exp_k <= 3:
+                return {2: "100", 3: "1000", -1: "0.1", -2: "0.01"}[exp_k]
+            return "10" + str(exp_k).translate(_SUPERSCRIPT_MAP)
+        if abs(base - 2.0) < 1e-9:
+            if -2 <= exp_k <= 10:
+                val = 2.0 ** exp_k
+                return str(int(val)) if exp_k >= 0 else f"{val:g}"
+            return "2" + str(exp_k).translate(_SUPERSCRIPT_MAP)
+        if abs(base - math.e) < 1e-6:
+            if exp_k == 0:
+                return "1"
+            if exp_k == 1:
+                return "e"
+            return "e" + str(exp_k).translate(_SUPERSCRIPT_MAP)
+        return f"{base ** exp_k:.4g}"
+
+    @classmethod
+    def _niceLogTicks(
+        cls,
+        lo: Number,
+        hi: Number,
+        target_count: int,
+        base: float = 10.0,
+    ) -> tuple[list[tuple[float, str]], list[float]]:
+        """Generate ``(major_ticks, minor_positions)`` for a logarithmic axis."""
+        if target_count <= 0:
+            return ([], [])
+        lo_f, hi_f = float(lo), float(hi)
+        low_b = max(min(lo_f, hi_f), 1e-300)
+        high_b = max(max(lo_f, hi_f), low_b)
+        lb = math.log(base)
+        e_lo = math.log(low_b) / lb
+        e_hi = math.log(high_b) / lb
+        span_dec = e_hi - e_lo
+
+        if span_dec < 1e-9:
+            return ([(low_b, f"{low_b:g}")], [])
+
+        k_min = math.floor(e_lo - 1e-9)
+        k_max = math.ceil(e_hi + 1e-9)
+
+        # Sub-2-decade span on base 10: label 1, 2, 5 x 10^k
+        if abs(base - 10.0) < 1e-9 and span_dec <= 1.85:
+            majors: list[tuple[float, str]] = []
+            minors: list[float] = []
+            for k in range(k_min, k_max + 1):
+                mag = 10.0 ** k
+                for mult in range(1, 10):
+                    v = mult * mag
+                    if low_b * (1.0 - 1e-9) <= v <= high_b * (1.0 + 1e-9):
+                        if mult in (1, 2, 5):
+                            lbl = f"{v:g}" if 1e-3 <= v < 1e5 else (
+                                cls._formatLogPowerLabel(k, 10.0, wide_span=True)
+                                if mult == 1
+                                else f"{mult}\u00d7{cls._formatLogPowerLabel(k, 10.0, wide_span=True)}"
+                            )
+                            majors.append((v, lbl))
+                        else:
+                            minors.append(v)
+            if lo_f > hi_f:
+                majors.reverse()
+            return (majors, minors)
+
+        p_start = math.ceil(e_lo - 1e-9)
+        p_end = math.floor(e_hi + 1e-9)
+        n_powers = max(0, p_end - p_start + 1)
+        stride = max(1, math.ceil(n_powers / max(target_count, 2))) if n_powers > max(target_count + 1, 3) else 1
+        wide = (p_end - p_start) >= 5 or p_start <= -3 or p_end >= 4
+
+        majors = []
+        ks = list(range(p_start, p_end + 1, stride))
+        if not ks:
+            mid_v = math.sqrt(low_b * high_b)
+            return ([(mid_v, f"{mid_v:.3g}")], [])
+        for k in ks:
+            v = base ** k
+            majors.append((float(v), cls._formatLogPowerLabel(k, base, wide_span=wide)))
+
+        minors = []
+        if stride == 1 and abs(base - 10.0) < 1e-9 and span_dec <= 8.5:
+            for k in range(k_min, k_max + 1):
+                mag = 10.0 ** k
+                for mult in range(2, 10):
+                    v = mult * mag
+                    if low_b * (1.0 + 1e-9) < v < high_b * (1.0 - 1e-9):
+                        minors.append(float(v))
+        if lo_f > hi_f:
+            majors.reverse()
+        return (majors, minors)
+
+    @staticmethod
     def _niceTicks(lo: Number, hi: Number, target_count: int) -> list[tuple[float, str]]:
         """Generate rounded 1/2/2.5/5 x 10^k tick positions and clean display labels."""
         if target_count <= 0:
@@ -5590,10 +7212,19 @@ class Plot(Canvas):
             num_x_ticks = int(round(X * ticks_per_unit))
             num_y_ticks = int(round(Y * ticks_per_unit))
 
+            has_custom_x, has_custom_y = self._opsHaveCustomTicks()
             self._in_easy_ticks = True
             try:
-                if num_x_ticks > 0:
-                    if nice:
+                eff_col = self.style.ink_color if color is None else color
+                eff_notch = float(self.style.tick_length if notch_length is None else notch_length)
+                minor_notch = 0.54 * eff_notch
+                minor_th = max(0.8, 0.65 * float(notch_thickness))
+                if num_x_ticks > 0 and not has_custom_x:
+                    self._drew_easy_ticks_x = True
+                    x_minors: list[float] = []
+                    if self.xscale == "log":
+                        x_labels, x_minors = self._niceLogTicks(self._x, self.x_, max(num_x_ticks, 3), base=self.xbase)
+                    elif nice:
                         x_labels = self._niceTicks(self._x, self.x_, num_x_ticks)
                     else:
                         x_ticks = np.linspace(self._x, self.x_, num=num_x_ticks)
@@ -5601,8 +7232,20 @@ class Plot(Canvas):
                     if eff_xfmt is not None:
                         x_labels = [(vx, _apply_tick_format(vx, eff_xfmt)) for vx, _ in x_labels]
                     self.addTicksX(x_labels, color, notch_thickness, notch_length, rot_x, None, text_size, grid)
-                if num_y_ticks > 0:
-                    if nice:
+                    if x_minors:
+                        dec_px = X / max(abs(math.log(float(self.x_)) - math.log(float(self._x))) / math.log(self.xbase), 1.0)
+                        if dec_px >= 34.0:
+                            for xm in x_minors:
+                                (mx_c, my_c) = self.mapToCanvas(xm, self._y)
+                                self.addLine(mx_c, my_c - minor_notch / 2.0, mx_c, my_c + minor_notch / 2.0, color=eff_col, thickness=minor_th)
+                                if grid and dec_px >= 62.0:
+                                    self.addLine(mx_c, self.O_y, mx_c, self.m_y, color=self.style.grid_color, thickness=0.75, dashed=True, opacity=0.24)
+                if num_y_ticks > 0 and not has_custom_y:
+                    self._drew_easy_ticks_y = True
+                    y_minors: list[float] = []
+                    if self.yscale == "log":
+                        y_labels, y_minors = self._niceLogTicks(self._y, self.y_, max(num_y_ticks, 3), base=self.ybase)
+                    elif nice:
                         y_labels = self._niceTicks(self._y, self.y_, num_y_ticks)
                     else:
                         y_ticks = np.linspace(self._y, self.y_, num=num_y_ticks)
@@ -5610,6 +7253,14 @@ class Plot(Canvas):
                     if eff_yfmt is not None:
                         y_labels = [(vy, _apply_tick_format(vy, eff_yfmt)) for vy, _ in y_labels]
                     self.addTicksY(y_labels, color, notch_thickness, notch_length, rot_y, "middle", text_size, grid)
+                    if y_minors:
+                        dec_py = Y / max(abs(math.log(float(self.y_)) - math.log(float(self._y))) / math.log(self.ybase), 1.0)
+                        if dec_py >= 34.0:
+                            for ym in y_minors:
+                                (mx_c, my_c) = self.mapToCanvas(self._x, ym)
+                                self.addLine(mx_c - minor_notch / 2.0, my_c, mx_c + minor_notch / 2.0, my_c, color=eff_col, thickness=minor_th)
+                                if grid and dec_py >= 62.0:
+                                    self.addLine(self.O_x, my_c, self.width - self.m_x, my_c, color=self.style.grid_color, thickness=0.75, dashed=True, opacity=0.24)
             finally:
                 self._in_easy_ticks = False
         finally:
@@ -5699,7 +7350,7 @@ class Figure(Canvas):
     sharing a style and compatible label-width estimates get aligned plot areas.
     """
 
-    def __init__(self, height: Number, width: Number, rows: int = 1, cols: int = 1, *, title: str | None = None, title_size: Number | None = None, style: PlotStyle | None = None, font: FontInput | None = None, wspace: Number | Literal["auto"] = "auto", hspace: Number | Literal["auto"] = "auto", padding: Number | Literal["auto"] = "auto", width_ratios: Sequence[Number] | None = None, height_ratios: Sequence[Number] | None = None, background: Color | None = None, tooltips: bool = True, numbering: NumberingMode = False, align_axes: bool = True, executables: ExecutablePaths | None = None) -> None:
+    def __init__(self, height: Number, width: Number, rows: int = 1, cols: int = 1, *, title: str | None = None, title_size: Number | None = None, title_color: Color | None = None, style: PlotStyle | None = None, font: FontInput | None = None, wspace: Number | Literal["auto"] = "auto", hspace: Number | Literal["auto"] = "auto", padding: Number | Literal["auto"] = "auto", width_ratios: Sequence[Number] | None = None, height_ratios: Sequence[Number] | None = None, background: Color | None = None, tooltips: bool = True, numbering: NumberingMode = False, align_axes: bool = True, executables: ExecutablePaths | None = None) -> None:
         """Create a grid with automatic font-scaled (or explicit) padding, inter-cell gaps and title band.
 
         ``rows``/``cols`` must be positive. ``wspace``, ``hspace`` and ``padding``
@@ -5730,8 +7381,9 @@ class Figure(Canvas):
         top = eff_pad
         if title is not None:
             size = round(1.25 * self.style.title_size, 2) if title_size is None else title_size
+            t_col = self.style.ink_color if title_color is None else title_color
             max_tw = max(120.0, float(width) - 2.0 * float(eff_pad))
-            _, h = self.addText(title, width / 2, top, size=size, baseline="hanging", valign="top", max_width=max_tw)
+            _, h = self.addText(title, width / 2, top, color=t_col, size=size, baseline="hanging", valign="top", max_width=max_tw)
             top += h + self.style.title_pad * size
         self._initGrid(top, rows, cols, eff_ws, eff_hs, eff_pad, width_ratios, height_ratios)
 
@@ -5996,7 +7648,13 @@ class Figure(Canvas):
                 if slot.index in handled_slots:
                     continue
                 pw, ph = float(slot.plot.width), float(slot.plot.height)
-                if pw * slot.base_scale > slot.cell_w + 0.5 or ph * slot.base_scale > slot.cell_h + 0.5 or slot.fit_cell:
+                tight_flow = isinstance(slot.plot, Flow) and getattr(slot.plot, "_tight_in_slide", False) and getattr(slot.plot, "_used_auto_layout", False)
+                if tight_flow:
+                    s_fit = min(1.18, slot.cell_w / max(pw, 1.0), slot.cell_h / max(ph, 1.0))
+                    slot.scale = s_fit
+                    slot.x = slot.cell_x + (slot.cell_w - pw * s_fit) / 2.0
+                    slot.y = slot.cell_y + (slot.cell_h - ph * s_fit) / 2.0
+                elif pw * slot.base_scale > slot.cell_w + 0.5 or ph * slot.base_scale > slot.cell_h + 0.5 or slot.fit_cell:
                     s_fit = min(slot.cell_w / max(pw, 1.0), slot.cell_h / max(ph, 1.0))
                     slot.scale = s_fit
                     slot.x = slot.cell_x + (slot.cell_w - pw * s_fit) / 2.0
@@ -6141,13 +7799,22 @@ class Figure(Canvas):
 
         lines = [it[0] for it in unique_items]
         n_items = len(lines)
-        line_widths = [text_width(line, t_size, self.default_font) for line in lines]
         has_title = bool(title)
-        title_w = text_width(str(title), t_size, self.default_font, bold=True) if has_title else 0.0
+        line_widths, item_row_heights, title_w, title_req_h, any_leg_math = _measure_legend_entries(
+            lines, t_size, self.default_font, title=title if has_title else None
+        )
 
         def measure_cols(c: int) -> tuple[int, float, float]:
             eff_c, _, _, lw, lh, _ = _layout_legend_columns(
-                line_widths, t_size, m_scale, c, title_width=title_w, has_title=has_title
+                line_widths,
+                t_size,
+                m_scale,
+                c,
+                title_width=title_w,
+                has_title=has_title,
+                row_heights=item_row_heights if any_leg_math else None,
+                title_height=title_req_h if any_leg_math else None,
+                has_math=any_leg_math,
             )
             return eff_c, lw, lh
 
@@ -6358,7 +8025,11 @@ class Figure(Canvas):
         font = self.default_font or DEFAULT_FONT
         self.used_fonts.add(font)
         full = f"{prefix} {body}".strip() if (prefix and body) else (prefix or body or "")
-        lines = _wrap_cell(full, max(w, 30.0), csize, font, False)
+        lines = (
+            _wrap_text_math_aware(full, csize, max(w, 30.0), font, False)
+            if has_math_tokens(full)
+            else _wrap_cell(full, max(w, 30.0), csize, font, False)
+        )
         gap = 0.45 * csize
         cap_h = len(lines) * 1.25 * csize + gap
         box_h = max(h - cap_h, 20.0)
@@ -6370,25 +8041,21 @@ class Figure(Canvas):
         """Return resolved reference text (e.g. ``'Figure 1'``) or a forward ``'{ref:label}'`` token."""
         return self._refBook().ref_token_or_text(label)
 
-    def subplot(self, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, x_range: Point | Literal["auto"] | None = "auto", y_range: Point | Literal["auto"] | None = "auto", origin: Point | Literal["auto"] | None = "auto", margins: Point | Literal["auto"] | None = "auto", style: PlotStyle | None = None, font: FontInput | None = None, extra_margins: Sequence[Number] = (0, 0, 0, 0), xformat: Any = None, yformat: Any = None, tooltips: bool | None = None, caption: str | None = None, label: str | None = None, numbered: bool | None = None) -> Plot:
+    def subplot(self, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, x_range: Point | Literal["auto"] | None = "auto", y_range: Point | Literal["auto"] | None = "auto", origin: Point | Literal["auto"] | None = "auto", margins: Point | Literal["auto"] | None = "auto", style: PlotStyle | None = None, font: FontInput | None = None, extra_margins: Sequence[Number] = (0, 0, 0, 0), xformat: Any = None, yformat: Any = None, xscale: AxisScale = "linear", yscale: AxisScale = "linear", xbase: Number = 10, ybase: Number = 10, tooltips: bool | None = None, caption: str | None = None, label: str | None = None, numbered: bool | None = None) -> Plot:
         """Create a :class:`Plot` occupying the given grid cell(s) and return it.
 
         ``row``/``col`` are zero-based. ``origin``/``margins`` are in the
-        subplot's local coordinates (see :class:`Plot`). ``caption`` draws a
-        centered caption strip beneath the plot; ``label`` registers it for
+        subplot's local coordinates (see :class:`Plot`). ``xscale``/``yscale``
+        select ``"linear"`` or ``"log"`` scaling. ``caption`` draws a centered
+        caption strip beneath the plot; ``label`` registers it for
         ``{ref:label}`` cross-references; ``numbered`` controls automatic
         ``Figure N:`` numbering.
-
-        Spans must remain inside the grid (``IndexError`` otherwise).
-        Nonpositive spans or occupied cells raise ``ValueError``. Font,
-        arrow-style and executable defaults are inherited at creation. Later
-        drawing on the returned Plot is reflected in subsequent figure saves.
         """
         x, y, w, h, cells = self._claimCellsWithCaption(row, col, rowspan, colspan, caption, label, numbered, "figure")
         use_tips = getattr(self, "tooltips", True) if tooltips is None else tooltips
         sub_style = style if style is not None else self.style
         sub_font = resolve_font(font) if font is not None else (sub_style.font if sub_style.font is not None else self.default_font)
-        plot = Plot(h, w, None, None, x_range, y_range, style=sub_style, font=sub_font, extra_margins=extra_margins, xformat=xformat, yformat=yformat, tooltips=use_tips, executables=self.executables)
+        plot = Plot(h, w, None, None, x_range, y_range, style=sub_style, font=sub_font, extra_margins=extra_margins, xformat=xformat, yformat=yformat, xscale=xscale, yscale=yscale, xbase=xbase, ybase=ybase, tooltips=use_tips, executables=self.executables)
         plot.arrow_style = self.arrow_style
         plot._setLayout(origin, margins)  # re-run now that the figure's font is set
         self._attachPanel(plot, x, y, cells)
@@ -6444,14 +8111,9 @@ class Figure(Canvas):
         self._attachPanel(canvas, ox, oy, cells, scale=scale, fit_cell=fit)
         return canvas
 
-    def subplots(self, *, x_range: Point | Literal["auto"] | None = "auto", y_range: Point | Literal["auto"] | None = "auto", style: PlotStyle | None = None) -> list[list[Plot]]:
-        """Fill an empty grid and return a nested list ``axes[row][col]``.
-
-        All plots receive the same ranges and style. Use :meth:`subplot` for
-        mixed ranges or spans. An occupied grid can raise ``ValueError`` after
-        plots have been created in earlier unoccupied cells.
-        """
-        return [[self.subplot(r, c, x_range=x_range, y_range=y_range, style=style) for c in range(self.cols)] for r in range(self.rows)]
+    def subplots(self, *, x_range: Point | Literal["auto"] | None = "auto", y_range: Point | Literal["auto"] | None = "auto", xscale: AxisScale = "linear", yscale: AxisScale = "linear", xbase: Number = 10, ybase: Number = 10, style: PlotStyle | None = None) -> list[list[Plot]]:
+        """Fill an empty grid and return a nested list ``axes[row][col]``."""
+        return [[self.subplot(r, c, x_range=x_range, y_range=y_range, xscale=xscale, yscale=yscale, xbase=xbase, ybase=ybase, style=style) for c in range(self.cols)] for r in range(self.rows)]
 
     @property
     def plots(self) -> list[Plot]:
@@ -6498,7 +8160,22 @@ class Figure(Canvas):
                 lines, prefix, body, csize, ccol, cfont, gap = item.caption_spec
                 if hasattr(self, "slide_style") or item.fit_cell:
                     cap_cx = item.cell_x + item.cell_w / 2.0
-                    cap_y = item.cell_y + item.cell_h + gap
+                    tight_flow = (
+                        hasattr(self, "slide_style")
+                        and isinstance(item.plot, Flow)
+                        and getattr(item.plot, "_tight_in_slide", False)
+                        and getattr(item.plot, "_used_auto_layout", False)
+                    )
+                    sole_in_row = tight_flow and sum(
+                        1 for sl in self._slots if sl.row == item.row and sl.rowspan == item.rowspan and sl.caption_spec is not None
+                    ) == 1
+                    if sole_in_row:
+                        cap_y = min(
+                            item.cell_y + item.cell_h + gap,
+                            item.y + float(item.plot.height) * item.scale + gap + 2.0,
+                        )
+                    else:
+                        cap_y = item.cell_y + item.cell_h + gap
                 else:
                     eff_w = max(float(item.plot.width) * item.scale, item.cell_w)
                     eff_h = max(float(item.plot.height) * item.scale, item.cell_h)
@@ -6758,6 +8435,9 @@ class Flow(Canvas):
         self._top_shift_y: float = 0.0
         self._parent_figure: Figure | None = None
         self._static_bounds: list[tuple[float, float, float, float]] = []
+        self._static_edge_segs: list[tuple[Point, Point]] = []
+        self._static_label_boxes: list[tuple[float, float, float, float]] = []
+        self._pair_edge_curvatures: dict[tuple[str, str], list[tuple[str, str, float]]] = {}
         self._elbow_records: list[dict[str, Any]] = []
 
     def _defaultEdgeTextSize(self) -> float:
@@ -6830,14 +8510,14 @@ class Flow(Canvas):
         if fixed_inner_w is not None:
             limit = max(18.0, float(fixed_inner_w))
             raw_lines = [str(t) for t in label] if isinstance(label, (list, tuple)) else str(label).split("\n")
-            if all(text_width(ln, size, font, bold, italic) <= limit + 0.5 for ln in raw_lines):
+            if all(_measure_text_width(ln, size, font, bold, italic) <= limit + 0.5 for ln in raw_lines):
                 return label
             out_lines: list[str] = []
             for ln in raw_lines:
-                if text_width(ln, size, font, bold, italic) <= limit + 0.5:
+                if _measure_text_width(ln, size, font, bold, italic) <= limit + 0.5:
                     out_lines.append(ln)
                 else:
-                    out_lines.extend(wrap_text(ln, size, limit, font, bold, italic))
+                    out_lines.extend(_wrap_text_math_aware(ln, size, limit, font, bold, italic))
             return out_lines
 
         if auto_max_w is not None and auto_max_w > 0:
@@ -6846,32 +8526,30 @@ class Flow(Canvas):
                 if not force_multiline:
                     return label
                 raw_lines = [str(t) for t in label] if isinstance(label, (list, tuple)) else str(label).split("\n")
-                if all(text_width(ln, size, font, bold, italic) <= limit + 0.5 for ln in raw_lines):
+                if all(_measure_text_width(ln, size, font, bold, italic) <= limit + 0.5 for ln in raw_lines):
                     return label
                 out_multi: list[str] = []
                 for ln in raw_lines:
-                    if text_width(ln, size, font, bold, italic) <= limit + 0.5:
+                    if _measure_text_width(ln, size, font, bold, italic) <= limit + 0.5:
                         out_multi.append(ln)
                     else:
-                        out_multi.extend(wrap_text(ln, size, limit, font, bold, italic))
+                        out_multi.extend(_wrap_text_math_aware(ln, size, limit, font, bold, italic))
                 return out_multi
 
             s_lbl = str(label)
-            raw_w = text_width(s_lbl, size, font, bold, italic)
+            raw_w = _measure_text_width(s_lbl, size, font, bold, italic)
             if raw_w <= limit + 0.5:
                 return label
-            init_lines = wrap_text(s_lbl, size, limit, font, bold, italic)
+            init_lines = _wrap_text_math_aware(s_lbl, size, limit, font, bold, italic)
             k = len(init_lines)
             if k <= 1:
                 return label
-            words = s_lbl.split()
-            min_word_w = max((text_width(w, size, font, bold, italic) for w in words), default=24.0)
-            lo = max(min_word_w, raw_w / k)
+            lo = max(24.0, raw_w / k)
             hi = limit
             best = init_lines
             for _ in range(9):
                 mid = 0.5 * (lo + hi)
-                cand = wrap_text(s_lbl, size, mid, font, bold, italic)
+                cand = _wrap_text_math_aware(s_lbl, size, mid, font, bold, italic)
                 if len(cand) <= k:
                     best = cand
                     hi = mid
@@ -6893,9 +8571,14 @@ class Flow(Canvas):
             font = self.default_font
             bold, italic = is_bold(None), is_italic(text_style)
             lines = self._textLines(label, size, font, bold, italic, None)
-            line_widths = [text_width(line, size, font, bold, italic) for line in lines]
-            text_w = max(line_widths, default=0.0)
-            text_h = len(lines) * 1.2 * size
+            if any(("$" in ln or "\\(" in ln or "\\[" in ln) and has_math_tokens(ln) for ln in lines):
+                metrics = [_measure_line_metrics(ln, size, font, bold, italic) for ln in lines]
+                text_w = max((m[0] for m in metrics), default=0.0)
+                text_h = sum(max(1.2 * size, m[1] + m[2] + 0.22 * size) for m in metrics)
+            else:
+                line_widths = [text_width(line, size, font, bold, italic) for line in lines]
+                text_w = max(line_widths, default=0.0)
+                text_h = len(lines) * 1.2 * size
         pad_x = 0.6 * size
         pad_y = 0.4 * size
         return text_h + 2 * pad_y, text_w + 2 * pad_x, text_h, text_w
@@ -6921,6 +8604,11 @@ class Flow(Canvas):
         font = self.default_font
         bold, italic = is_bold(None), is_italic(text_style)
         lines = self._textLines(label, size, font, bold, italic, None)
+        if any(("$" in ln or "\\(" in ln or "\\[" in ln) and has_math_tokens(ln) for ln in lines):
+            metrics = [_measure_line_metrics(ln, size, font, bold, italic) for ln in lines]
+            w = max((m[0] for m in metrics), default=0.0)
+            h = sum(max(1.2 * size, m[1] + m[2] + 0.18 * size) for m in metrics)
+            return (w, h)
         w = max((text_width(line, size, font, bold, italic) for line in lines), default=0.0)
         h = len(lines) * 1.2 * size
         return (w, h)
@@ -7027,7 +8715,9 @@ class Flow(Canvas):
         old_w, old_h = float(self.width), float(self.height)
         old_dx, old_dy = self._left_shift_x, self._top_shift_y
 
-        if self._auto_width:
+        tight_slide = bool(getattr(self, "_tight_in_slide", False) and getattr(self, "_used_auto_layout", False))
+
+        if self._auto_width or tight_slide:
             dx = round(pad - min_x, 2)
             new_w: Number = round(max(40.0, (max_x - min_x) + 2.0 * pad), 2)
         elif self.auto_bounds:
@@ -7040,7 +8730,7 @@ class Flow(Canvas):
             dx = 0.0
             new_w = self._base_width
 
-        if self._auto_height:
+        if self._auto_height or tight_slide:
             dy = round(pad - min_y, 2)
             new_h: Number = round(max(40.0, (max_y - min_y) + 2.0 * pad), 2)
         elif self.auto_bounds:
@@ -7294,7 +8984,17 @@ class Flow(Canvas):
                 raw_d1, raw_d2 = shape_tup[1], shape_tup[2]
                 angle = shape_tup[3] if len(shape_tup) >= 4 else 60
             angle *= np.pi / 180
-            if self._isAutoDim(raw_d1) or self._isAutoDim(raw_d2):
+            if self._isAutoDim(raw_d1) and self._isAutoDim(raw_d2):
+                label = self._wrapNodeLabel(label, text_size, text_style, auto_max_w=auto_wrap_w, latex=latex)
+                box_h, box_w, _, _ = self._nodeTextBox(label, text_size, text_style, latex)
+                h_p = float(box_h)
+                v_p = float(box_w) / 2.0
+                u_p = v_p + 0.28 * h_p
+                d1 = float(math.hypot(2.0 * u_p, h_p))
+                d2 = float(math.hypot(2.0 * v_p, h_p))
+                cos_a = max(-0.9999, min(0.9999, (4.0 * u_p * v_p - h_p * h_p) / max(d1 * d2, 1e-9)))
+                angle = math.acos(cos_a)
+            elif self._isAutoDim(raw_d1) or self._isAutoDim(raw_d2):
                 label = self._wrapNodeLabel(label, text_size, text_style, auto_max_w=auto_wrap_w, latex=latex)
                 box_h, box_w, _, _ = self._nodeTextBox(label, text_size, text_style, latex)
                 u_d1, u_d2 = 4.0 / 3.0, 1.0
@@ -7323,7 +9023,7 @@ class Flow(Canvas):
             p2 = (x + v, y + h / 2)
             p3 = (x - u, y + h / 2)
             p4 = (x - v, y - h / 2)
-            self.nodes[id] = {'points': [p1, p2, p3, p4], 'x': x, 'y': y, 'h': h, 'w': u + v, 'label': label, 'type': 'parallelogram'}
+            self.nodes[id] = {'points': [p1, p2, p3, p4], 'x': x, 'y': y, 'h': h, 'w': 2 * max(u, v), 'label': label, 'type': 'parallelogram'}
             self.addPolygon(self.nodes[id]['points'], color=color, border=border, thickness=thickness, opacity=opacity)
             pxs = [float(pt[0]) for pt in (p1, p2, p3, p4)]
             pys = [float(pt[1]) for pt in (p1, p2, p3, p4)]
@@ -7421,49 +9121,152 @@ class Flow(Canvas):
 
         (x1, y1) = (self.nodes[node1]['x'], self.nodes[node1]['y'])
         (x2, y2) = (self.nodes[node2]['x'], self.nodes[node2]['y'])
-        if curvature == 0:
+        pair_key = (node1, node2) if node1 < node2 else (node2, node1)
+        prior_pair = self._pair_edge_curvatures.setdefault(pair_key, [])
+        eff_curv = float(curvature)
+        if any(abs(eff_curv - pc) < 12.0 for _, _, pc in prior_pair):
+            if abs(eff_curv) > 1e-6 and all(abs(-eff_curv - pc) >= 12.0 for _, _, pc in prior_pair):
+                eff_curv = -eff_curv
+            else:
+                for cand_c in (36.0, -36.0, 64.0, -64.0, 92.0, -92.0):
+                    if all(abs(cand_c - pc) >= 12.0 for _, _, pc in prior_pair):
+                        eff_curv = cand_c
+                        break
+        prior_pair.append((node1, node2, eff_curv))
+
+        if abs(eff_curv) <= 1e-9:
             theta = self._getRot(x1, y1, x2, y2)
             (a1, b1) = self._getIntersectionWithContainer(node1, theta)
             (a2, b2) = self._getIntersectionWithContainer(node2, 180 + theta)
-            before_line = len(self.contents)
-            self.addLine(a1, b1, a2, b2, color, thickness, dashed, eff_directed, opacity, label, text_color, text_size, text_style, arrow_size, latex, arrow_style=arrow_style, label_gap=gap)
-            if label is not None and not latex:
-                self._applyEdgeLabelHalo(before_line)
+            seg_len = float(math.hypot(float(a2) - float(a1), float(b2) - float(b1)))
+            eff_label = self._compactEdgeLabelForSpan(label, seg_len - 8.0, text_size, text_style, latex)
+            prior_segs_snap = list(self._static_edge_segs)
+            self._static_edge_segs.append(((float(a1), float(b1)), (float(a2), float(b2))))
+            self.addLine(a1, b1, a2, b2, color, thickness, dashed, eff_directed, opacity, None, text_color, text_size, text_style, arrow_size, latex, arrow_style=arrow_style, label_gap=gap)
             bx0, by0 = min(float(a1), float(a2)) - pad_s, min(float(b1), float(b2)) - pad_s
             bx1, by1 = max(float(a1), float(a2)) + pad_s, max(float(b1), float(b2)) + pad_s
-            if label is not None:
+            if eff_label is not None:
                 rot = theta if -90 < theta < 90 else theta - 180
                 ux, uy = float(np.sin(np.deg2rad(rot))), float(-np.cos(np.deg2rad(rot)))
                 g_px = float(text_size) * float(gap)
-                lx = (float(a1) + float(a2)) / 2.0 + g_px * ux
-                ly = (float(b1) + float(b2)) / 2.0 + g_px * uy
-                tb = self._flowTextBounds(label, lx, ly, text_size, rotation=rot, anchor="middle", baseline="auto", text_style=text_style, latex=latex)
+                node_boxes = [self._nodeBBox(nid, 3.0) for nid in self.nodes]
+                t_cands = (0.5, 0.34, 0.66, 0.24, 0.76) if seg_len >= 64.0 else (0.5,)
+                best_sl: tuple[float, float, str, tuple[float, float, float, float]] | None = None
+                best_s_score = float("inf")
+                for tf in t_cands:
+                    px_s = float(a1) + tf * (float(a2) - float(a1))
+                    py_s = float(b1) + tf * (float(b2) - float(b1))
+                    for s_mult, b_mode, side_pen in ((1.0, "text-top", 0.0), (-1.0, "hanging", 24.0)):
+                        lx_s = px_s + s_mult * g_px * ux
+                        ly_s = py_s + s_mult * g_px * uy
+                        tb_s = self._flowTextBounds(
+                            eff_label, lx_s, ly_s, text_size, rotation=rot, anchor="middle",
+                            baseline="auto" if b_mode == "text-top" else b_mode, text_style=text_style, latex=latex
+                        )
+                        pad_tb = (tb_s[0] - 2.0, tb_s[1] - 1.5, tb_s[2] + 2.0, tb_s[3] + 1.5)
+                        sc_s = side_pen + 34.0 * abs(tf - 0.5)
+                        for plb in self._static_label_boxes:
+                            ov_l = self._boxOverlapArea(pad_tb, plb)
+                            if ov_l > 0.0:
+                                sc_s += 9000.0 + 25.0 * ov_l
+                        for nb in node_boxes:
+                            ov_n = self._boxOverlapArea(pad_tb, nb)
+                            if ov_n > 0.0:
+                                sc_s += 2800.0 + 14.0 * ov_n
+                        for qa, qb in prior_segs_snap:
+                            if self._segHitsBox(qa, qb, tb_s):
+                                sc_s += 650.0
+                        if sc_s < best_s_score:
+                            best_s_score = sc_s
+                            best_sl = (lx_s, ly_s, b_mode, tb_s)
+                assert best_sl is not None
+                lx, ly, b_mode, tb = best_sl
+                lbl_idx = len(self.contents)
+                if latex:
+                    self.addLaTeX(eff_label, lx, ly, scale=text_size / 16, rot=rot, baseline=b_mode, anchor="middle", color=text_color)
+                else:
+                    self.addText(eff_label, lx, ly, text_color, rot, "auto" if b_mode == "text-top" else b_mode, "middle", text_size, text_style)
+                    self._applyEdgeLabelHalo(lbl_idx)
+                self._static_label_boxes.append(tb)
                 bx0, by0, bx1, by1 = min(bx0, tb[0]), min(by0, tb[1]), max(bx1, tb[2]), max(by1, tb[3])
             hit_el = f'<line x1="{a1:.2f}" y1="{b1:.2f}" x2="{a2:.2f}" y2="{b2:.2f}" stroke="#000000" stroke-opacity="0" stroke-width="{hit_w:.1f}" fill="none"/>'
         else:
-            (cx, cy) = self._getControlPoint(x1, y1, x2, y2, curvature)
+            (cx, cy) = self._getControlPoint(x1, y1, x2, y2, eff_curv)
             (a1, b1) = self._getIntersectionWithContainer(node1, self._getRot(x1, y1, cx, cy))
             (a2, b2) = self._getIntersectionWithContainer(node2, self._getRot(x2, y2, cx, cy))
+            prior_segs_snap = list(self._static_edge_segs)
+            n_chords = 6
+            prev_qp = (float(a1), float(b1))
+            for k_c in range(1, n_chords + 1):
+                tc = k_c / n_chords
+                mtc = 1.0 - tc
+                qpx = mtc * mtc * float(a1) + 2.0 * mtc * tc * float(cx) + tc * tc * float(a2)
+                qpy = mtc * mtc * float(b1) + 2.0 * mtc * tc * float(cy) + tc * tc * float(b2)
+                self._static_edge_segs.append((prev_qp, (qpx, qpy)))
+                prev_qp = (qpx, qpy)
             self._strokeSegments([[(a1, b1), (cx, cy), (a2, b2)]], color, thickness, False, 'none', opacity, eff_directed, dashed, arrow_size, arrow_style)
             qb0, qb1, qb2, qb3 = self._quadBounds((a1, b1), (cx, cy), (a2, b2))
             bx0, by0, bx1, by1 = qb0 - pad_s, qb1 - pad_s, qb2 + pad_s, qb3 + pad_s
             if label is not None:
                 nx, ny = self._perpUnit(a1, b1, a2, b2)
                 offset = (cx - (a1 + a2) / 2) * nx + (cy - (b1 + b2) / 2) * ny
-                lbl_idx = len(self.contents)
-                self._curvedLabel(a1, b1, a2, b2, offset, label, text_color, text_size, text_style, latex, gap)
-                if not latex:
-                    self._applyEdgeLabelHalo(lbl_idx)
-                side = 1.0 if offset > 0 else -1.0
-                ox, oy = side * float(nx), side * float(ny)
-                alpha = self._getRot(a1, b1, a2, b2)
-                rot = alpha if -90 < alpha < 90 else alpha - 180
-                ux, uy = float(np.sin(np.deg2rad(rot))), float(-np.cos(np.deg2rad(rot)))
-                b_mode = "text-top" if ox * ux + oy * uy > 0 else "hanging"
+                out_side = 1.0 if offset >= 0 else -1.0
                 extra = float(text_size) * float(gap)
-                lx = (float(a1) + float(a2)) / 2.0 + float(nx) * float(offset) / 2.0 + ox * extra
-                ly = (float(b1) + float(b2)) / 2.0 + float(ny) * float(offset) / 2.0 + oy * extra
-                tb = self._flowTextBounds(label, lx, ly, text_size, rotation=rot, anchor="middle", baseline=b_mode, text_style=text_style, latex=latex)
+                node_boxes = [self._nodeBBox(nid, 3.0) for nid in self.nodes]
+                best_cl: tuple[float, float, float, str, tuple[float, float, float, float]] | None = None
+                best_c_score = float("inf")
+                for t_param in (0.5, 0.30, 0.70, 0.22, 0.78):
+                    mt = 1.0 - t_param
+                    bx_t = mt * mt * float(a1) + 2.0 * mt * t_param * float(cx) + t_param * t_param * float(a2)
+                    by_t = mt * mt * float(b1) + 2.0 * mt * t_param * float(cy) + t_param * t_param * float(b2)
+                    tx_d = 2.0 * mt * (float(cx) - float(a1)) + 2.0 * t_param * (float(a2) - float(cx))
+                    ty_d = 2.0 * mt * (float(cy) - float(b1)) + 2.0 * t_param * (float(b2) - float(cy))
+                    t_len = math.hypot(tx_d, ty_d)
+                    if t_len < 1e-6:
+                        alpha_t = self._getRot(a1, b1, a2, b2)
+                        pnx, pny = float(nx), float(ny)
+                    else:
+                        alpha_t = math.degrees(math.atan2(ty_d, tx_d))
+                        # Unit normal aligned with chord _perpUnit direction
+                        cand_nx, cand_ny = ty_d / t_len, -tx_d / t_len
+                        if cand_nx * float(nx) + cand_ny * float(ny) < 0:
+                            cand_nx, cand_ny = -cand_nx, -cand_ny
+                        pnx, pny = cand_nx, cand_ny
+                    rot_t = alpha_t if -90 < alpha_t < 90 else (alpha_t - 180 if alpha_t >= 90 else alpha_t + 180)
+                    ux, uy = float(np.sin(np.deg2rad(rot_t))), float(-np.cos(np.deg2rad(rot_t)))
+                    for s_mult, side_pen in ((out_side, 0.0), (-out_side, 95.0)):
+                        ox, oy = s_mult * pnx, s_mult * pny
+                        b_mode = "text-top" if ox * ux + oy * uy > 0 else "hanging"
+                        lx_c = bx_t + ox * extra
+                        ly_c = by_t + oy * extra
+                        tb_c = self._flowTextBounds(
+                            label, lx_c, ly_c, text_size, rotation=rot_t, anchor="middle", baseline=b_mode, text_style=text_style, latex=latex
+                        )
+                        pad_tb = (tb_c[0] - 2.0, tb_c[1] - 1.5, tb_c[2] + 2.0, tb_c[3] + 1.5)
+                        sc_c = side_pen + 38.0 * abs(t_param - 0.5)
+                        for plb in self._static_label_boxes:
+                            ov_l = self._boxOverlapArea(pad_tb, plb)
+                            if ov_l > 0.0:
+                                sc_c += 9000.0 + 25.0 * ov_l
+                        for nb in node_boxes:
+                            ov_n = self._boxOverlapArea(pad_tb, nb)
+                            if ov_n > 0.0:
+                                sc_c += 2800.0 + 14.0 * ov_n
+                        for qa, qb in prior_segs_snap:
+                            if self._segHitsBox(qa, qb, tb_c):
+                                sc_c += 650.0
+                        if sc_c < best_c_score:
+                            best_c_score = sc_c
+                            best_cl = (lx_c, ly_c, rot_t, b_mode, tb_c)
+                assert best_cl is not None
+                lx, ly, rot, b_mode, tb = best_cl
+                lbl_idx = len(self.contents)
+                if latex:
+                    self.addLaTeX(label, lx, ly, scale=(text_size) / 16, rot=rot, baseline=b_mode, anchor="middle", color=text_color)
+                else:
+                    self.addText(label, lx, ly, text_color, rot, "auto" if b_mode == "text-top" else b_mode, "middle", text_size, text_style)
+                    self._applyEdgeLabelHalo(lbl_idx)
+                self._static_label_boxes.append(tb)
                 bx0, by0, bx1, by1 = min(bx0, tb[0]), min(by0, tb[1]), max(bx1, tb[2]), max(by1, tb[3])
             hit_el = f'<path d="M{a1:.2f} {b1:.2f} Q{cx:.2f} {cy:.2f} {a2:.2f} {b2:.2f}" stroke="#000000" stroke-opacity="0" stroke-width="{hit_w:.1f}" fill="none"/>'
         self._wrapFlowTooltip(start_idx, tooltip, default_header=label, latex_header=latex, accent_color=color, hit_element=hit_el)
@@ -7515,6 +9318,7 @@ class Flow(Canvas):
                 self.addText(label, lx, ly, text_color, baseline=baseline, anchor=anchor, size=text_size, style=text_style)
                 self._applyEdgeLabelHalo(lbl_idx)
             tb = self._flowTextBounds(label, float(lx), float(ly), text_size, anchor=anchor, baseline=baseline, text_style=text_style, latex=latex)
+            self._static_label_boxes.append(tb)
             bx0, by0, bx1, by1 = min(bx0, tb[0]), min(by0, tb[1]), max(bx1, tb[2]), max(by1, tb[3])
         hit_w = max(12.0, float(thickness) + 8.0)
         hit_el = f'<path d="M{p1[0]:.2f} {p1[1]:.2f} C{c1[0]:.2f} {c1[1]:.2f} {c2[0]:.2f} {c2[1]:.2f} {p2[0]:.2f} {p2[1]:.2f}" stroke="#000000" stroke-opacity="0" stroke-width="{hit_w:.1f}" fill="none"/>'
@@ -7542,28 +9346,61 @@ class Flow(Canvas):
         """Return an outline attachment point spread cleanly across ``port`` when shared by multiple edges."""
         if slot_count <= 1:
             return self.getPort(node_id, port)  # type: ignore[arg-type]
-        max_span = min(0.56, 0.22 * (slot_count - 1))
-        frac = -max_span + (2.0 * max_span) * (slot_idx / (slot_count - 1))
         node = self.nodes[node_id]
         ntype = node['type']
         px, py = self.getPort(node_id, port)  # type: ignore[arg-type]
+
+        # Semicircular caps of a stadium node: place slots directly along the circular arc!
+        if ntype == 'stadium':
+            h_s, w_s = float(node['h']), float(node['w'])
+            cx_s, cy_s = float(node['x']), float(node['y'])
+            if port in ('E', 'W') and w_s >= h_s - 1e-6:
+                r_cap = 0.5 * h_s
+                span_y = min(0.66 * r_cap, max(5.5 * (slot_count - 1), 0.32 * (slot_count - 1) * r_cap))
+                frac = -1.0 + 2.0 * (slot_idx / (slot_count - 1))
+                dy = frac * span_y
+                dx_cap = (0.5 * w_s - r_cap) + math.sqrt(max(r_cap * r_cap - dy * dy, 0.0))
+                sgn = 1.0 if port == 'E' else -1.0
+                return (cx_s + sgn * dx_cap, cy_s + dy)
+            if port in ('N', 'S') and h_s > w_s + 1e-6:
+                r_cap = 0.5 * w_s
+                span_x = min(0.66 * r_cap, max(5.5 * (slot_count - 1), 0.32 * (slot_count - 1) * r_cap))
+                frac = -1.0 + 2.0 * (slot_idx / (slot_count - 1))
+                dx = frac * span_x
+                dy_cap = (0.5 * h_s - r_cap) + math.sqrt(max(r_cap * r_cap - dx * dx, 0.0))
+                sgn = 1.0 if port == 'S' else -1.0
+                return (cx_s + dx, cy_s + sgn * dy_cap)
+
         if ntype in ('rectangle', 'stadium'):
             rx = float(node.get('rx', 0.0))
+            flat_half = (
+                max(5.5, float(node['h']) / 2.0 - 0.80 * rx)
+                if port in ('E', 'W')
+                else max(5.5, float(node['w']) / 2.0 - 0.80 * rx)
+            )
+            min_half_need = min(0.82 * flat_half, 5.2 * (slot_count - 1))
+            span_px = max(min_half_need, min(0.72, 0.28 * (slot_count - 1)) * flat_half)
+            frac = -1.0 + 2.0 * (slot_idx / (slot_count - 1))
             if port in ('E', 'W'):
-                flat_half = max(4.0, float(node['h']) / 2.0 - 0.85 * rx)
-                return (px, py + frac * flat_half)
-            flat_half = max(4.0, float(node['w']) / 2.0 - 0.85 * rx)
-            return (px + frac * flat_half, py)
-        # Curved or skew shapes: spread ray angle slightly so point stays strictly on the outline.
+                return (px, py + frac * span_px)
+            return (px + frac * span_px, py)
+
+        # Curved or skew shapes: adapt angular spread to node radius/width so small circles separate >= 11px
+        # while large circles/ellipses stay neatly clustered near the cardinal pole.
+        face_span = float(node['h']) if port in ('E', 'W') else float(node['w'])
+        eff_r = max(6.0, 0.5 * face_span)
+        target_half_px = min(0.68 * eff_r, max(5.8 * (slot_count - 1), 0.22 * (slot_count - 1) * eff_r))
+        half_deg = min(40.0, max(10.5 * min(slot_count - 1, 3), math.degrees(math.asin(min(0.92, target_half_px / eff_r)))))
+        frac = -1.0 + 2.0 * (slot_idx / (slot_count - 1))
         base_ang = float(self._PORT_ANGLES[port])
         if port == 'E':
-            ang = base_ang + 24.0 * frac
+            ang = base_ang + half_deg * frac
         elif port == 'W':
-            ang = base_ang - 24.0 * frac
+            ang = base_ang - half_deg * frac
         elif port == 'S':
-            ang = base_ang - 24.0 * frac
+            ang = base_ang - half_deg * frac
         else:  # 'N'
-            ang = base_ang + 24.0 * frac
+            ang = base_ang + half_deg * frac
         ix, iy = self._getIntersectionWithContainer(node_id, ang)
         return (float(ix), float(iy))
 
@@ -7571,6 +9408,8 @@ class Flow(Canvas):
         """Choose facing cardinal ports along the dominant center displacement."""
         dx = self.nodes[node2]['x'] - self.nodes[node1]['x']
         dy = self.nodes[node2]['y'] - self.nodes[node1]['y']
+        if dx < 0 and abs(dy) >= 0.5 * abs(dx):
+            return ('S', 'N') if dy >= 0 else ('N', 'S')
         if abs(dx) >= abs(dy):
             return ('E', 'W') if dx >= 0 else ('W', 'E')
         return ('S', 'N') if dy >= 0 else ('N', 'S')
@@ -7645,9 +9484,37 @@ class Flow(Canvas):
             return max(0.0, ov)
         return 0.0
 
+    def _compactEdgeLabelForSpan(
+        self,
+        label: Any | None,
+        avail_w: float,
+        text_size: Number,
+        text_style: str | None = None,
+        latex: bool = False,
+    ) -> Any | None:
+        """Balanced-wrap a multi-word single-line edge label onto 2 lines when wider than ``avail_w``."""
+        if label is None or latex or not isinstance(label, str) or "\n" in label:
+            return label
+        s_lbl = label.strip()
+        if " " not in s_lbl or avail_w <= 20.0:
+            return label
+        lw, _ = self._measureEdgeLabelSpan(s_lbl, text_size, text_style, False)
+        if lw <= avail_w + 2.0:
+            return label
+        font = self.default_font
+        size = float(text_size)
+        bold, italic = is_bold(None), is_italic(text_style)
+        target_w = max(avail_w, 0.54 * lw)
+        wrapped = _wrap_text_math_aware(s_lbl, size, target_w, font, bold, italic)
+        if 2 <= len(wrapped) <= 2:
+            new_w = max(_measure_text_width(ln, size, font, bold, italic) for ln in wrapped)
+            if new_w < lw * 0.82:
+                return "\n".join(wrapped)
+        return label
+
     def _priorElbowSegments(self, exclude_idx: int | None = None) -> list[tuple[Point, Point]]:
-        """Collect routed segments from earlier elbow edges for parallel-channel separation."""
-        segs: list[tuple[Point, Point]] = []
+        """Collect routed segments from static edges and earlier elbow edges for channel separation."""
+        segs: list[tuple[Point, Point]] = list(self._static_edge_segs)
         for rec in self._elbow_records:
             if exclude_idx is not None and rec.get("idx") == exclude_idx:
                 continue
@@ -7684,6 +9551,70 @@ class Flow(Canvas):
                         return True
         return False
 
+    @staticmethod
+    def _countRouteCrossings(
+        points: Sequence[Point],
+        prior_segs: Sequence[tuple[Point, Point]],
+    ) -> int:
+        """Count perpendicular interior crossings between axis-aligned ``points`` segments and ``prior_segs``."""
+        if len(points) < 2 or not prior_segs:
+            return 0
+        crossings = 0
+        for pa, pb in zip(points[:-1], points[1:]):
+            ax0, ay0 = float(pa[0]), float(pa[1])
+            ax1, ay1 = float(pb[0]), float(pb[1])
+            a_horiz = abs(ay0 - ay1) < 1e-5
+            a_vert = abs(ax0 - ax1) < 1e-5
+            if not (a_horiz or a_vert):
+                continue
+            for qa, qb in prior_segs:
+                bx0, by0 = float(qa[0]), float(qa[1])
+                bx1, by1 = float(qb[0]), float(qb[1])
+                if a_horiz and abs(bx0 - bx1) < 1e-5:
+                    x_lo, x_hi = min(ax0, ax1), max(ax0, ax1)
+                    y_lo, y_hi = min(by0, by1), max(by0, by1)
+                    if (x_lo + 1.5 < bx0 < x_hi - 1.5) and (y_lo + 1.5 < ay0 < y_hi - 1.5):
+                        crossings += 1
+                elif a_vert and abs(by0 - by1) < 1e-5:
+                    x_lo, x_hi = min(bx0, bx1), max(bx0, bx1)
+                    y_lo, y_hi = min(ay0, ay1), max(ay0, ay1)
+                    if (x_lo + 1.5 < ax0 < x_hi - 1.5) and (y_lo + 1.5 < by0 < y_hi - 1.5):
+                        crossings += 1
+        return crossings
+
+    def _priorSegmentsForPortPair(
+        self,
+        node1: str,
+        fp: str,
+        node2: str,
+        tp: str,
+        exclude_idx: int | None = None,
+    ) -> tuple[list[tuple[Point, Point]], int]:
+        """Return ``(prior_segs_excluding_shared_face_stubs, shared_face_count)`` for candidate evaluation."""
+        segs: list[tuple[Point, Point]] = list(self._static_edge_segs)
+        shared = 0
+        for rec in self._elbow_records:
+            if exclude_idx is not None and rec.get("idx") == exclude_idx:
+                continue
+            r_segs = list(rec.get("segments", ()))
+            if not r_segs:
+                continue
+            if rec.get("auto_ports", False):
+                drop_first = (rec["node1"], rec["from_port"]) in ((node1, fp), (node2, tp))
+                drop_last = (rec["node2"], rec["to_port"]) in ((node1, fp), (node2, tp))
+                if drop_first:
+                    shared += 1
+                if drop_last:
+                    shared += 1
+                if drop_first and drop_last:
+                    r_segs = r_segs[1:-1] if len(r_segs) > 2 else []
+                elif drop_first:
+                    r_segs = r_segs[1:]
+                elif drop_last:
+                    r_segs = r_segs[:-1]
+            segs.extend(r_segs)
+        return segs, shared
+
     def _chooseElbowPorts(
         self,
         node1: str,
@@ -7692,47 +9623,102 @@ class Flow(Canvas):
         to_port: Port | None,
         stub: Number,
         exclude_idx: int | None = None,
+        *,
+        label: Any | None = None,
+        text_size: Number | None = None,
     ) -> tuple[str, str]:
-        """Select clean exit/entry ports, switching around intervening obstacle nodes when omitted."""
+        """Select clean exit/entry ports, switching around intervening nodes or occupied forward corridors."""
         auto1, auto2 = self._autoPorts(node1, node2)
         f0 = (from_port or auto1).upper()
         t0 = (to_port or auto2).upper()
         if from_port is not None and to_port is not None:
             return (f0, t0)
 
+        dx = float(self.nodes[node2]['x']) - float(self.nodes[node1]['x'])
+        dy = float(self.nodes[node2]['y']) - float(self.nodes[node1]['y'])
         clearance = max(8.0, 0.45 * float(stub))
         prior = self._priorElbowSegments(exclude_idx)
         p1_0, p2_0 = self.getPort(node1, f0), self.getPort(node2, t0)  # type: ignore[arg-type]
         pts0 = self._routeOrthogonal(p1_0, self._PORT_DIRS[f0], p2_0, self._PORT_DIRS[t0], stub)
-        # Keep standard facing ports whenever the direct route is free of other nodes!
-        if not self._routeHitsObstacles(pts0, node1, node2, clearance, ()):
+
+        # Backward horizontal feedback edge in the same row: avoid squeezing into a narrow inter-node gap
+        # when a forward edge already uses that gap or when the backward label is wider than the gap.
+        same_row_backward_tight = False
+        if (
+            from_port is None
+            and to_port is None
+            and dx < -1e-3
+            and abs(dy) <= 0.65 * (float(self.nodes[node1]['h']) + float(self.nodes[node2]['h']))
+        ):
+            clear_gap = float(p1_0[0]) - float(p2_0[0])
+            if clear_gap < 2.2 * float(stub):
+                same_row_backward_tight = True
+            elif label is not None:
+                etsz = self._defaultEdgeTextSize() if text_size is None else float(text_size)
+                lw, _ = self._measureEdgeLabelSpan(label, etsz, None, False)
+                if lw > clear_gap - 6.0:
+                    same_row_backward_tight = True
+
+        # Keep standard facing ports whenever the direct route is free of other nodes, trunks, and crossings!
+        if (
+            not same_row_backward_tight
+            and not self._routeHitsObstacles(pts0, node1, node2, clearance, prior)
+            and self._countRouteCrossings(pts0, prior) == 0
+        ):
             return (f0, t0)
 
-        dx = float(self.nodes[node2]['x']) - float(self.nodes[node1]['x'])
-        dy = float(self.nodes[node2]['y']) - float(self.nodes[node1]['y'])
         if from_port is not None:
             cands = [(f0, tp) for tp in ('W', 'E', 'N', 'S') if (f0, tp) != (f0, t0)]
             cands.insert(0, (f0, t0))
         elif to_port is not None:
             cands = [(fp, t0) for fp in ('E', 'W', 'S', 'N') if (fp, t0) != (f0, t0)]
             cands.insert(0, (f0, t0))
+        elif abs(dx) > 18.0 and abs(dy) > 18.0:
+            v_out, v_in = ('S', 'N') if dy > 0 else ('N', 'S')
+            h_out, h_in = ('E', 'W') if dx > 0 else ('W', 'E')
+            if abs(dy) >= abs(dx):
+                cands = [(v_out, v_in), (v_out, h_in), (h_out, v_in), (h_out, h_in)]
+            else:
+                cands = [(v_out, v_in), (v_out, h_in), (h_out, h_in), (h_out, v_in)]
+            cands.extend([(v_out, v_out), (v_in, v_in), (h_out, h_out), (h_in, h_in), (v_in, h_out), (h_in, v_out)])
         elif abs(dx) >= abs(dy):
             if dx < 0:
-                cands = [('S', 'S'), ('N', 'N'), (f0, t0), ('S', 'W'), ('N', 'W')]
+                cands = [('S', 'S'), ('N', 'N'), (f0, t0), ('S', 'E'), ('N', 'E')]
             else:
                 cands = [('N', 'N'), ('S', 'S'), (f0, t0), ('N', 'W'), ('S', 'W')]
         else:
-            cands = [('E', 'E'), ('W', 'W'), (f0, t0), ('E', 'N'), ('W', 'N')]
+            v_in = 'N' if dy > 0 else 'S'
+            cands = [('E', 'E'), ('W', 'W'), (f0, t0), ('E', v_in), ('W', v_in)]
 
-        best_pair = cands[0]
+        seen_cands: set[tuple[str, str]] = set()
+        dedup_cands: list[tuple[str, str]] = []
+        for pair in cands:
+            if pair not in seen_cands:
+                seen_cands.add(pair)
+                dedup_cands.append(pair)
+
+        best_pair = dedup_cands[0]
         best_cost = float("inf")
-        for idx_c, (fp, tp) in enumerate(cands):
+        for idx_c, (fp, tp) in enumerate(dedup_cands):
             pa, pb = self.getPort(node1, fp), self.getPort(node2, tp)  # type: ignore[arg-type]
-            pts = self._routeWithObstacles(node1, pa, fp, node2, pb, tp, stub, prior)
-            hits = self._routeHitsObstacles(pts, node1, node2, clearance * 0.7, ())
+            prior_trunks, shared_faces = self._priorSegmentsForPortPair(node1, fp, node2, tp, exclude_idx)
+            pts = self._routeWithObstacles(node1, pa, fp, node2, pb, tp, stub, prior_trunks)
+            hits_node = self._routeHitsObstacles(pts, node1, node2, clearance * 0.7, ())
+            hits_prior = self._routeHitsObstacles(pts, node1, node2, clearance * 0.4, prior_trunks)
+            crossings = self._countRouteCrossings(pts, prior_trunks)
             plen = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts[:-1], pts[1:]))
             bends = max(0, len(pts) - 2)
-            cost = (1e6 if hits else 0.0) + 45.0 * bends + 0.35 * plen + 25.0 * idx_c
+            tight_pen = 350.0 if (same_row_backward_tight and (fp, tp) == (f0, t0)) else 0.0
+            cost = (
+                (1e6 if hits_node else 0.0)
+                + (800.0 if hits_prior else 0.0)
+                + 180.0 * crossings
+                + 55.0 * shared_faces
+                + tight_pen
+                + 45.0 * bends
+                + 0.35 * plen
+                + 22.0 * idx_c
+            )
             if cost < best_cost:
                 best_cost = cost
                 best_pair = (fp, tp)
@@ -7757,8 +9743,23 @@ class Flow(Canvas):
         if not self._routeHitsObstacles(base_pts, node1, node2, clearance, prior_segs):
             return base_pts
 
-        s1 = (float(p1[0]) + st * d1[0], float(p1[1]) + st * d1[1])
-        s2 = (float(p2[0]) + st * d2[0], float(p2[1]) + st * d2[1])
+        def _clear_stub_pt(nid_s: str, pt_s: Point, port_s: str, d_s: tuple[int, int]) -> Point:
+            """Extend stub past the node's outer AABB so recessed ports on diamonds/ellipses never trap Dijkstra."""
+            nb0, nb1, nb2, nb3 = self._nodeBBox(nid_s, pad=0.0)
+            out_margin = max(6.0, 0.45 * st)
+            sx, sy = float(pt_s[0]) + st * d_s[0], float(pt_s[1]) + st * d_s[1]
+            if port_s == 'W':
+                sx = min(sx, nb0 - out_margin)
+            elif port_s == 'E':
+                sx = max(sx, nb2 + out_margin)
+            elif port_s == 'N':
+                sy = min(sy, nb1 - out_margin)
+            elif port_s == 'S':
+                sy = max(sy, nb3 + out_margin)
+            return (sx, sy)
+
+        s1 = _clear_stub_pt(node1, p1, from_port, d1)
+        s2 = _clear_stub_pt(node2, p2, to_port, d2)
         chan_step = max(18.0, 1.35 * self._defaultEdgeTextSize())
 
         for pad_try in (max(clearance, st), 4.0):
@@ -7766,7 +9767,11 @@ class Flow(Canvas):
             ys_raw: list[float] = [s1[1], s2[1], 0.5 * (s1[1] + s2[1])]
             obs_boxes: list[tuple[str, tuple[float, float, float, float]]] = []
             for nid in self.nodes:
-                obs_boxes.append((nid, self._nodeBBox(nid, pad=pad_try * 0.78 if nid not in (node1, node2) else -1.5)))
+                if nid in (node1, node2):
+                    end_pad = 1.5 if self.nodes[nid].get("type") in ("rectangle", "stadium") else -1.5
+                    obs_boxes.append((nid, self._nodeBBox(nid, pad=end_pad)))
+                else:
+                    obs_boxes.append((nid, self._nodeBBox(nid, pad=pad_try * 0.78)))
                 gx0, gy0, gx1, gy1 = self._nodeBBox(nid, pad=max(pad_try, st))
                 xs_raw.extend((gx0, gx1))
                 ys_raw.extend((gy0, gy1))
@@ -7831,6 +9836,18 @@ class Flow(Canvas):
                     if not (0 <= nx_i < len(xs) and 0 <= ny_i < len(ys)):
                         continue
                     nxt_pt = (xs[nx_i], ys[ny_i])
+                    if (
+                        cx_i == ix_start
+                        and cy_i == iy_start
+                        and ((nxt_pt[0] - cur_pt[0]) * d1[0] + (nxt_pt[1] - cur_pt[1]) * d1[1]) < -1e-6
+                    ):
+                        continue
+                    if (
+                        nx_i == ix_goal
+                        and ny_i == iy_goal
+                        and ((nxt_pt[0] - cur_pt[0]) * d2[0] + (nxt_pt[1] - cur_pt[1]) * d2[1]) > 1e-6
+                    ):
+                        continue
                     if _seg_blocked(cur_pt, nxt_pt):
                         continue
                     step_len = abs(nxt_pt[0] - cur_pt[0]) + abs(nxt_pt[1] - cur_pt[1])
@@ -7873,7 +9890,8 @@ class Flow(Canvas):
 
         if d2[1] == 0:
             if d1[0] == -d2[0]:
-                if (x2 - x1) * d1[0] >= 2 * stub:
+                fwd_gap = (x2 - x1) * d1[0]
+                if fwd_gap >= max(10.0, min(2.0 * float(stub), 16.0)):
                     mx = (x1 + x2) / 2
                     pts = [p1, (mx, y1), (mx, y2), p2]
                 else:
@@ -7963,10 +9981,17 @@ class Flow(Canvas):
                 slots[(e_idx, side)] = (s_idx, cnt)
         return slots
 
-    def _chooseElbowLabelPlacement(
+    @staticmethod
+    def _boxOverlapArea(a: tuple[float, float, float, float], b: tuple[float, float, float, float]) -> float:
+        """Return intersection area of two ``(x0, y0, x1, y1)`` boxes."""
+        ow = min(a[2], b[2]) - max(a[0], b[0])
+        oh = min(a[3], b[3]) - max(a[1], b[1])
+        return (ow * oh) if (ow > 0.0 and oh > 0.0) else 0.0
+
+    def _selectBestElbowLabel(
         self,
         points: Sequence[Point],
-        seg_idx: int,
+        label_segment: int | Literal['longest'],
         node1: str,
         node2: str,
         label: Any,
@@ -7974,85 +9999,382 @@ class Flow(Canvas):
         text_style: str | None,
         latex: bool,
         gap: float,
-    ) -> tuple[float, float, TextAnchor, str, str]:
-        """Choose ``(lx, ly, anchor, baseline, latex_baseline)`` on the outward/unobstructed side of segment ``seg_idx``."""
-        (ax, ay), (bx, by) = points[seg_idx], points[seg_idx + 1]
-        mx, my = 0.5 * (float(ax) + float(bx)), 0.5 * (float(ay) + float(by))
-        prev_pt = points[seg_idx - 1] if seg_idx > 0 else (float(self.nodes[node1]['x']), float(self.nodes[node1]['y']))
-        next_pt = points[seg_idx + 2] if (seg_idx + 2) < len(points) else (float(self.nodes[node2]['x']), float(self.nodes[node2]['y']))
-
-        if abs(float(ay) - float(by)) < 1e-6:
-            # Horizontal segment: place below on bottom U-turns (both adjacent legs go upward), else above.
-            both_above = (float(prev_pt[1]) < my - 1e-5) and (float(next_pt[1]) < my - 1e-5)
-            both_below = (float(prev_pt[1]) > my + 1e-5) and (float(next_pt[1]) > my + 1e-5)
-            prefer_below = both_above and not both_below
-            if not both_above and not both_below:
-                tb_up = self._flowTextBounds(label, mx, my - gap, text_size, anchor="middle", baseline="auto", text_style=text_style, latex=latex)
-                tb_dn = self._flowTextBounds(label, mx, my + gap, text_size, anchor="middle", baseline="hanging", text_style=text_style, latex=latex)
-                hit_up = any(
-                    tb_up[2] > b[0] and tb_up[0] < b[2] and tb_up[3] > b[1] and tb_up[1] < b[3]
-                    for b in (self._nodeBBox(nid, 4.0) for nid in self.nodes)
-                )
-                hit_dn = any(
-                    tb_dn[2] > b[0] and tb_dn[0] < b[2] and tb_dn[3] > b[1] and tb_dn[1] < b[3]
-                    for b in (self._nodeBBox(nid, 4.0) for nid in self.nodes)
-                )
-                if hit_up and not hit_dn:
-                    prefer_below = True
-            if prefer_below:
-                return (mx, my + gap, 'middle', 'hanging', 'hanging')
-            return (mx, my - gap, 'middle', 'auto', 'text-top')
-
-        # Vertical segment: place left on left U-turns (both adjacent legs go rightward), else right.
-        both_right = (float(prev_pt[0]) > mx + 1e-5) and (float(next_pt[0]) > mx + 1e-5)
-        both_left = (float(prev_pt[0]) < mx - 1e-5) and (float(next_pt[0]) < mx - 1e-5)
-        prefer_left = both_right and not both_left
-        if not both_right and not both_left:
-            tb_rt = self._flowTextBounds(label, mx + gap, my, text_size, anchor="start", baseline="middle", text_style=text_style, latex=latex)
-            tb_lt = self._flowTextBounds(label, mx - gap, my, text_size, anchor="end", baseline="middle", text_style=text_style, latex=latex)
-            hit_rt = any(
-                tb_rt[2] > b[0] and tb_rt[0] < b[2] and tb_rt[3] > b[1] and tb_rt[1] < b[3]
-                for b in (self._nodeBBox(nid, 4.0) for nid in self.nodes)
+        all_edge_segs: Sequence[tuple[int, int, Point, Point]] = (),
+        edge_idx: int = -1,
+        prior_label_boxes: Sequence[tuple[float, float, float, float]] = (),
+    ) -> tuple[Any, float, float, TextAnchor, str, str, tuple[float, float, float, float]]:
+        """Choose ``(eff_label, lx, ly, anchor, baseline, latex_base, bbox)`` minimizing collisions with labels, nodes, and arrows."""
+        segments = list(zip(points[:-1], points[1:]))
+        seg_lens = [float(math.hypot(b[0] - a[0], b[1] - a[1])) for a, b in segments]
+        max_len = max(seg_lens, default=0.0)
+        if label_segment == 'longest':
+            cand_indices = sorted(
+                [i for i, sl in enumerate(seg_lens) if sl >= max(16.0, 0.28 * max_len)],
+                key=lambda i: -seg_lens[i],
             )
-            hit_lt = any(
-                tb_lt[2] > b[0] and tb_lt[0] < b[2] and tb_lt[3] > b[1] and tb_lt[1] < b[3]
-                for b in (self._nodeBBox(nid, 4.0) for nid in self.nodes)
-            )
-            if hit_rt and not hit_lt:
-                prefer_left = True
-        if prefer_left:
-            return (mx - gap, my, 'end', 'middle', 'middle')
-        return (mx + gap, my, 'start', 'middle', 'middle')
+            if not cand_indices:
+                cand_indices = [max(range(len(segments)), key=lambda i: seg_lens[i])]
+        else:
+            cand_indices = [int(label_segment)]
 
-    def _emitElbowRecordMarkup(
+        node_boxes = [self._nodeBBox(nid, 3.0) for nid in self.nodes]
+        best_choice: tuple[Any, float, float, TextAnchor, str, str, tuple[float, float, float, float]] | None = None
+        best_score = float("inf")
+
+        for s_idx in cand_indices:
+            (ax, ay), (bx, by) = points[s_idx], points[s_idx + 1]
+            slen = seg_lens[s_idx]
+            is_horiz = abs(float(ay) - float(by)) < 1e-6
+            prev_pt = points[s_idx - 1] if s_idx > 0 else (float(self.nodes[node1]['x']), float(self.nodes[node1]['y']))
+            next_pt = points[s_idx + 2] if (s_idx + 2) < len(points) else (float(self.nodes[node2]['x']), float(self.nodes[node2]['y']))
+
+            label_variants: list[tuple[Any, bool]] = [(label, False)]
+            t_list: list[float] = [0.5, 0.30, 0.70, 0.18, 0.82] if (label_segment == 'longest' and slen >= 72.0) else [0.5]
+            if is_horiz:
+                comp = self._compactEdgeLabelForSpan(label, max(slen - 6.0, 28.0), text_size, text_style, latex)
+                if comp != label:
+                    label_variants.append((comp, True))
+                # On long horizontal trunks running through tight inter-row corridors, discover open inter-column
+                # gap pockets along [min(ax, bx), max(ax, bx)] and offer 2-line wrapping sized to those pockets.
+                if label_segment == 'longest' and slen >= 72.0 and abs(float(bx) - float(ax)) > 1e-3:
+                    seg_x0, seg_x1 = min(float(ax), float(bx)), max(float(ax), float(bx))
+                    band_y = gap + 2.4 * float(text_size)
+                    occ = sorted(
+                        (max(seg_x0, nb[0]), min(seg_x1, nb[2]))
+                        for nb in node_boxes
+                        if nb[1] - band_y <= float(ay) <= nb[3] + band_y and nb[2] > seg_x0 and nb[0] < seg_x1
+                    )
+                    merged_occ: list[tuple[float, float]] = []
+                    for ox0, ox1 in occ:
+                        if merged_occ and ox0 <= merged_occ[-1][1] + 1.0:
+                            merged_occ[-1] = (merged_occ[-1][0], max(merged_occ[-1][1], ox1))
+                        else:
+                            merged_occ.append((ox0, ox1))
+                    open_pockets: list[tuple[float, float]] = []
+                    cur_x = seg_x0
+                    for ox0, ox1 in merged_occ:
+                        if ox0 - cur_x >= 24.0:
+                            open_pockets.append((cur_x, ox0))
+                        cur_x = max(cur_x, ox1)
+                    if seg_x1 - cur_x >= 24.0:
+                        open_pockets.append((cur_x, seg_x1))
+                    best_pocket_w = 0.0
+                    for gx0, gx1 in open_pockets:
+                        gmx = 0.5 * (gx0 + gx1)
+                        tf_p = min(0.90, max(0.10, (gmx - float(ax)) / (float(bx) - float(ax))))
+                        if all(abs(tf_p - et) > 0.025 for et in t_list):
+                            t_list.append(tf_p)
+                        best_pocket_w = max(best_pocket_w, gx1 - gx0)
+                    if best_pocket_w >= 28.0:
+                        comp_p = self._compactEdgeLabelForSpan(label, max(best_pocket_w - 6.0, 28.0), text_size, text_style, latex)
+                        if comp_p != label and all(comp_p != lv for lv, _ in label_variants):
+                            label_variants.append((comp_p, True))
+
+            t_fracs = tuple(t_list)
+
+            for eff_lbl, is_wrapped in label_variants:
+                for tf in t_fracs:
+                    px = float(ax) + tf * (float(bx) - float(ax))
+                    py = float(ay) + tf * (float(by) - float(ay))
+                    if is_horiz:
+                        both_above = (float(prev_pt[1]) < py - 1e-5) and (float(next_pt[1]) < py - 1e-5)
+                        both_below = (float(prev_pt[1]) > py + 1e-5) and (float(next_pt[1]) > py + 1e-5)
+                        if both_above and not both_below:
+                            side_specs: list[tuple[float, float, TextAnchor, str, str, float]] = [
+                                (px, py + gap, 'middle', 'hanging', 'hanging', 0.0),
+                                (px, py - gap, 'middle', 'auto', 'text-top', 150.0),
+                            ]
+                        elif both_below and not both_above:
+                            side_specs = [
+                                (px, py - gap, 'middle', 'auto', 'text-top', 0.0),
+                                (px, py + gap, 'middle', 'hanging', 'hanging', 150.0),
+                            ]
+                        else:
+                            side_specs = [
+                                (px, py - gap, 'middle', 'auto', 'text-top', 0.0),
+                                (px, py + gap, 'middle', 'hanging', 'hanging', 14.0),
+                            ]
+                        # If an unbreakable label (e.g. wide inline math) is wider than a short inter-node gap,
+                        # also offer a lifted/dropped clearance slot just outside the flanking node tops/bottoms.
+                        probe_w, _ = self._measureEdgeLabelSpan(eff_lbl, text_size, text_style, latex)
+                        if probe_w > slen - 4.0:
+                            span_x0, span_x1 = px - 0.5 * probe_w - 2.0, px + 0.5 * probe_w + 2.0
+                            flank_tops = [nb[1] for nb in node_boxes if nb[2] > span_x0 and nb[0] < span_x1 and nb[1] <= py <= nb[3]]
+                            flank_bots = [nb[3] for nb in node_boxes if nb[2] > span_x0 and nb[0] < span_x1 and nb[1] <= py <= nb[3]]
+                            if flank_tops:
+                                clear_top_y = min(flank_tops) - 2.5
+                                if clear_top_y < py - gap - 1.0:
+                                    side_specs.append((px, clear_top_y, 'middle', 'auto', 'text-top', 48.0 + 0.35 * (py - clear_top_y)))
+                            if flank_bots:
+                                clear_bot_y = max(flank_bots) + 2.5
+                                if clear_bot_y > py + gap + 1.0:
+                                    side_specs.append((px, clear_bot_y, 'middle', 'hanging', 'hanging', 62.0 + 0.35 * (clear_bot_y - py)))
+                    else:
+                        both_right = (float(prev_pt[0]) > px + 1e-5) and (float(next_pt[0]) > px + 1e-5)
+                        both_left = (float(prev_pt[0]) < px - 1e-5) and (float(next_pt[0]) < px - 1e-5)
+                        if both_right and not both_left:
+                            side_specs = [
+                                (px - gap, py, 'end', 'middle', 'middle', 0.0),
+                                (px + gap, py, 'start', 'middle', 'middle', 150.0),
+                            ]
+                        elif both_left and not both_right:
+                            side_specs = [
+                                (px + gap, py, 'start', 'middle', 'middle', 0.0),
+                                (px - gap, py, 'end', 'middle', 'middle', 150.0),
+                            ]
+                        else:
+                            side_specs = [
+                                (px + gap, py, 'start', 'middle', 'middle', 0.0),
+                                (px - gap, py, 'end', 'middle', 'middle', 14.0),
+                            ]
+
+                    for lx, ly, anc, base_svg, base_tex, side_pen in side_specs:
+                        tb = self._flowTextBounds(
+                            eff_lbl, lx, ly, text_size, anchor=anc, baseline=base_svg, text_style=text_style, latex=latex
+                        )
+                        pad_tb = (tb[0] - 2.0, tb[1] - 1.5, tb[2] + 2.0, tb[3] + 1.5)
+                        score = side_pen + 26.0 * abs(tf - 0.5) - 0.16 * min(slen, 240.0) + (18.0 if is_wrapped else 0.0)
+                        for plb in prior_label_boxes:
+                            ov_l = self._boxOverlapArea(pad_tb, plb)
+                            if ov_l > 0.0:
+                                score += 9000.0 + 25.0 * ov_l
+                        for nb in node_boxes:
+                            ov_n = self._boxOverlapArea(pad_tb, nb)
+                            if ov_n > 0.0:
+                                score += 2600.0 + 12.0 * ov_n
+                        for e_i, sg_i, qa, qb in all_edge_segs:
+                            if e_i == edge_idx and sg_i == s_idx:
+                                continue
+                            if self._segHitsBox(qa, qb, tb):
+                                score += 650.0
+                        if score < best_score:
+                            best_score = score
+                            best_choice = (eff_lbl, lx, ly, anc, base_svg, base_tex, tb)
+
+        assert best_choice is not None
+        return best_choice
+
+    def _portPointAtTransverse(self, node_id: str, port: str, t: float) -> Point:
+        """Return exact boundary point on ``(node_id, port)`` at transverse coordinate ``t`` (y for E/W, x for N/S)."""
+        node = self.nodes[node_id]
+        ntype = node["type"]
+        cx, cy = float(node["x"]), float(node["y"])
+        ft = float(t)
+
+        if ntype in ("rectangle", "stadium"):
+            w, h = float(node["w"]), float(node["h"])
+            rx = (
+                0.5 * min(w, h)
+                if ntype == "stadium"
+                else min(float(node.get("rx", 0.0)), 0.5 * w, 0.5 * h)
+            )
+            if port in ("E", "W"):
+                dy = max(-0.98 * 0.5 * h, min(0.98 * 0.5 * h, ft - cy))
+                flat_h = max(0.0, 0.5 * h - rx)
+                if abs(dy) <= flat_h + 1e-6 or rx <= 1e-6:
+                    dx = 0.5 * w
+                else:
+                    rem = min(rx, abs(dy) - flat_h)
+                    dx = (0.5 * w - rx) + math.sqrt(max(rx * rx - rem * rem, 0.0))
+                return (cx + (dx if port == "E" else -dx), cy + dy)
+            dx = max(-0.98 * 0.5 * w, min(0.98 * 0.5 * w, ft - cx))
+            flat_w = max(0.0, 0.5 * w - rx)
+            if abs(dx) <= flat_w + 1e-6 or rx <= 1e-6:
+                dy = 0.5 * h
+            else:
+                rem = min(rx, abs(dx) - flat_w)
+                dy = (0.5 * h - rx) + math.sqrt(max(rx * rx - rem * rem, 0.0))
+            return (cx + dx, cy + (dy if port == "S" else -dy))
+
+        if ntype == "circle":
+            r = float(node["r"])
+            if port in ("E", "W"):
+                dy = max(-0.98 * r, min(0.98 * r, ft - cy))
+                dx = math.sqrt(max(r * r - dy * dy, 0.0))
+                return (cx + (dx if port == "E" else -dx), cy + dy)
+            dx = max(-0.98 * r, min(0.98 * r, ft - cx))
+            dy = math.sqrt(max(r * r - dx * dx, 0.0))
+            return (cx + dx, cy + (dy if port == "S" else -dy))
+
+        if ntype == "ellipse":
+            a, b = float(node["a"]), float(node["b"])
+            if port in ("E", "W"):
+                dy = max(-0.98 * b, min(0.98 * b, ft - cy))
+                dx = a * math.sqrt(max(1.0 - (dy / max(b, 1e-6)) ** 2, 0.0))
+                return (cx + (dx if port == "E" else -dx), cy + dy)
+            dx = max(-0.98 * a, min(0.98 * a, ft - cx))
+            dy = b * math.sqrt(max(1.0 - (dx / max(a, 1e-6)) ** 2, 0.0))
+            return (cx + dx, cy + (dy if port == "S" else -dy))
+
+        if ntype == "diamond":
+            w, h = float(node["w"]), float(node["h"])
+            if port in ("E", "W"):
+                dy = max(-0.92 * 0.5 * h, min(0.92 * 0.5 * h, ft - cy))
+                dx = 0.5 * w * (1.0 - abs(dy) / max(0.5 * h, 1e-6))
+                return (cx + (dx if port == "E" else -dx), cy + dy)
+            dx = max(-0.92 * 0.5 * w, min(0.92 * 0.5 * w, ft - cx))
+            dy = 0.5 * h * (1.0 - abs(dx) / max(0.5 * w, 1e-6))
+            return (cx + dx, cy + (dy if port == "S" else -dy))
+
+        if ntype == "parallelogram":
+            p1_p, p2_p, p3_p, p4_p = node["points"]
+            if port == "E":
+                alpha = max(0.04, min(0.96, (ft - float(p1_p[1])) / max(float(p2_p[1]) - float(p1_p[1]), 1e-6)))
+                return (
+                    float(p1_p[0]) + alpha * (float(p2_p[0]) - float(p1_p[0])),
+                    float(p1_p[1]) + alpha * (float(p2_p[1]) - float(p1_p[1])),
+                )
+            if port == "W":
+                alpha = max(0.04, min(0.96, (ft - float(p4_p[1])) / max(float(p3_p[1]) - float(p4_p[1]), 1e-6)))
+                return (
+                    float(p4_p[0]) + alpha * (float(p3_p[0]) - float(p4_p[0])),
+                    float(p4_p[1]) + alpha * (float(p3_p[1]) - float(p4_p[1])),
+                )
+            if port == "N":
+                x_lo, x_hi = min(float(p4_p[0]), float(p1_p[0])), max(float(p4_p[0]), float(p1_p[0]))
+                return (min(max(ft, x_lo + 3.0), x_hi - 3.0), float(p1_p[1]))
+            x_lo, x_hi = min(float(p3_p[0]), float(p2_p[0])), max(float(p3_p[0]), float(p2_p[0]))
+            return (min(max(ft, x_lo + 3.0), x_hi - 3.0), float(p2_p[1]))
+
+        return self.getPort(node_id, port)  # type: ignore[arg-type]
+
+    def _portTransverseRange(
+        self,
+        node_id: str,
+        port: str,
+        slot_idx: int,
+        slot_count: int,
+    ) -> tuple[float, float]:
+        """Return non-colliding transverse interval ``[lo, hi]`` for ``(node_id, port, slot_idx)``."""
+        ax = 1 if port in ("E", "W") else 0
+        node = self.nodes[node_id]
+        ntype = node["type"]
+        c_t = float(node["y"] if ax == 1 else node["x"])
+        t_cur = float(self._portPointWithSlot(node_id, port, slot_idx, slot_count)[ax])
+
+        if ntype == "rectangle":
+            span = float(node["h"] if ax == 1 else node["w"])
+            rx = min(float(node.get("rx", 0.0)), 0.5 * float(node["w"]), 0.5 * float(node["h"]))
+            half = max(5.5, 0.5 * span - 0.85 * rx)
+            s_lo, s_hi = c_t - half, c_t + half
+        elif ntype == "stadium":
+            w_s, h_s = float(node["w"]), float(node["h"])
+            if (port in ("E", "W") and w_s >= h_s - 1e-6) or (port in ("N", "S") and h_s > w_s + 1e-6):
+                r_cap = 0.5 * (h_s if ax == 1 else w_s)
+                s_lo, s_hi = c_t - 0.72 * r_cap, c_t + 0.72 * r_cap
+            else:
+                r_cap = 0.5 * min(w_s, h_s)
+                flat_half = max(5.5, 0.5 * abs(w_s - h_s) + 0.25 * r_cap)
+                s_lo, s_hi = c_t - flat_half, c_t + flat_half
+        elif ntype == "circle":
+            r = float(node["r"])
+            s_lo, s_hi = c_t - 0.72 * r, c_t + 0.72 * r
+        elif ntype == "ellipse":
+            rad = float(node["b"] if ax == 1 else node["a"])
+            s_lo, s_hi = c_t - 0.72 * rad, c_t + 0.72 * rad
+        elif ntype == "diamond":
+            if slot_count <= 1:
+                return (t_cur, t_cur)
+            span = float(node["h"] if ax == 1 else node["w"])
+            s_lo, s_hi = c_t - 0.68 * (0.5 * span), c_t + 0.68 * (0.5 * span)
+        elif ntype == "parallelogram":
+            p1_p, p2_p, p3_p, p4_p = node["points"]
+            if ax == 1:
+                h_p = float(node["h"])
+                s_lo, s_hi = c_t - 0.40 * h_p, c_t + 0.40 * h_p
+            elif port == "N":
+                x_lo, x_hi = min(float(p4_p[0]), float(p1_p[0])), max(float(p4_p[0]), float(p1_p[0]))
+                s_lo, s_hi = x_lo + 5.0, x_hi - 5.0
+            else:
+                x_lo, x_hi = min(float(p3_p[0]), float(p2_p[0])), max(float(p3_p[0]), float(p2_p[0]))
+                s_lo, s_hi = x_lo + 5.0, x_hi - 5.0
+        else:
+            return (t_cur, t_cur)
+
+        lo, hi = min(s_lo, t_cur), max(s_hi, t_cur)
+        min_sep = 10.5
+        if slot_count > 1:
+            if slot_idx > 0:
+                t_prev = float(self._portPointWithSlot(node_id, port, slot_idx - 1, slot_count)[ax])
+                vor_lo = 0.5 * (t_prev + t_cur) + 0.5 * min_sep
+                lo = max(lo, min(t_cur, vor_lo))
+            if slot_idx < slot_count - 1:
+                t_next = float(self._portPointWithSlot(node_id, port, slot_idx + 1, slot_count)[ax])
+                vor_hi = 0.5 * (t_cur + t_next) - 0.5 * min_sep
+                hi = min(hi, max(t_cur, vor_hi))
+        return (lo, hi)
+
+    def _computeElbowPoints(
         self,
         rec: dict[str, Any],
         from_slot: tuple[int, int],
         to_slot: tuple[int, int],
         prior_segs: Sequence[tuple[Point, Point]],
-    ) -> tuple[list[str], list[Point], tuple[float, float, float, float]]:
-        """Render one elbow edge record and return ``(svg_elements, points, bounds)``."""
+    ) -> list[Point]:
+        """Compute routed orthogonal polyline points for ``rec``."""
         node1, node2 = rec["node1"], rec["node2"]
         fp, tp = rec["from_port"], rec["to_port"]
+        p = rec["params"]
+        waypoints = p["waypoints"]
+        if waypoints:
+            return self._simplifyPath([self.getPort(node1, fp), *waypoints, self.getPort(node2, tp)])
+        p1 = self._portPointWithSlot(node1, fp, *from_slot)
+        p2 = self._portPointWithSlot(node2, tp, *to_slot)
+
+        # When opposing cardinal faces overlap, align attachment points for a straight 2-point arrow
+        # instead of inserting artificial S-bends from asymmetric port slotting or slight height offsets.
+        d1, d2 = self._PORT_DIRS[fp], self._PORT_DIRS[tp]
+        is_horiz_opp = fp in ("E", "W") and d1[0] == -d2[0] and (float(p2[0]) - float(p1[0])) * d1[0] > 4.0
+        is_vert_opp = fp in ("N", "S") and d1[1] == -d2[1] and (float(p2[1]) - float(p1[1])) * d1[1] > 4.0
+        if is_horiz_opp or is_vert_opp:
+            ax = 1 if is_horiz_opp else 0
+            t1, t2 = float(p1[ax]), float(p2[ax])
+            c1 = float(self.nodes[node1]["y" if ax == 1 else "x"])
+            c2 = float(self.nodes[node2]["y" if ax == 1 else "x"])
+            span1 = float(self.nodes[node1]["h" if ax == 1 else "w"])
+            span2 = float(self.nodes[node2]["h" if ax == 1 else "w"])
+            should_align = (from_slot[1] > 1 or to_slot[1] > 1) or (abs(c1 - c2) <= 0.45 * max(span1, span2))
+            if should_align:
+                lo1, hi1 = self._portTransverseRange(node1, fp, *from_slot)
+                lo2, hi2 = self._portTransverseRange(node2, tp, *to_slot)
+                ov_lo, ov_hi = max(lo1, lo2), min(hi1, hi2)
+                if ov_lo <= ov_hi + 1e-6:
+                    if from_slot[1] > 1 and to_slot[1] == 1:
+                        target_t = t1
+                    elif to_slot[1] > 1 and from_slot[1] == 1:
+                        target_t = t2
+                    else:
+                        target_t = 0.5 * (t1 + t2)
+                    t_star = min(max(target_t, ov_lo), min(ov_hi, max(ov_lo, ov_hi)))
+                    q1 = self._portPointAtTransverse(node1, fp, t_star)
+                    q2 = self._portPointAtTransverse(node2, tp, t_star)
+                    fwd = (float(q2[0]) - float(q1[0])) * d1[0] if is_horiz_opp else (float(q2[1]) - float(q1[1])) * d1[1]
+                    clearance = max(8.0, 0.45 * max(8.0, float(p["stub"])))
+                    if fwd > 4.0 and not self._routeHitsObstacles([q1, q2], node1, node2, clearance, prior_segs):
+                        return [q1, q2]
+
+        return self._routeWithObstacles(node1, p1, fp, node2, p2, tp, p["stub"], prior_segs)
+
+    def _emitElbowRecordMarkup(
+        self,
+        rec: dict[str, Any],
+        points: list[Point],
+        all_edge_segs: Sequence[tuple[int, int, Point, Point]] = (),
+        prior_label_boxes: Sequence[tuple[float, float, float, float]] = (),
+    ) -> tuple[list[str], tuple[float, float, float, float], tuple[float, float, float, float] | None]:
+        """Render one routed elbow edge record and return ``(svg_elements, bounds, label_bbox)``."""
+        node1, node2 = rec["node1"], rec["node2"]
         p = rec["params"]
         color, thickness = p["color"], p["thickness"]
         text_color, text_size, text_style = p["text_color"], p["text_size"], p["text_style"]
         arrow_size, arrow_style = p["arrow_size"], p["arrow_style"]
-        stub, corner_radius = p["stub"], p["corner_radius"]
+        corner_radius = p["corner_radius"]
         directed, dashed, opacity = p["directed"], p["dashed"], p["opacity"]
         label, label_segment, latex, tooltip = p["label"], p["label_segment"], p["latex"], p["tooltip"]
-        waypoints = p["waypoints"]
 
         saved_len = len(self.contents)
-        if waypoints:
-            points = self._simplifyPath([self.getPort(node1, fp), *waypoints, self.getPort(node2, tp)])
-        else:
-            p1 = self._portPointWithSlot(node1, fp, *from_slot)
-            p2 = self._portPointWithSlot(node2, tp, *to_slot)
-            points = self._routeWithObstacles(node1, p1, fp, node2, p2, tp, stub, prior_segs)
-
         if len(points) < 2:
-            return ([], points, (0.0, 0.0, 0.0, 0.0))
+            return ([], (0.0, 0.0, 0.0, 0.0), None)
 
         start, end = self._arrowEnds(directed)
         stroke_points = list(points)
@@ -8074,23 +10396,30 @@ class Flow(Canvas):
         pys = [float(pt[1]) for pt in points]
         bx0, by0, bx1, by1 = min(pxs) - pad_s, min(pys) - pad_s, max(pxs) + pad_s, max(pys) + pad_s
 
+        placed_tb: tuple[float, float, float, float] | None = None
         if label is not None:
-            segments = list(zip(points[:-1], points[1:]))
-            if label_segment == 'longest':
-                idx = max(range(len(segments)), key=lambda i: np.hypot(segments[i][1][0] - segments[i][0][0], segments[i][1][1] - segments[i][0][1]))
-            else:
-                idx = int(label_segment)
             gap = float(text_size) * float(self.style.label_gap) + float(thickness) / 2.0
-            lx, ly, anchor, baseline, tex_base = self._chooseElbowLabelPlacement(
-                points, idx, node1, node2, label, text_size, text_style, latex, gap
+            eff_lbl, lx, ly, anchor, baseline, tex_base, tb = self._selectBestElbowLabel(
+                points,
+                label_segment,
+                node1,
+                node2,
+                label,
+                text_size,
+                text_style,
+                latex,
+                gap,
+                all_edge_segs=all_edge_segs,
+                edge_idx=int(rec["idx"]),
+                prior_label_boxes=prior_label_boxes,
             )
             lbl_idx = len(self.contents)
             if latex:
-                self.addLaTeX(label, lx, ly, scale=text_size / 16, baseline=tex_base, anchor=anchor, color=text_color)
+                self.addLaTeX(eff_lbl, lx, ly, scale=text_size / 16, baseline=tex_base, anchor=anchor, color=text_color)
             else:
-                self.addText(label, lx, ly, text_color, baseline=baseline, anchor=anchor, size=text_size, style=text_style)
+                self.addText(eff_lbl, lx, ly, text_color, baseline=baseline, anchor=anchor, size=text_size, style=text_style)
                 self._applyEdgeLabelHalo(lbl_idx)
-            tb = self._flowTextBounds(label, lx, ly, text_size, anchor=anchor, baseline=baseline, text_style=text_style, latex=latex)
+            placed_tb = tb
             bx0, by0, bx1, by1 = min(bx0, tb[0]), min(by0, tb[1]), max(bx1, tb[2]), max(by1, tb[3])
 
         hit_w = max(12.0, float(thickness) + 8.0)
@@ -8098,7 +10427,7 @@ class Flow(Canvas):
         self._wrapFlowTooltip(saved_len, tooltip, default_header=label, latex_header=latex, accent_color=color, hit_element=hit_el)
         emitted = list(self.contents[saved_len:])
         del self.contents[saved_len:]
-        return (emitted, points, (bx0, by0, bx1, by1))
+        return (emitted, (bx0, by0, bx1, by1), placed_tb)
 
     def addElbowEdge(self, node1: str, node2: str, from_port: Port | None = None, to_port: Port | None = None, waypoints: Sequence[Point] | None = None, label: Any | None = None, label_segment: int | Literal['longest'] = 'longest', stub: Number | None = None, corner_radius: Number | None = None, color: Color | None = None, thickness: Number | None = None, dashed: bool = False, directed: Directed | None = None, opacity: Number = 1, text_color: Color | None = None, text_size: Number | None = None, text_style: str | None = None, arrow_size: Number | None = None, latex: bool = False, *, arrow_style: ArrowStyle | None = None, tooltip: str | tuple[str | None, str] | None = None) -> list[Point]:
         """Connect two nodes with an obstacle-aware orthogonal (elbow) edge.
@@ -8130,7 +10459,7 @@ class Flow(Canvas):
                 raise ValueError(f"invalid port {from_port!r}: supported ports are N, S, E, W")
             if to_port is not None and to_port.upper() not in self._PORT_ANGLES:
                 raise ValueError(f"invalid port {to_port!r}: supported ports are N, S, E, W")
-            f_port, t_port = self._chooseElbowPorts(node1, node2, from_port, to_port, stub)
+            f_port, t_port = self._chooseElbowPorts(node1, node2, from_port, to_port, stub, label=label, text_size=text_size)
 
         rec_idx = len(self._elbow_records)
         rec: dict[str, Any] = {
@@ -8169,45 +10498,65 @@ class Flow(Canvas):
         self._elbow_records.append(rec)
 
         slot_map = self._computePortSlots()
-        # Re-emit any earlier sibling edge whose shared-face port slot shifted.
-        running_segs: list[tuple[Point, Point]] = []
-        for prev in self._elbow_records[:-1]:
-            p_idx = int(prev["idx"])
-            new_fs = slot_map.get((p_idx, "from"), (0, 1))
-            new_ts = slot_map.get((p_idx, "to"), (0, 1))
-            if prev["auto_ports"] and (new_fs != prev["from_slot"] or new_ts != prev["to_slot"]):
-                prev["from_slot"] = new_fs
-                prev["to_slot"] = new_ts
-                new_elems, new_pts, new_bounds = self._emitElbowRecordMarkup(prev, new_fs, new_ts, running_segs)
-                c0, c1 = int(prev["content_start"]), int(prev["content_end"])
-                delta = len(new_elems) - (c1 - c0)
-                self.contents[c0:c1] = new_elems
-                prev["content_end"] = c0 + len(new_elems)
-                prev["points"] = new_pts
-                prev["segments"] = list(zip(new_pts[:-1], new_pts[1:])) if len(new_pts) >= 2 else []
-                prev["bounds"] = new_bounds
-                if delta != 0:
-                    for later in self._elbow_records[p_idx + 1:]:
-                        later["content_start"] += delta
-                        later["content_end"] += delta
-            running_segs.extend(prev["segments"])
+        # Pass 1: route polylines in sequential order (preserving shared-face port spreading and channel offsets).
+        running_segs: list[tuple[Point, Point]] = list(self._static_edge_segs)
+        for cur_rec in self._elbow_records:
+            r_idx = int(cur_rec["idx"])
+            new_fs = slot_map.get((r_idx, "from"), (0, 1))
+            new_ts = slot_map.get((r_idx, "to"), (0, 1))
+            need_reroute = (not cur_rec["points"]) or (
+                cur_rec["auto_ports"] and (new_fs != cur_rec["from_slot"] or new_ts != cur_rec["to_slot"])
+            )
+            cur_rec["from_slot"] = new_fs
+            cur_rec["to_slot"] = new_ts
+            if need_reroute:
+                pts_r = self._computeElbowPoints(cur_rec, new_fs, new_ts, running_segs)
+                cur_rec["points"] = pts_r
+                cur_rec["segments"] = list(zip(pts_r[:-1], pts_r[1:])) if len(pts_r) >= 2 else []
+            running_segs.extend(cur_rec["segments"])
 
-        cur_fs = slot_map.get((rec_idx, "from"), (0, 1))
-        cur_ts = slot_map.get((rec_idx, "to"), (0, 1))
-        rec["from_slot"] = cur_fs
-        rec["to_slot"] = cur_ts
-        emitted, points, bounds = self._emitElbowRecordMarkup(rec, cur_fs, cur_ts, running_segs)
-        if not emitted:
+        if len(rec["points"]) < 2:
             self._elbow_records.pop()
-            return points
-        rec["content_start"] = len(self.contents)
-        self.contents.extend(emitted)
-        rec["content_end"] = len(self.contents)
-        rec["points"] = points
-        rec["segments"] = list(zip(points[:-1], points[1:]))
-        rec["bounds"] = bounds
+            return rec["points"]
+
+        # Pass 2: emit markup & place edge labels with full visibility of ALL routed segments & earlier labels.
+        all_edge_segs: list[tuple[int, int, Point, Point]] = [
+            (-1, s_i, sa, sb) for s_i, (sa, sb) in enumerate(self._static_edge_segs)
+        ]
+        for cur_rec in self._elbow_records:
+            e_i = int(cur_rec["idx"])
+            for s_i, (sa, sb) in enumerate(cur_rec["segments"]):
+                all_edge_segs.append((e_i, s_i, sa, sb))
+
+        running_label_boxes: list[tuple[float, float, float, float]] = list(self._static_label_boxes)
+        for cur_rec in self._elbow_records:
+            r_idx = int(cur_rec["idx"])
+            emitted_r, bounds_r, lbl_tb = self._emitElbowRecordMarkup(
+                cur_rec,
+                cur_rec["points"],
+                all_edge_segs=all_edge_segs,
+                prior_label_boxes=running_label_boxes,
+            )
+            if lbl_tb is not None:
+                running_label_boxes.append(lbl_tb)
+            cur_rec["bounds"] = bounds_r
+            if r_idx == rec_idx:
+                cur_rec["content_start"] = len(self.contents)
+                self.contents.extend(emitted_r)
+                cur_rec["content_end"] = len(self.contents)
+            else:
+                c0, c1 = int(cur_rec["content_start"]), int(cur_rec["content_end"])
+                delta = len(emitted_r) - (c1 - c0)
+                self.contents[c0:c1] = emitted_r
+                cur_rec["content_end"] = c0 + len(emitted_r)
+                if delta != 0:
+                    for later in self._elbow_records[r_idx + 1:]:
+                        if int(later["idx"]) != rec_idx:
+                            later["content_start"] += delta
+                            later["content_end"] += delta
+
         self._syncFlowBounds()
-        return points
+        return rec["points"]
 
     # ------------------------------------------------------------------ #
     # Automatic layout helpers (row, column, grid)
@@ -8309,8 +10658,6 @@ class Flow(Canvas):
             wrapped_lbl = lbl
 
         box_h, box_w, text_h, _ = self._nodeTextBox(wrapped_lbl, tsize, tstyle, is_tex)
-        box_w += 0.8 * tsize
-        box_h += 0.45 * tsize
 
         if ntype == "circle":
             raw_r = sh[1] if len(sh) >= 2 else "auto"
@@ -8357,8 +10704,8 @@ class Flow(Canvas):
                 raw_h, raw_w = sh[1], sh[2]
             if self._isAutoDim(raw_h) or self._isAutoDim(raw_w):
                 is_auto = True
-                h = 1.85 * box_h if self._isAutoDim(raw_h) else float(raw_h)
-                w = 1.85 * box_w if self._isAutoDim(raw_w) else float(raw_w)
+                h = 1.78 * box_h if self._isAutoDim(raw_h) else float(raw_h)
+                w = 1.78 * box_w if self._isAutoDim(raw_w) else float(raw_w)
             else:
                 h, w = float(raw_h), float(raw_w)
             return ("diamond", h, w), w, h, is_auto
@@ -8376,20 +10723,44 @@ class Flow(Canvas):
                 a, b = float(raw_a), float(raw_b)
             return ("ellipse", a, b), 2.0 * a, 2.0 * b, is_auto
 
-        return sh, box_w * 1.35, box_h * 1.2, self._isAutoDim(sh[1] if len(sh) >= 2 else "auto")
+        if ntype in ("parallelogram", "paralellogram"):
+            if len(sh) == 1 or (len(sh) == 2 and self._isAutoDim(sh[1])):
+                raw_d1, raw_d2, ang_deg = "auto", "auto", 60.0
+            else:
+                raw_d1, raw_d2 = sh[1], sh[2]
+                ang_deg = float(sh[3]) if len(sh) >= 4 else 60.0
+            if self._isAutoDim(raw_d1) and self._isAutoDim(raw_d2):
+                is_auto = True
+                h_p = float(box_h)
+                v_p = float(box_w) / 2.0
+                u_p = v_p + 0.28 * h_p
+                d1 = float(math.hypot(2.0 * u_p, h_p))
+                d2 = float(math.hypot(2.0 * v_p, h_p))
+                cos_a = max(-0.9999, min(0.9999, (4.0 * u_p * v_p - h_p * h_p) / max(d1 * d2, 1e-9)))
+                ang_out = math.degrees(math.acos(cos_a))
+                return ("parallelogram", d1, d2, ang_out), 2.0 * max(u_p, v_p), h_p, True
+            return sh, box_w + 0.56 * box_h, box_h, self._isAutoDim(raw_d1) or self._isAutoDim(raw_d2)
+
+        return sh, box_w, box_h, self._isAutoDim(sh[1] if len(sh) >= 2 else "auto")
 
     @staticmethod
     def _unifyAutoShapes(
         entries: list[tuple[dict[str, Any], NodeShape, float, float, bool]],
     ) -> list[tuple[dict[str, Any], float, float]]:
-        """Unify dimensions across auto-sized nodes so pipeline boxes share consistent height/width."""
-        auto_ws = [w for _, _, w, _, auto in entries if auto]
-        auto_hs = [h for _, _, _, h, auto in entries if auto]
-        if not auto_ws or not auto_hs:
+        """Unify dimensions gently across auto-sized box nodes without bloating circles or specialty shapes."""
+        box_ws = [
+            w for _, sh, w, _, auto in entries
+            if auto and not isinstance(sh, str) and sh[0] in ("rectangle", "stadium")
+        ]
+        box_hs = [
+            h for _, sh, _, h, auto in entries
+            if auto and not isinstance(sh, str) and sh[0] in ("rectangle", "stadium")
+        ]
+        if not box_ws or not box_hs:
             for cfg, sh, _, _, _ in entries:
                 cfg["shape"] = sh
             return [(cfg, w, h) for cfg, _, w, h, _ in entries]
-        uw, uh = max(auto_ws), max(auto_hs)
+        uw, uh = max(box_ws), max(box_hs)
         out: list[tuple[dict[str, Any], float, float]] = []
         for cfg, sh, w, h, auto in entries:
             if not auto or isinstance(sh, str):
@@ -8401,16 +10772,9 @@ class Flow(Canvas):
                 corner = sh[3] if len(sh) >= 4 else 0
                 cfg["shape"] = ("rectangle", uh, uw, corner)
                 out.append((cfg, uw, uh))
-            elif ntype in ("stadium", "diamond"):
-                cfg["shape"] = (ntype, uh, uw)
-                out.append((cfg, uw, uh))
-            elif ntype == "circle":
-                ur = max(uw, uh) / 2.0
-                cfg["shape"] = ("circle", ur)
-                out.append((cfg, 2.0 * ur, 2.0 * ur))
-            elif ntype == "ellipse":
-                cfg["shape"] = ("ellipse", uw / 2.0, uh / 2.0)
-                out.append((cfg, uw, uh))
+            elif ntype == "stadium":
+                cfg["shape"] = ("stadium", uh, max(uw, uh))
+                out.append((cfg, max(uw, uh), uh))
             else:
                 cfg["shape"] = sh
                 out.append((cfg, w, h))
@@ -8559,7 +10923,7 @@ class Flow(Canvas):
         p = float(pad)
 
         if x_range is None and self._auto_width:
-            nat_gaps = [max(mg, 2.6 * eff_tsize) for mg in min_gaps]
+            nat_gaps = [max(mg, 3.5 * eff_tsize) for mg in min_gaps]
             nat_w = round(sum(w for _, w, _ in final) + sum(nat_gaps) + 2.0 * p, 2)
             self._base_width = nat_w
             self.width = nat_w
@@ -8591,7 +10955,13 @@ class Flow(Canvas):
             self.height = new_h
             self._auto_height = False
 
+        self._used_auto_layout = True
         cy = float((float(self.height) + lbl_headroom * 0.4) / 2.0 if y is None else y)
+        if x_range is None and len(final) >= 2:
+            max_r_span = sum(w for _, w, _ in final) + sum(max(mg, 7.2 * eff_tsize) for mg in min_gaps)
+            if (x_hi - x_lo) > max_r_span + 1.0:
+                mid_x = 0.5 * (x_lo + x_hi)
+                x_lo, x_hi = mid_x - 0.5 * max_r_span, mid_x + 0.5 * max_r_span
         xs = self._distributeExtents([w for _, w, _ in final], x_lo, x_hi, min_gaps=min_gaps)
         ids = [self._emitNodeFromDict(cfg, cx, cy) for (cfg, _, _), cx in zip(final, xs)]
 
@@ -8698,7 +11068,13 @@ class Flow(Canvas):
             self.height = new_h
             y_hi = new_h - p
 
+        self._used_auto_layout = True
         cx = float(self.width / 2.0 if x is None else x)
+        if y_range is None and len(final) >= 2:
+            max_c_span = sum(h for _, _, h in final) + sum(max(mg, 5.0 * eff_tsize) for mg in min_gaps)
+            if (y_hi - y_lo) > max_c_span + 1.0:
+                mid_y = 0.5 * (y_lo + y_hi)
+                y_lo, y_hi = mid_y - 0.5 * max_c_span, mid_y + 0.5 * max_c_span
         ys = self._distributeExtents([h for _, _, h in final], y_lo, y_hi, min_gaps=min_gaps)
         ids = [self._emitNodeFromDict(cfg, cx, cy) for (cfg, _, _), cy in zip(final, ys)]
 
@@ -8788,8 +11164,8 @@ class Flow(Canvas):
         eff_etsize = self._defaultEdgeTextSize() if text_size is None else round(0.875 * eff_tsize, 2)
         arrow_len = self._arrowLength(s.edge_thickness, s.arrow_size, s.arrow_style) if directed else 0.0
         has_edges = bool(connect)
-        base_col_gap = (max(26.0, 1.6 * eff_tsize) + 0.6 * arrow_len) if has_edges else max(16.0, 1.0 * eff_tsize)
-        base_row_gap = (max(24.0, 1.5 * eff_tsize) + 0.5 * arrow_len) if has_edges else max(16.0, 1.0 * eff_tsize)
+        base_col_gap = (max(36.0, 2.8 * eff_tsize) + 0.6 * arrow_len) if has_edges else max(42.0, 3.5 * eff_tsize)
+        base_row_gap = (max(26.0, 1.75 * eff_tsize) + 0.5 * arrow_len) if has_edges else max(28.0, 2.2 * eff_tsize)
         col_min_gaps = [base_col_gap] * max(ncols - 1, 0)
         row_min_gaps = [base_row_gap] * max(nrows - 1, 0)
 
@@ -8844,14 +11220,14 @@ class Flow(Canvas):
         p = float(pad)
 
         if x_range is None and self._auto_width:
-            nat_cgaps = [max(g, 2.8 * eff_tsize) for g in col_min_gaps]
+            nat_cgaps = [max(g, 5.2 * eff_tsize) for g in col_min_gaps]
             nat_w = round(sum(col_ws) + sum(nat_cgaps) + 2.0 * p, 2)
             self._base_width = nat_w
             self.width = nat_w
             self._auto_width = False
 
         if y_range is None and self._auto_height:
-            nat_rgaps = [max(g, 2.2 * eff_tsize) for g in row_min_gaps]
+            nat_rgaps = [max(g, 3.5 * eff_tsize) for g in row_min_gaps]
             nat_h = round(sum(row_hs) + sum(nat_rgaps) + 2.0 * p, 2)
             self._base_height = nat_h
             self.height = nat_h
@@ -8879,6 +11255,18 @@ class Flow(Canvas):
             self._base_height = new_h
             self.height = new_h
             y_hi = new_h - p
+
+        self._used_auto_layout = True
+        if x_range is None and ncols >= 2:
+            max_gx_span = sum(col_ws) + sum(max(g, 7.2 * eff_tsize) for g in col_min_gaps)
+            if (x_hi - x_lo) > max_gx_span + 1.0:
+                mid_gx = 0.5 * (x_lo + x_hi)
+                x_lo, x_hi = mid_gx - 0.5 * max_gx_span, mid_gx + 0.5 * max_gx_span
+        if y_range is None and nrows >= 2:
+            max_gy_span = sum(row_hs) + sum(max(g, 5.4 * eff_tsize) for g in row_min_gaps)
+            if (y_hi - y_lo) > max_gy_span + 1.0:
+                mid_gy = 0.5 * (y_lo + y_hi)
+                y_lo, y_hi = mid_gy - 0.5 * max_gy_span, mid_gy + 0.5 * max_gy_span
 
         col_xs = self._distributeExtents(col_ws, x_lo, x_hi, min_gaps=col_min_gaps)
         row_ys = self._distributeExtents(row_hs, y_lo, y_hi, min_gaps=row_min_gaps)

@@ -41,6 +41,7 @@ are right/top margins. Mapping is linear in each direction.
 | Method | Input coordinates or dimensions |
 | --- | --- |
 | `addPlot`, `addScatterPlot`, `addBarPlot`, `addBar`, `addHorizontalBar` | Positions/heights/lengths in data coordinates |
+| `addCandlestick`, `addContour`, `addHistogram`, `addEcdf`, `addViolinPlot` | Data coordinates (candle/violin widths in canvas units or `"auto"`) |
 | `addFillBetween`, `addHLine`, `addVLine`, `addErrorBars` | Data coordinates |
 | `addBoxPlot`, `addGantt` | Data coordinates for positions/intervals; box width / bar height in canvas units |
 | `addTicksX`, `addTicksY` | Tick values in data coordinates |
@@ -280,6 +281,168 @@ assign a distinct palette color to each box, a sequence of colors, or a single
 color string (leaving `color=None` uses one palette color for the whole series).
 `show_means=True` draws a white circle at each sample mean, and
 `show_outliers=True` marks points outside the whiskers.
+
+## Logarithmic scales (`xscale="log"`, `yscale="log"`)
+
+Pass `xscale="log"` and/or `yscale="log"` (with optional `xbase=10`, `ybase=10`,
+or `xbase=2` for binary scaling) on `Plot(...)`, `Figure.subplot(...)`,
+`Figure.subplots(...)`, or `DataFramePlots(...)`:
+
+```python
+import numpy as np
+from svgflow import Plot, PlotStyle
+
+f = np.geomspace(1.0, 1e4, 60)
+psd = 120.0 * (f ** -1.65)
+
+p = Plot(360, 660, xscale="log", yscale="log",
+         style=PlotStyle.theme("ocean", base_size=13), background="white")
+p.easyAxes(directed=False, grid=True)
+p.addFillBetween(f, psd * 0.65, psd * 1.5, color="#0284c7", opacity=0.18, label="95% CI")
+p.addPlot(f, psd, color="#03045e", thickness=2.5, label=r"f^(-5/3) scaling")
+p.addAxisLabels("Frequency (Hz)", "Power spectral density")
+p.addTitle("Log-log power spectrum")
+p.addLegend()
+p.save("loglog.svg")
+```
+
+With `x_range="auto"` / `y_range="auto"`, logarithmic axes snap automatically to
+clean integer powers of the base, format major ticks cleanly (`0.01`..`1000` in
+compact decimal form and larger/smaller powers with Unicode superscripts such as
+`10⁴` or `10⁻³`), and draw base-10 sub-decade minor tick notches (`2..9 × 10^k`)
+automatically. Non-positive values are skipped safely during auto-ranging, and
+`addBarPlot` / `addFillBetween` clamp zero baselines to the positive lower axis
+bound automatically.
+
+## Candlestick (OHLC) plots
+
+`addCandlestick(x, open, high, low, close, ...)` renders financial and interval
+open-high-low-close charts with automatic body sizing (`bar_width="auto"`),
+tight non-zero price auto-ranging, hollow or filled bullish bodies
+(`hollow_up=True`), crisp horizontal strokes for doji candles (`open == close`),
+and rich OHLC + signed `%` change hover tooltips:
+
+```python
+from svgflow import Plot, PlotStyle
+
+days = [1, 2, 3, 4, 5]
+opens  = [182.0, 185.4, 183.8, 186.5, 185.9]
+highs  = [186.2, 186.8, 187.5, 188.0, 190.4]
+lows   = [181.1, 182.9, 183.0, 184.2, 185.2]
+closes = [185.4, 183.8, 186.5, 185.9, 189.7]
+
+p = Plot(360, 680, style=PlotStyle.scaled(13), background="white")
+p.easyAxes(directed=False, grid=True)
+p.addCandlestick(days, opens, highs, lows, closes,
+                 labels=["Mon", "Tue", "Wed", "Thu", "Fri"], label="OHLC")
+p.addPlot(days, [183.5, 184.2, 185.0, 185.8, 187.2],
+          color="#2563eb", thickness=2, label="5-day EMA")
+p.addAxisLabels("Session", "Price ($)")
+p.addTitle("Daily OHLC candlestick chart")
+p.addLegend(anchor="NW")
+p.save("candlestick.svg")
+```
+
+For interactive multi-ticker candlestick dashboards directly from a table or
+DataFrame, use `DataFramePlots(df, keys="ticker", x="date", kind="candlestick", open="open", high="high", low="low", close="close")`.
+
+## Contour plots (filled iso-bands and labeled iso-lines)
+
+`addContour(z, x=..., y=..., ...)` (or Matplotlib-style `addContour(x, y, z, ...)`)
+computes exact vector contours in pure NumPy via Marching Squares with a
+4-triangle bilinear center saddle resolver—accepting either a 2D array `Z` of
+shape `(ny, nx)` or a callable `z(X, Y)` evaluated on `np.meshgrid(x, y)`:
+
+```python
+import numpy as np
+from svgflow import Plot, PlotStyle
+
+xs = np.linspace(-3.0, 3.0, 80)
+ys = np.linspace(-2.5, 2.5, 70)
+field = lambda X, Y: np.exp(-(X**2 + Y**2) / 2.4) - 0.6 * np.exp(-((X - 1.2)**2 + (Y + 0.7)**2) / 0.8)
+
+p = Plot(400, 640, style=PlotStyle.scaled(13), background="white")
+p.addContour(xs, ys, field, levels=20, filled=True, cmap="coolwarm",
+             colorbar=True, colorbar_label="Potential")
+p.addContour(xs, ys, field, levels=[-0.4, -0.2, 0.2, 0.5, 0.8],
+             filled=False, color="#0f172a", thickness=1.1,
+             dashed="negative", inline_labels=True)
+p.easyAxes(directed=False, grid=False)
+p.addAxisLabels("x", "y")
+p.addTitle("Filled iso-band contours with labeled iso-lines")
+p.save("contour.svg")
+```
+
+- **Why vector iso-bands instead of 2D SVG gradients?** Browser SVG engines
+  only support 1D `<linearGradient>` and `<radialGradient>` (SVG 2 mesh
+  gradients are not supported in browsers). `addContour(..., filled=True)`
+  generates watertight vector iso-band `<path>` polygons (merging interior cell
+  runs for compact SVG size) while rendering the continuous **colorbar** with an
+  SVG `<linearGradient>`. Use `levels=10..14` for stepped bands or
+  `levels=24..36` for smooth continuous-looking vector shading.
+- **Inline labels & negative dashing**: on line contours (`filled=False`),
+  `inline_labels=True` places rotated level values with a crisp background halo
+  along curves, and `dashed="negative"` automatically dashes negative contour
+  levels per scientific convention.
+
+## Histograms, KDE overlays, and empirical CDFs
+
+`addHistogram(data, ...)` draws `"bar"`, `"stepfilled"`, or `"step"` histograms
+(using Freedman–Diaconis / Sturges `"auto"` binning by default, or geometric
+bins automatically when `xscale="log"`) with an optional pure-NumPy Gaussian
+kernel density overlay (`kde=True`), while `addEcdf(data, ...)` plots exact
+step-function empirical CDFs or complementary survival curves
+(`complementary=True`, ideal with `yscale="log"`):
+
+```python
+import numpy as np
+from svgflow import Plot, PlotStyle
+
+rng = np.random.default_rng(42)
+ctrl = rng.normal(24.0, 3.4, 300)
+treat = rng.normal(19.5, 2.8, 300)
+
+p = Plot(360, 660, style=PlotStyle.theme("ocean", base_size=13), background="white")
+p.easyAxes(directed=False, grid=True)
+p.addHistogram(ctrl, histtype="stepfilled", opacity=0.45, kde=True, label="Control")
+p.addHistogram(treat, histtype="stepfilled", opacity=0.45, kde=True, label="Treatment")
+p.addAxisLabels("Latency (ms)", "Count")
+p.addTitle("Latency distributions with Gaussian KDE")
+p.addLegend()
+p.save("histogram.svg")
+```
+
+Both are also available declaratively in `DataFramePlots` via `kind="histogram"`
+(with `bins=`, `density=`, `kde=`) and `kind="ecdf"` (with `complementary=`).
+
+## Violin and half-violin raincloud plots
+
+`addViolinPlot(data, positions=..., ...)` renders smooth kernel-density
+envelopes (`side="both"` for classic symmetric violins, or `side="right"` /
+`"left"` for half-violins) paired with an inner Tukey IQR box + median dot
+(`show_box=True`), optional mean diamond (`show_means=True`), and deterministic
+jittered sample points (`show_points=True` for raincloud plots):
+
+```python
+import numpy as np
+from svgflow import Plot, PlotStyle
+
+rng = np.random.default_rng(7)
+cohorts = [
+    rng.normal(25, 3.0, 80),
+    np.concatenate([rng.normal(19, 1.8, 45), rng.normal(30, 2.0, 35)]),
+    rng.lognormal(3.2, 0.22, 80),
+]
+
+p = Plot(380, 680, style=PlotStyle.theme("nord", base_size=13), background="white")
+p.easyAxes(directed=False, grid=True)
+p.addViolinPlot(cohorts, side="right", color="cycle",
+                show_box=True, show_means=True, show_points=True,
+                labels=["Gaussian", "Bimodal", "Log-normal"])
+p.addAxisLabels("Cohort", "Response time (ms)")
+p.addTitle("Half-violin raincloud comparison")
+p.save("violin.svg")
+```
 
 ## Gantt charts
 

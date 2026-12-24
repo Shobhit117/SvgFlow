@@ -18,7 +18,7 @@ from xml.sax.saxutils import escape as xml_escape
 
 import numpy as np
 
-from .katex_bundle import approx_math_plain_text, has_math_tokens
+from .katex_bundle import approx_math_plain_text, format_html_segments, has_math_tokens, measure_mixed_line_metrics
 from .text_metrics import DEFAULT_FONT, FontInput, get_font, is_bold, resolve_font, text_width, wrap_text
 
 Number: TypeAlias = int | float | np.number
@@ -434,8 +434,8 @@ def _compute_column_widths(
             return [target_width * w / total for w in cw]
         return cw
 
-    def _measure_str(raw: str) -> str:
-        return approx_math_plain_text(raw) if has_math_tokens(raw) else raw
+    def _line_w(raw: str, sz: float, bold_flag: bool) -> float:
+        return measure_mixed_line_metrics(raw, sz, lambda seg_s: text_width(seg_s, sz, font=font, bold=bold_flag))[0]
 
     natural: list[float] = []
     min_w: list[float] = []
@@ -443,16 +443,18 @@ def _compute_column_widths(
         max_line = 0.0
         longest_word = style.font_size * 1.5
         if table.headers is not None:
-            hdr_txt = _measure_str(str(table.headers[c]))
-            for line in hdr_txt.split("\n"):
-                max_line = max(max_line, text_width(line, style.header_size, font=font, bold=hdr_bold))
-            for word in hdr_txt.split():
+            raw_hdr = str(table.headers[c])
+            for line in raw_hdr.split("\n"):
+                max_line = max(max_line, _line_w(line, style.header_size, hdr_bold))
+            hdr_probe = approx_math_plain_text(raw_hdr) if has_math_tokens(raw_hdr) else raw_hdr
+            for word in hdr_probe.split():
                 longest_word = max(longest_word, text_width(word, style.header_size, font=font, bold=hdr_bold))
         for r in range(table.nrows):
-            cell = _measure_str(table.rows[r][c])
-            for line in cell.split("\n"):
-                max_line = max(max_line, text_width(line, style.font_size, font=font))
-            for word in cell.split():
+            raw_cell = table.rows[r][c]
+            for line in raw_cell.split("\n"):
+                max_line = max(max_line, _line_w(line, style.font_size, False))
+            cell_probe = approx_math_plain_text(raw_cell) if has_math_tokens(raw_cell) else raw_cell
+            for word in cell_probe.split():
                 longest_word = max(longest_word, text_width(word, style.font_size, font=font))
         nat = max(max_line + pad2 + 2.0, pad2 + style.font_size * 1.5)
         mn = min(nat, max(longest_word + pad2 + 2.0, pad2 + style.font_size * 1.8))
@@ -518,28 +520,67 @@ def render_svg_table(
     hdr_bold = is_bold(st.header_weight)
     bold_set = {r if r >= 0 else table.nrows + r for r in (bold_rows or ())}
     custom_fills = {(r if r >= 0 else table.nrows + r): col for r, col in (row_fills or {}).items()}
+    enable_math = bool(getattr(canvas, "math", False))
 
     hdr_wrapped: list[list[str]] | None = None
+    hdr_math: list[bool] = []
     hdr_h = 0.0
     if table.headers is not None:
-        hdr_wrapped = [
-            _wrap_cell(str(table.headers[c]), max(cwidths[c] - 2 * st.pad_x, 8.0), st.header_size, font, hdr_bold)
-            for c in range(table.ncols)
-        ]
-        max_hdr_lines = max(len(lines) for lines in hdr_wrapped)
-        hdr_h = max_hdr_lines * st.header_size * st.line_height + 2 * st.pad_y
+        hdr_wrapped = []
+        max_hdr_content_h = 0.0
+        for c in range(table.ncols):
+            raw_h_str = str(table.headers[c])
+            has_m_h = has_math_tokens(raw_h_str)
+            is_m = enable_math and has_m_h
+            hdr_math.append(is_m)
+            measure_h_str = approx_math_plain_text(raw_h_str) if is_m else raw_h_str
+            wrapped_h = _wrap_cell(measure_h_str, max(cwidths[c] - 2 * st.pad_x, 8.0), st.header_size, font, hdr_bold)
+            hdr_wrapped.append(wrapped_h)
+            if has_m_h:
+                cell_mh = sum(
+                    max(
+                        st.header_size * st.line_height,
+                        sum(measure_mixed_line_metrics(ln, st.header_size, lambda seg_s: text_width(seg_s, st.header_size, font=font, bold=hdr_bold))[1:])
+                        + 0.24 * st.header_size,
+                    )
+                    for ln in raw_h_str.split("\n")
+                )
+                max_hdr_content_h = max(max_hdr_content_h, cell_mh, len(wrapped_h) * st.header_size * st.line_height)
+            else:
+                max_hdr_content_h = max(max_hdr_content_h, len(wrapped_h) * st.header_size * st.line_height)
+        hdr_h = max_hdr_content_h + 2 * st.pad_y
 
     body_wrapped: list[list[list[str]]] = []
+    body_math: list[list[bool]] = []
     row_heights: list[float] = []
     for r in range(table.nrows):
         is_b = r in bold_set
-        r_cells = [
-            _wrap_cell(table.rows[r][c], max(cwidths[c] - 2 * st.pad_x, 8.0), st.font_size, font, is_b)
-            for c in range(table.ncols)
-        ]
+        r_cells: list[list[str]] = []
+        r_mflags: list[bool] = []
+        row_content_h = 0.0
+        for c in range(table.ncols):
+            raw_c_str = table.rows[r][c]
+            has_m_c = has_math_tokens(raw_c_str)
+            is_m = enable_math and has_m_c
+            r_mflags.append(is_m)
+            measure_c_str = approx_math_plain_text(raw_c_str) if is_m else raw_c_str
+            wrapped_c = _wrap_cell(measure_c_str, max(cwidths[c] - 2 * st.pad_x, 8.0), st.font_size, font, is_b)
+            r_cells.append(wrapped_c)
+            if has_m_c:
+                cell_ch = sum(
+                    max(
+                        st.font_size * st.line_height,
+                        sum(measure_mixed_line_metrics(ln, st.font_size, lambda seg_s: text_width(seg_s, st.font_size, font=font, bold=is_b))[1:])
+                        + 0.24 * st.font_size,
+                    )
+                    for ln in raw_c_str.split("\n")
+                )
+                row_content_h = max(row_content_h, cell_ch, len(wrapped_c) * st.font_size * st.line_height)
+            else:
+                row_content_h = max(row_content_h, len(wrapped_c) * st.font_size * st.line_height)
         body_wrapped.append(r_cells)
-        max_lines = max((len(lines) for lines in r_cells), default=1)
-        row_heights.append(max_lines * st.font_size * st.line_height + 2 * st.pad_y)
+        body_math.append(r_mflags)
+        row_heights.append(max(row_content_h, st.font_size * st.line_height) + 2 * st.pad_y)
 
     tbl_h = hdr_h + sum(row_heights)
     if tbl_h <= 0:
@@ -651,53 +692,119 @@ def render_svg_table(
             f'fill="none" stroke="{outer_col}" stroke-width="{st.outer_thickness}"/>'
         )
 
-    # 3. Header & cell text
+    # 3. Header & cell text (using KaTeX <foreignObject> when a cell contains math delimiters)
     font_esc = xml_escape(get_font(font).css_family(), {'"': "&quot;"})
-    if hdr_wrapped is not None:
+    if hdr_wrapped is not None and table.headers is not None:
         for c, lines in enumerate(hdr_wrapped):
-            parts.extend(
-                _svg_cell_text(
-                    lines,
-                    col_x[c],
-                    tbl_y,
-                    cwidths[c],
-                    hdr_h,
-                    table.aligns[c],
-                    st.pad_x,
-                    st.header_size,
-                    st.line_height,
-                    st.header_color,
-                    font_esc,
-                    st.header_weight,
+            if hdr_math[c]:
+                parts.append(
+                    _svg_math_cell(
+                        str(table.headers[c]),
+                        col_x[c],
+                        tbl_y,
+                        cwidths[c],
+                        hdr_h,
+                        table.aligns[c],
+                        st.pad_x,
+                        st.header_size,
+                        st.line_height,
+                        st.header_color,
+                        font_esc,
+                        st.header_weight,
+                    )
                 )
-            )
+            else:
+                parts.extend(
+                    _svg_cell_text(
+                        lines,
+                        col_x[c],
+                        tbl_y,
+                        cwidths[c],
+                        hdr_h,
+                        table.aligns[c],
+                        st.pad_x,
+                        st.header_size,
+                        st.line_height,
+                        st.header_color,
+                        font_esc,
+                        st.header_weight,
+                    )
+                )
 
     ry = tbl_y + hdr_h
     for r, r_cells in enumerate(body_wrapped):
         rh = row_heights[r]
         weight: str | Number | None = "bold" if r in bold_set else None
         for c, lines in enumerate(r_cells):
-            parts.extend(
-                _svg_cell_text(
-                    lines,
-                    col_x[c],
-                    ry,
-                    cwidths[c],
-                    rh,
-                    table.aligns[c],
-                    st.pad_x,
-                    st.font_size,
-                    st.line_height,
-                    st.text_color,
-                    font_esc,
-                    weight,
+            if body_math[r][c]:
+                parts.append(
+                    _svg_math_cell(
+                        table.rows[r][c],
+                        col_x[c],
+                        ry,
+                        cwidths[c],
+                        rh,
+                        table.aligns[c],
+                        st.pad_x,
+                        st.font_size,
+                        st.line_height,
+                        st.text_color,
+                        font_esc,
+                        weight,
+                    )
                 )
-            )
+            else:
+                parts.extend(
+                    _svg_cell_text(
+                        lines,
+                        col_x[c],
+                        ry,
+                        cwidths[c],
+                        rh,
+                        table.aligns[c],
+                        st.pad_x,
+                        st.font_size,
+                        st.line_height,
+                        st.text_color,
+                        font_esc,
+                        weight,
+                    )
+                )
         ry += rh
 
     parts.append("</g>")
     canvas.contents.append("\n".join(parts))
     return total_w * fit_scale, total_h * fit_scale
+
+
+def _svg_math_cell(
+    raw_text: str,
+    cx: float,
+    cy: float,
+    cw: float,
+    ch: float,
+    align: TableAlign,
+    pad_x: float,
+    size: float,
+    line_height: float,
+    color: Color,
+    font_esc: str,
+    weight: str | Number | None,
+) -> str:
+    """Render an SVG table cell containing KaTeX math inside an XHTML ``<foreignObject>``."""
+    just_h = "flex-start" if align == "left" else ("flex-end" if align == "right" else "center")
+    wt = xml_escape(str(weight)) if weight is not None else "400"
+    col_esc = xml_escape(str(color))
+    inner_xhtml = format_html_segments(raw_text, xml_escape, enable_math=True, xhtml=True)
+    return (
+        f'<foreignObject x="{cx:.2f}" y="{cy:.2f}" width="{cw:.2f}" height="{ch:.2f}">'
+        f'<div xmlns="http://www.w3.org/1999/xhtml" '
+        f'style="display:flex;align-items:center;justify-content:{just_h};width:100%;height:100%;'
+        f'padding:0 {pad_x:.2f}px;box-sizing:border-box;font-family:{font_esc};'
+        f'font-size:{size}px;font-weight:{wt};line-height:{line_height};color:{col_esc};text-align:{align};">'
+        f'<div style="white-space:pre-line;">{inner_xhtml}</div>'
+        "</div></foreignObject>"
+    )
 
 
 def _svg_cell_text(
@@ -795,13 +902,15 @@ def render_html_table(
     outer_col = st.outer_border or (hdr_rule_col if booktabs else st.line_color)
     rx = max(0.0, st.corner_radius) if outer_box else 0.0
 
+    solid_row_bg = "var(--card, #ffffff)" if st.row_fill == "none" else st.row_fill
+    th_bg = solid_row_bg if st.header_fill == "none" else st.header_fill
     wrap_styles = [
         f"--sf-tf-size:{st.font_size}px",
         f"--sf-th-size:{st.header_size}px",
         f"--sf-tpad-x:{st.pad_x}px",
         f"--sf-tpad-y:{st.pad_y}px",
         f"--sf-tlh:{st.line_height}",
-        f"--sf-th-bg:{'transparent' if st.header_fill == 'none' else st.header_fill}",
+        f"--sf-th-bg:{th_bg}",
         f"--sf-th-fg:{st.header_color}",
         f"--sf-th-wt:{st.header_weight}",
         f"--sf-tr-bg:{'transparent' if st.row_fill == 'none' else st.row_fill}",

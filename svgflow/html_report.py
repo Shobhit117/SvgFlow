@@ -27,6 +27,7 @@ from .katex_bundle import (
     format_html_segments,
     load_katex_js,
     strip_outer_math_delimiters,
+    upgrade_svg_math_text,
 )
 from .numbering import (
     BibEntry,
@@ -44,6 +45,58 @@ _SYSTEM_FONT_STACK = 'system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, A
 
 BlockAlign = Literal["left", "center", "right"]
 _ReportMaxWidth = Literal["auto", "wide", "full"] | Number | str | None
+_FigureWidthSpec = Literal["auto", "full", "100%"] | Number | str | None
+
+
+def _normalize_figure_width(
+    width: _FigureWidthSpec,
+    *,
+    full_width: bool = False,
+    param_name: str = "width",
+) -> tuple[str, float | None, str | None]:
+    """Validate and normalize a figure width spec into ``(mode, px_value, css_value)``.
+
+    Returns one of:
+    * ``("auto", None, None)`` for native SVG width (``None`` or ``"auto"``),
+    * ``("full", None, None)`` for 100% of the content box (``"full"``, ``"100%"``, or ``full_width=True``),
+    * ``("px", val, None)`` for a positive numeric pixel width, or
+    * ``("css", None, css_len)`` for a safe CSS length/percentage (e.g. ``"80%"``, ``"900px"``).
+    """
+    if not isinstance(full_width, bool):
+        raise TypeError("full_width must be a bool")
+    if full_width:
+        if width is not None and not (isinstance(width, str) and width.strip().lower() in ("full", "100%")):
+            raise ValueError("do not pass both width and full_width=True")
+        return ("full", None, None)
+    if width is None:
+        return ("auto", None, None)
+    if isinstance(width, bool):
+        raise TypeError(f"{param_name} must be 'full', '100%', 'auto', None, a positive number, or a CSS width string")
+    if isinstance(width, (int, float)):
+        val = float(width)
+        if not (val > 0):
+            raise ValueError(f"numeric {param_name} must be positive, got {width!r}")
+        return ("px", val, None)
+    if isinstance(width, str):
+        s = width.strip()
+        low = s.lower()
+        if low == "auto":
+            return ("auto", None, None)
+        if low in ("full", "100%"):
+            return ("full", None, None)
+        if low.endswith("px"):
+            try:
+                px_val = float(low[:-2].strip())
+                if px_val <= 0:
+                    raise ValueError(f"{param_name} must be positive, got {width!r}")
+                return ("px", px_val, None)
+            except ValueError as exc:
+                if "must be positive" in str(exc):
+                    raise
+        if not s or any(ch in s for ch in ";{}<>\"'\r\n"):
+            raise ValueError(f"invalid {param_name} CSS value {width!r}")
+        return ("css", None, s)
+    raise TypeError(f"{param_name} must be 'full', '100%', 'auto', None, a positive number, or a CSS width string")
 
 
 def _normalize_block_align(value: str | None, param_name: str = "align") -> BlockAlign:
@@ -92,7 +145,7 @@ body { margin: 0; font-family: var(--sf-font); color: var(--fg); background: var
 .sf-shell { width: 100%; max-width: var(--sf-max-w, 1400px); margin: 0 auto; padding: 0 var(--sf-pad-x); }
 header { padding: 24px 0 10px; }
 h1 { margin: 0 0 4px; font-size: 1.6rem; font-weight: 650; }
-.sf-desc { margin: 4px 0 0; max-width: min(100%, 90ch); color: var(--muted); white-space: pre-line; line-height: 1.5; }
+.sf-desc { margin: 4px 0 0; max-width: 100%; color: var(--muted); white-space: pre-line; line-height: 1.5; }
 .sf-view > .sf-desc { margin: 2px 0 18px; }
 .sf-tabbar { display: flex; align-items: center; gap: 6px; padding: 8px 0 0; border-bottom: 1px solid var(--line); }
 .sf-tabs { flex: 1; min-width: 0; display: flex; flex-wrap: nowrap; gap: 4px; overflow-x: auto; scrollbar-width: none; margin-bottom: -1px; }
@@ -172,7 +225,7 @@ main { padding: 18px 0 32px; }
 .sf-view > .sf-sec-h1:first-child, .sf-view > .sf-sec-h2:first-child { margin-top: 4px; }
 .sf-sec-num { color: var(--accent); margin-right: .45em; font-variant-numeric: tabular-nums; }
 .sf-prose { width: 100%; max-width: 100%; line-height: 1.64; margin: 10px 0 14px; color: var(--fg); }
-.sf-prose p { margin: 0 0 10px; max-width: min(100%, 90ch); white-space: pre-line; }
+.sf-prose p { margin: 0 0 10px; max-width: 100%; white-space: pre-line; }
 .sf-prose p:last-child { margin: 0; }
 .sf-math-disp { display: block; text-align: center; margin: .65em 0; overflow-x: auto; overflow-y: hidden; }
 .sf-eq-block { width: 100%; max-width: 100%; margin: 16px 0 20px; padding: 12px 18px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
@@ -217,10 +270,11 @@ svg .sf-cite { cursor: pointer; fill: var(--accent); text-decoration: underline;
 .sf-bib { list-style: none; margin: 12px 0 22px; padding: 0; width: 100%; max-width: 100%; display: flex; flex-direction: column; gap: 10px; }
 .sf-bib-item { display: flex; align-items: baseline; gap: 12px; padding: 4px 8px; margin: 0 -8px; border-radius: 6px; line-height: 1.55; color: var(--fg); }
 .sf-bib-num { flex: 0 0 auto; min-width: 2.3rem; text-align: right; font-weight: 650; color: var(--accent); font-variant-numeric: tabular-nums; user-select: none; }
-.sf-bib-body { flex: 1; min-width: 0; max-width: min(100%, 90ch); word-break: break-word; }
+.sf-bib-body { flex: 1; min-width: 0; max-width: 100%; word-break: break-word; }
 .sf-bib-url { display: inline-flex; align-items: center; gap: 3px; margin-left: 8px; font-size: .86em; color: var(--accent); text-decoration: none; border-bottom: 1px solid rgba(37,99,235,.32); word-break: break-all; }
 .sf-bib-url:hover { border-bottom-color: var(--accent); }
 .sf-doc-fig { width: min(100%, calc(var(--sf-w, 640px) + 18px)); max-width: 100%; margin: 14px auto 18px 0; }
+.sf-doc-fig.sf-fig-full { width: 100%; }
 .sf-doc-fig.sf-align-center { margin-left: auto; margin-right: auto; }
 .sf-doc-fig.sf-align-right { margin-left: auto; margin-right: 0; }
 .sf-svg-stage { position: relative; }
@@ -229,6 +283,8 @@ svg .sf-cite { cursor: pointer; fill: var(--accent); text-decoration: underline;
 .sf-table-block .sf-tbl-cap:last-child { margin: 8px 4px 0; }
 .sf-cap-num { color: var(--fg); font-weight: 650; }
 .sf-df-block { --sf-df-w: 640px; margin: 14px 0 20px; }
+.sf-df-block.sf-fig-full > .sf-plots.sf-single { grid-template-columns: minmax(0, 1fr); }
+.sf-df-block.sf-fig-full > .sf-fig-cap { max-width: 100%; }
 .sf-df-block.sf-align-center > .sf-controls { justify-content: center; }
 .sf-df-block.sf-align-right > .sf-controls { justify-content: flex-end; }
 .sf-df-block.sf-align-center > .sf-status { text-align: center; }
@@ -255,8 +311,8 @@ svg .sf-cite { cursor: pointer; fill: var(--accent); text-decoration: underline;
 .sf-tbl-search:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 2px rgba(37,99,235,.15); }
 .sf-tbl-count { font-size: .76rem; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .sf-table-wrap { display: inline-block; max-width: 100%; overflow-x: auto; background: var(--sf-tr-bg, #ffffff); }
-.sf-table { border-collapse: collapse; font-family: var(--sf-tfont, inherit); font-size: var(--sf-tf-size, 14px); line-height: var(--sf-tlh, 1.25); color: var(--sf-tr-fg, var(--fg)); font-variant-numeric: tabular-nums; min-width: 240px; }
-.sf-table thead th { position: sticky; top: 0; z-index: 1; background: var(--sf-th-bg, #f1f5f9); color: var(--sf-th-fg, #0f172a); font-size: var(--sf-th-size, 14px); font-weight: var(--sf-th-wt, 700); padding: var(--sf-tpad-y, 7px) var(--sf-tpad-x, 12px); white-space: nowrap; user-select: none; }
+.sf-table { border-collapse: separate; border-spacing: 0; font-family: var(--sf-tfont, inherit); font-size: var(--sf-tf-size, 14px); line-height: var(--sf-tlh, 1.25); color: var(--sf-tr-fg, var(--fg)); font-variant-numeric: tabular-nums; min-width: 240px; }
+.sf-table thead th { position: sticky; top: 0; z-index: 2; background: var(--sf-th-bg, #f1f5f9); color: var(--sf-th-fg, #0f172a); font-size: var(--sf-th-size, 14px); font-weight: var(--sf-th-wt, 700); padding: var(--sf-tpad-y, 7px) var(--sf-tpad-x, 12px); white-space: nowrap; user-select: none; }
 .sf-table[data-sf-sortable="1"] thead th { cursor: pointer; }
 .sf-table[data-sf-sortable="1"] thead th:hover { filter: brightness(0.97); }
 .sf-table[data-sf-sortable="1"] thead th[aria-sort="ascending"]::after { content: " \25b2"; font-size: .72em; opacity: .75; }
@@ -480,9 +536,11 @@ _JS = r"""
         });
       } else if (blk.type === "svg") {
         var fAlignCls = (blk.align === "center" || blk.align === "right") ? (" sf-align-" + blk.align) : "";
-        var fig = el("figure", "sf-plot sf-doc-fig" + fAlignCls);
+        var fFullCls = blk.full_width ? " sf-fig-full" : "";
+        var fig = el("figure", "sf-plot sf-doc-fig" + fFullCls + fAlignCls);
         if (blk.id) fig.id = blk.id;
-        if (blk.width) fig.style.setProperty("--sf-w", blk.width + "px");
+        if (blk.css_width) fig.style.width = "min(100%, " + blk.css_width + ")";
+        else if (!blk.full_width && blk.width) fig.style.setProperty("--sf-w", blk.width + "px");
         var stage = el("div", "sf-svg-stage");
         fig.appendChild(stage);
         if (blk.caption_html) {
@@ -504,8 +562,10 @@ _JS = r"""
         });
       } else if (blk.type === "df_plots") {
         var dAlignCls = (blk.align === "center" || blk.align === "right") ? (" sf-align-" + blk.align) : "";
-        var wrap = el("div", "sf-df-block" + dAlignCls);
+        var dFullCls = blk.full_width ? " sf-fig-full" : "";
+        var wrap = el("div", "sf-df-block" + dFullCls + dAlignCls);
         if (blk.id) wrap.id = blk.id;
+        if (blk.css_width) wrap.style.width = "min(100%, " + blk.css_width + ")";
         section.appendChild(wrap);
         var subExp = mountExplorer(wrap, blk, "sf-" + index + "-b" + bIdx, false);
         Hydrators.push(function () { refresh(subExp, 0, false); });
@@ -915,8 +975,9 @@ svg .sf-leg-hit { cursor: pointer; pointer-events: all; transition: fill-opacity
 svg .sf-leg-hit:hover { fill-opacity: .11; }
 svg .sf-series-off, svg .sf-fseries-off { display: none !important; }
 svg .sf-series-dim:not(.sf-hit), svg .sf-fseries-dim:not(.sf-hit) { opacity: .16 !important; transition: opacity .12s; }
-svg [data-sf-leg-txt], svg [data-sf-fleg-txt] { transition: fill-opacity .12s; }
-svg [data-sf-leg-txt].sf-leg-off, svg [data-sf-fleg-txt].sf-leg-off { fill-opacity: .36; text-decoration: line-through; }
+svg [data-sf-leg-txt], svg [data-sf-fleg-txt] { transition: fill-opacity .12s, opacity .12s; }
+svg [data-sf-leg-txt].sf-leg-off, svg [data-sf-fleg-txt].sf-leg-off { fill-opacity: .36; opacity: .36; text-decoration: line-through; }
+svg foreignObject .sf-ref, svg foreignObject .sf-cite { cursor: pointer; color: var(--accent); pointer-events: auto; text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 2px; }
 svg [data-sf-leg-sw], svg [data-sf-fleg-sw] { transition: opacity .12s; }
 svg [data-sf-leg-sw].sf-leg-off, svg [data-sf-fleg-sw].sf-leg-off { opacity: .25; }
 .sf-tooltip {
@@ -1141,7 +1202,7 @@ _SHARED_JS = r"""
     var svg = rawSvg;
     if (typeof window.katex !== "undefined" && svg.indexOf("data-sf-tex=") >= 0) {
       try {
-        if (typeof document !== "undefined" && document.body && svg.indexOf("data-sf-autofit=") >= 0) {
+        if (typeof document !== "undefined" && document.body) {
           var sz = parseSvgSize(svg);
           var probe = makeEl("div");
           probe.style.cssText = "position:fixed;left:-99999px;top:0;visibility:hidden;pointer-events:none;width:" + sz.w + "px;height:" + sz.h + "px;";
@@ -2224,15 +2285,17 @@ class HtmlReport:
         references_tab: bool | Literal["auto"] = "auto",
         math: bool = True,
         max_width: _ReportMaxWidth = "auto",
+        figure_width: _FigureWidthSpec = None,
         figure_align: BlockAlign = "left",
         table_align: BlockAlign = "left",
     ) -> None:
-        """Create an empty report with a page ``title``, optional ``description``, ``font``, ``numbering``, ``toc``, ``references``, ``math``, ``max_width`` and default alignments."""
+        """Create an empty report with a page ``title``, optional ``description``, ``font``, ``numbering``, ``toc``, ``references``, ``math``, ``max_width``, ``figure_width`` and default alignments."""
         if toc != "auto" and not isinstance(toc, bool):
             raise ValueError("toc must be True, False or 'auto'")
         if references_tab != "auto" and not isinstance(references_tab, bool):
             raise ValueError("references_tab must be True, False or 'auto'")
         norm_max_w = _normalize_report_max_width(max_width)
+        _normalize_figure_width(figure_width, param_name="figure_width")
         norm_fig_al = _normalize_block_align(figure_align, "figure_align")
         norm_tbl_al = _normalize_block_align(table_align, "table_align")
         self.title, self.description, self.footer = title, description, footer
@@ -2246,6 +2309,7 @@ class HtmlReport:
         self.references_tab: bool | Literal["auto"] = references_tab
         self.math = bool(math)
         self.max_width: str = norm_max_w
+        self.figure_width: _FigureWidthSpec = figure_width
         self.figure_align: BlockAlign = norm_fig_al
         self.table_align: BlockAlign = norm_tbl_al
         self._refs = RefBook(self.numbering)
@@ -2490,12 +2554,20 @@ class HtmlReport:
         *,
         caption: str | None = None,
         label: str | None = None,
-        width: Number | None = None,
+        width: _FigureWidthSpec = None,
+        full_width: bool = False,
         numbered: bool | None = None,
         align: BlockAlign | None = None,
         position: BlockAlign | None = None,
     ) -> "HtmlReport":
         """Append a figure (:class:`Canvas`, :class:`Plot`, :class:`Flow`, :class:`Figure`, :class:`DataFramePlots` or raster image).
+
+        By default (``width=None`` / ``"auto"``), figures display at their native
+        SVG canvas width (shrinking responsively on narrower viewports). Pass
+        ``width="full"`` (or ``width="100%"`` / ``full_width=True``, or set
+        ``figure_width="full"`` on :class:`HtmlReport`) to stretch the figure box
+        across 100% of the content column width, a positive pixel number (e.g.
+        ``width=960``), or a CSS width such as ``"80%"``.
 
         Raster image sources (file paths, raw bytes, ``data:`` URIs, NumPy
         arrays or PIL images) are embedded as base64 inside an inline SVG canvas
@@ -2510,6 +2582,10 @@ class HtmlReport:
             raise ValueError("pass either align or position, not both")
         raw_al = align if align is not None else position
         eff_align = _normalize_block_align(raw_al, "align") if raw_al is not None else self.figure_align
+        if full_width or width is not None:
+            w_mode, w_px, w_css = _normalize_figure_width(width, full_width=full_width)
+        else:
+            w_mode, w_px, w_css = _normalize_figure_width(self.figure_width)
         tab_idx, tab = self._currentTab()
         anchor_id = self._nextAnchor("fig")
         num_str, prefix, _ = self._refs.allocate(
@@ -2528,21 +2604,24 @@ class HtmlReport:
                 "prefix": prefix,
                 "caption": caption,
                 "align": eff_align,
+                "w_mode": w_mode,
+                "w_px": w_px,
+                "w_css": w_css,
             })
             return self
         if isinstance(figure, Canvas):
             canvas = figure
-            disp_w = float(canvas.width if width is None else width)
+            disp_w = float(canvas.width if w_px is None else w_px)
         else:
             uri, px = image_data_uri(figure)
             if px and px[0] > 0 and px[1] > 0:
-                if width is not None:
-                    cw = float(width)
+                if w_px is not None:
+                    cw = float(w_px)
                     ch = cw * px[1] / px[0]
                 else:
                     cw, ch = float(px[0]), float(px[1])
             else:
-                cw = float(640 if width is None else width)
+                cw = float(640 if w_px is None else w_px)
                 ch = 0.75 * cw
             canvas = Canvas(ch, cw)
             canvas.addImage(uri, 0, 0, cw, ch)
@@ -2553,6 +2632,8 @@ class HtmlReport:
             "kind": "svg",
             "canvas": canvas,
             "width": disp_w,
+            "w_mode": w_mode,
+            "w_css": w_css,
             "id": anchor_id,
             "prefix": prefix,
             "caption": caption,
@@ -2987,6 +3068,8 @@ class HtmlReport:
         out: list[tuple[list[str], str, set[str], float]] = []
         for panel in plots.panels(default_font=self.font):
             svg, used = panel.canvas._svgDocument(embed_fonts=False)
+            if self.math:
+                svg = upgrade_svg_math_text(svg)
             out.append((list(panel.labels), svg, used, float(panel.canvas.width)))
         return out
 
@@ -3085,6 +3168,8 @@ class HtmlReport:
                         cite_chunks.append(str(blk["caption"]))
                 elif bkind == "svg":
                     raw_svg, used = blk["canvas"]._svgDocument(embed_fonts=False)
+                    if self.math:
+                        raw_svg = upgrade_svg_math_text(raw_svg)
                     block_svgs[(t, b)] = (raw_svg, used)
                     cite_chunks.append(raw_svg)
                     if tex_sink is not None:
@@ -3232,17 +3317,28 @@ class HtmlReport:
                         "caption_html": self._formatCaptionHtml(blk["prefix"], blk["caption"], tex_sink=tex_sink),
                         **svg_field(uniquify_svg_ids(svg, f"t{t}b{b}"), compress),
                     }
+                    if blk.get("w_mode") == "full":
+                        svg_blk["full_width"] = True
+                    elif blk.get("w_css"):
+                        svg_blk["css_width"] = blk["w_css"]
                     if blk["align"] != "left":
                         svg_blk["align"] = blk["align"]
                     out_blocks.append(svg_blk)
                 elif bkind == "df_plots":
+                    ser_df = self._serializePrerenderedPlots(blk["plots"], block_df_panels[(t, b)], f"t{t}b{b}", compress, fonts)
+                    if blk.get("w_px") is not None:
+                        ser_df["plotWidth"] = float(blk["w_px"])
                     df_blk: dict[str, Any] = {
                         "type": "df_plots",
                         "name": blk["plots"].name or tab.name,
                         "id": blk["id"],
                         "caption_html": self._formatCaptionHtml(blk["prefix"], blk["caption"], tex_sink=tex_sink),
-                        **self._serializePrerenderedPlots(blk["plots"], block_df_panels[(t, b)], f"t{t}b{b}", compress, fonts),
+                        **ser_df,
                     }
+                    if blk.get("w_mode") == "full":
+                        df_blk["full_width"] = True
+                    elif blk.get("w_css"):
+                        df_blk["css_width"] = blk["w_css"]
                     if blk["align"] != "left":
                         df_blk["align"] = blk["align"]
                     out_blocks.append(df_blk)

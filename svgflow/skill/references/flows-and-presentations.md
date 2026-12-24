@@ -61,11 +61,13 @@ When custom geometry is needed (remember: `Flow(height, width)`, node `(x, y)` i
     - `("diamond", "auto", "auto")` (decision rhombus)
     - `("circle", "auto")` or `("circle", radius)`
     - `("ellipse", "auto", "auto")` or `("ellipse", rx, ry)`
-    - `("parallelogram", diag1, diag2, angle_deg)`
+    - `("parallelogram", "auto", "auto", 60)` or `("parallelogram", diag1, diag2, angle_deg)`
+- **Inline KaTeX math in `Flow`**: Write `$...$` (or `\(...\)`) directly inside node labels and edge labels (e.g. `"Posterior Update\n$p(\\theta \\mid D) \\propto L(D \\mid \\theta)\\pi(\\theta)$"`). Python uses exact vendored KaTeX glyph & relation/operator metrics to size boxes and wrap lines tightly; `HtmlReport` and `Presentation` (`math=True`) upgrade them to crisp offline KaTeX automatically while standalone `.toSvg()` / `.save()` / `.export()` remain pure vector `<text>`.
 - `f.addEdge(u, v, label=None, curvature=0, dashed=False, directed=True, *, tooltip=None)`
-  - `curvature > 0` bends horizontal edges upward / vertical edges right (`0` = straight).
-- `f.addElbowEdge(u, v, from_port="S", to_port="S", waypoints=None, label=None, stub=25, directed=True, *, tooltip=None)`
-  - `from_port` / `to_port`: `"N"` | `"S"` | `"E"` | `"W"` (note: `directed` defaults to `True` on `addElbowEdge`, `False` on `addEdge`!).
+  - `curvature > 0` bends horizontal edges upward / vertical edges right (`0` = straight). Bidirectional/parallel edges between `{u, v}` automatically flip/offset colliding curvatures into symmetric lenses and slide labels collision-free.
+- `f.addElbowEdge(u, v, from_port=None, to_port=None, waypoints=None, label=None, stub=None, directed=True, *, tooltip=None)`
+  - `from_port` / `to_port`: `None` (automatic obstacle-aware selection) or `"N"` | `"S"` | `"E"` | `"W"` (note: `directed` defaults to `True` on `addElbowEdge`, `False` on `addEdge`!).
+  - Automatically aligns attachment coordinates across overlapping opposing faces for straight 2-point arrows, spreads multiple edges sharing semicircular/circular/flat faces without trunk overlap, detours around intervening obstacles on a Hanan grid, and places/wraps edge labels collision-free.
 - `f.addSelfEdge(node, theta1=60, theta2=120, curvature=None, label="retry", directed=True)`
 
 ---
@@ -157,6 +159,6 @@ deck.save("review_deck.html")
 - `s.addTable(data, row=0, col=0, rowspan=1, colspan=1, *, caption=None, label=None, lines="booktabs", formats=None, bold_rows=None, fit_width="auto", card=False)` (`fit_width="auto"` proportions compact tables comfortably and fits wide tables cleanly)
 - `s.addImageBox(source, row=0, col=0, rowspan=1, colspan=1, *, title=None, caption=None, label=None, fit="contain", card=False)`
 - `s.addLaTeXBox(tex, row=0, col=0, rowspan=1, colspan=1, *, title=None, caption=None, label=None, card=False, backend="latex")` (`backend="latex"` requires `pdflatex` + Inkscape; `backend="katex"` uses bundled KaTeX)
-- `s.subplot(row=0, col=0, rowspan=1, colspan=1, *, x_range="auto", y_range="auto", caption=None, label=None) -> Plot` (auto-aligns plot boxes and coordinates scaling across sibling subplots)
-- `s.subflow(row=0, col=0, rowspan=1, colspan=1, *, style=None, caption=None, label=None) -> Flow`
+- `s.subplot(row=0, col=0, rowspan=1, colspan=1, *, x_range="auto", y_range="auto", xscale="linear", yscale="linear", caption=None, label=None) -> Plot` (auto-aligns plot boxes and coordinates scaling across sibling subplots; supports `$...$` KaTeX math in titles, axis labels, ticks & legends)
+- `s.subflow(row=0, col=0, rowspan=1, colspan=1, *, style=None, caption=None, label=None) -> Flow` (supports `$...$` KaTeX math in node & edge labels)
 - `s.addNotes(notes, *, append=True)` (supports `$...$` KaTeX math in Presenter Console)

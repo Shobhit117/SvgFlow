@@ -177,6 +177,56 @@ class KatexTokenizerAndBundleTests(unittest.TestCase):
             ],
         )
 
+        # Currency BEFORE inline math in the same sentence must NEVER bridge "$235K ... ($" as math:
+        curr_before_math = r"Handles literal currency ($140K to $235K) alongside math ($p < 10^{-4}$)"
+        segs_cm, ok_cm = split_math_tokens(curr_before_math)
+        self.assertTrue(ok_cm)
+        self.assertEqual([s.text for s in segs_cm if s.is_math], ["p < 10^{-4}"])
+        plain_joined = "".join(s.text for s in segs_cm if not s.is_math)
+        self.assertIn("$140K to $235K", plain_joined)
+
+        bare_curr_before_math = r"Moved from $50 to $75 alongside ($p < 0.05$) and Net $\Delta$ ($)"
+        segs_bm, ok_bm = split_math_tokens(bare_curr_before_math)
+        self.assertTrue(ok_bm)
+        self.assertEqual([s.text for s in segs_bm if s.is_math], ["p < 0.05", r"\Delta"])
+
+    def test_slide_svg_table_renders_katex_cells_and_toc_stays_single_column_when_fitting(self):
+        deck = Presentation("Math Table & TOC Deck", theme="ocean", numbering="section")
+        deck.addTitleSlide()
+        deck.addTocSlide("Outline", show_subsections=True, card=True)
+        for idx in range(1, 4):
+            deck.addSection(f"Section {idx}")
+            deck.addSubsection(f"Topic {idx}.1")
+            s = deck.addSlide(f"Slide {idx}")
+            if idx == 1:
+                s.addTable(
+                    {
+                        "Policy": ["Base", "Optimal"],
+                        r"$\mu_L$ Stock": [140.0, 104.2],
+                        r"Net $\Delta$ ($)": [-45000, 240000],
+                    },
+                    card=True,
+                )
+
+        html = deck.toHtml(compress=False)
+        data = _extract_payload(html)
+        # 6 TOC entries (3 sections + 3 subsections) fit comfortably in 1 column (all share one x):
+        toc_svg = data["slides"][1]["s"]
+        toc_root = ET.fromstring(toc_svg)
+        hit_xs = {
+            el.attrib["x"]
+            for el in toc_root.iter()
+            if el.tag.endswith("rect") and el.attrib.get("class") == "sf-toc-hit"
+        }
+        self.assertEqual(len(hit_xs), 1)
+
+        # Slide with math table headers emits KaTeX foreignObject spans and bundles KaTeX CSS:
+        tbl_slide_svg = data["slides"][2]["s"]
+        ET.fromstring(tbl_slide_svg)
+        self.assertIn('data-sf-tex="\\mu_L"', tbl_slide_svg)
+        self.assertIn('data-sf-tex="\\Delta"', tbl_slide_svg)
+        self.assertIn('id="sf-katex-css"', html)
+
     def test_sync_katex_extracts_synthetic_release_tarball_offline(self):
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w:gz") as tf:

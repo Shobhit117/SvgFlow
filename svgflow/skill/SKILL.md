@@ -15,7 +15,7 @@ description: >-
 `svgflow` is a zero-CDN, NumPy-only Python library for SVG plots, routed flow diagrams, and self-contained single-file HTML reports and presentations.
 
 > **Do NOT read `site-packages/svgflow/*.py` source files to learn the API.** Those files contain thousands of lines of low-level SVG/JS/CSS runtime code. Everything needed for **`HtmlReport`**, **`DataFramePlots`**, **tables**, and **`Presentation` / `Slide` decks** is in this file. Read additional references **only when needed**:
-> - Custom `Plot` series (`addBoxPlot`, `addGantt`, `addHeatmap`, `addBubblePlot`, `addFillBetween`, `addErrorBars`), `Figure` subplot grids, fonts & PNG/PDF/LaTeX export → [references/plots-and-figures.md](./references/plots-and-figures.md)
+> - Custom `Plot` series (`xscale="log"`, `yscale="log"`, `addCandlestick`, `addContour`, `addHistogram`, `addEcdf`, `addViolinPlot`, `addBoxPlot`, `addGantt`, `addHeatmap`, `addBubblePlot`, `addFillBetween`, `addErrorBars`), `Figure` subplot grids, fonts & PNG/PDF/LaTeX export → [references/plots-and-figures.md](./references/plots-and-figures.md)
 > - `Flow` diagram layouts (`addRow`, `addColumn`, `addGrid`, `addElbowEdge`, node shape tuples) & advanced slide recipes → [references/flows-and-presentations.md](./references/flows-and-presentations.md)
 
 ---
@@ -26,9 +26,9 @@ description: >-
 2. **Naming**: methods use `camelCase` (`addPlot`, `addBarPlot`, `addSection`, `addSubsection`, `addTable`, `addFigure`, `easyAxes`, `toHtml`, `toSvg`); keyword options use `snake_case` (`x_range`, `y_range`, `bar_width`, `y_start`, `extra_margins`).
 3. **Automatic `Plot` & `Figure` ranges, bar widths, and alignment**: `Plot` and `Figure.subplot()` default to `x_range="auto", y_range="auto"`, `bar_width="auto"`, `box_width="auto"`, Gantt `bar_height="auto"`, and `Figure(..., wspace="auto", hspace="auto", padding="auto", align_axes=True)`. Pass explicit `x_range=(lo, hi)` / `y_range=(lo, hi)` only when pinning specific bounds or sharing a manual scale across standalone charts.
 4. **Strict drawing order on `Plot`**:
-   1. `addHeatmap(..., colorbar=True)` / `addBubblePlot(..., colorbar=True)` first if using a colorbar (reserves right margin).
-   2. Axes & ticks: `p.easyAxes(directed=False, grid=True, ticks_per_unit=0.018, xformat=..., yformat=...)` **or** `p.addAxes()` + `p.addTicksX([(x, lbl), ...])` + `p.addTicksY([(y, lbl), ...])` (`origin="auto"` automatically expands left/bottom/right margins to fit custom or rotated tick labels!).
-   3. Data layers (back-to-front): `addFillBetween` → `addPlot(..., marker="circle")` / `addBarPlot` / `addScatterPlot` / `addBoxPlot` / `addGantt` → `addErrorBars` → `addHLine` / `addVLine` / `addAbLine`.
+   1. `addHeatmap(..., colorbar=True)` / `addContour(..., filled=True)` / `addBubblePlot(..., colorbar=True)` first if using a colorbar (reserves right margin).
+   2. Axes & ticks: `p.easyAxes(directed=False, grid=True, ticks_per_unit=0.018, xformat=..., yformat=...)` **or** `p.addAxes()` + `p.addTicksX([(x, lbl), ...])` + `p.addTicksY([(y, lbl), ...])` (`origin="auto"` automatically expands left/bottom/right margins to fit custom or rotated tick labels, and `xscale="log"` / `yscale="log"` formats power-of-base superscript ticks automatically!).
+   3. Data layers (back-to-front): `addFillBetween` / `addContour` → `addHistogram` / `addEcdf` / `addViolinPlot` / `addCandlestick` / `addPlot(..., marker="circle")` / `addBarPlot` / `addScatterPlot` / `addBoxPlot` / `addGantt` → `addErrorBars` → `addHLine` / `addVLine` / `addAbLine`.
    4. `p.addAxisLabels(xlabel, ylabel)` — **must** be called *after* ticks so labels clear the measured tick widths (`""` or `None` omits an axis label cleanly).
    5. `p.addTitle(title)`.
    6. `p.addLegend(anchor="auto" | "right" | "bottom" | "top", columns=...)` — **must** be called *last* so `anchor="auto"` sees every plotted obstacle (or outside `"right"` / `"bottom"` / `"top"` recalculates canvas/figure dimensions).
@@ -45,7 +45,7 @@ Avoid dumping bare uncaptioned charts. Structure analytical reports like publica
 - **Narrative layout (`toc="auto"`, `numbering="section"`)**: Open executive summary sections with a KPI banner (`report.addKpis([("9,147", "SKUs"), ("-4.8%", "Op. Cost", "p < 0.01", "positive")])`), then combine `addSection` / `addSubsection`, synthesis prose (`addText`), formatted summary tables (`addTable`), and static or interactive figures (`addFigure`). A collapsible sticky left-sidebar TOC appears automatically whenever sections exist.
 - **Interactive legends & outside panels**: Every legend in `HtmlReport` and `Presentation` is interactive automatically (**hover** to highlight a series, **click** to hide/show, **double-click** or `Alt`-click to solo). When plotting 6+ series (e.g. multi-policy frontiers), pass `legend="right"` or `legend="bottom"` on `DataFramePlots` / `Plot.addLegend`, or `fig.addLegend(anchor="right" | "bottom")` for one shared cross-subplot legend on multi-panel `Figure`s!
 - **Cross-link everything**: Assign `label="tbl:..."` / `label="fig:..."` / `label="eq:..."` / `label="sec:..."` and reference them in `addText` or captions via `{ref:tbl:...}`, `{ref:fig:...}`, and `{ref:eq:...}` (both backward and forward references become clickable scroll/tab-jumping links). Use `addReference(key, text, url=...)` + `{cite:key}` for numbered IEEE `[1]` citations (auto-placed on a dedicated `References` tab when the report has multiple tabs, or at the bottom of the single tab otherwise).
-- **Zero-CDN inline & display KaTeX math**: Write inline math (`$S^* = \mu + z\sigma$` or `\(...\)`) and display math (`$$...$$` or `\[...\]`) directly inside `addText`, `addTable` headers/cells, `addKpis`, captions, section headings, or dedicated numbered equation blocks (`report.addEquation(..., label="eq:...")`). Currency values like `"$140K to $235K"` stay untouched literal `$` (use `\$` to escape a literal dollar before math-like text). KaTeX JS/CSS/WOFF2 fonts are bundled **only when math is present** (`0` overhead otherwise).
+- **Zero-CDN inline & display KaTeX math (including inside `Flow` & `Plot`)**: Write inline math (`$S^* = \mu + z\sigma$` or `\(...\)`) and display math (`$$...$$` or `\[...\]`) directly inside `addText`, `addTable` headers/cells, `addKpis`, captions, section headings, dedicated numbered equation blocks (`report.addEquation(..., label="eq:...")`), **and inside `Flow` node/edge labels and `Plot`/`Figure` titles, axis labels, ticks, legends, and text annotations** when embedded in `HtmlReport` or `Presentation`! Python measures exact vendored KaTeX glyph & operator metrics for node sizing, wrapping, and variable-height legend rows, while standalone `.toSvg()` / `.save()` / `.export()` / `deck.export("deck.pdf")` remain 100% pure vector `<text>` SVG. Currency values like `"$140K to $235K"` stay untouched literal `$` (use `\$` to escape a literal dollar before math-like text). KaTeX JS/CSS/WOFF2 fonts are bundled **only when math is present** (`0` overhead otherwise).
 - **Format tables cleanly**: Use `lines="booktabs"` (or `style=TableStyle(lines="booktabs")`), pass explicit `formats={"Fill Rate": "{:.1%}", "Cost": "${:,.0f}"}`, highlight summary rows with `bold_rows=[-1]`, and cap very tall tables with `max_height=420`. Tables get click-to-sort headers, live search (15+ rows), and Copy TSV / Download CSV buttons automatically.
 - **Make `DataFramePlots` comparable**:
   - Pass **`sharey=True`** when users compare magnitudes across dropdowns/sliders so the y-axis scale stays consistent.
@@ -84,6 +84,7 @@ report = HtmlReport(
     math=True,                     # bundle KaTeX on-demand when $...$ / $$...$$ / \(...\) / \[...\] or addEquation is used
     max_width="auto",              # "auto" (centered content-aware shell) | "wide" (1680px) | "full" | int (px)
     figure_align="left",           # default horizontal placement for figures: "left" | "center" | "right"
+    figure_width=None,             # default figure width: None/"auto" (intrinsic) | "full"/"100%" (span full content box) | int (px) | str
     table_align="left",            # default horizontal placement for tables: "left" | "center" | "right"
 )
 ```
@@ -91,7 +92,7 @@ report = HtmlReport(
 - `report.addKpis(items, *, columns=None)` — executive summary KPI cards banner; each item is `(value, label)`, `(value, label, subtext)`, `(value, label, subtext, tone)` (`"positive"` | `"negative"` | `"warning"` | `"neutral"` | `"accent"` | `"#hex"`), or `{"value": ..., "label": ..., "sub": ..., "tone": ...}` (supports `{ref:...}`, `{cite:...}`, and `$...$` math).
 - `report.addText(text_or_paragraph_list)` — supports `{ref:label}`, `{cite:key1, key2}`, and inline/display KaTeX math (`\n\n` or list splits paragraphs).
 - `report.addEquation(tex, *, caption=None, label=None, numbered=None)` — offline KaTeX display equation (single TeX string or sequence of stacked equations) with automatic `(1)` / `(1.1)` numbering and `{ref:eq:...}` cross-references.
-- `report.addFigure(figure, *, caption=None, label=None, width=None, numbered=None, align=None)` — accepts `Plot`, `Figure`, `Flow`, `Canvas`, **`DataFramePlots`**, or raster image (path, bytes, NumPy array, PIL image); `align="left" | "center" | "right"` sets horizontal placement in the report column.
+- `report.addFigure(figure, *, caption=None, label=None, width=None, full_width=False, numbered=None, align=None)` — accepts `Plot`, `Figure`, `Flow`, `Canvas`, **`DataFramePlots`**, or raster image (path, bytes, NumPy array, PIL image); pass `full_width=True` (or `width="full"` / `width="100%"`) to stretch a wide multi-panel figure, flow diagram, or dashboard across 100% of the report content box; `align="left" | "center" | "right"` sets horizontal placement.
 - `report.addTable(data, *, caption=None, caption_position="top", label=None, headers=None, columns=None, align=None, position=None, decimals=2, formats=None, missing="—", sortable=True, searchable="auto", export_csv=True, max_height=None, style=None, lines=None, bold_rows=None, row_fills=None)`
   - `data`: pandas/polars DataFrame, `{col: values}` dict, list of row dicts, or 2D list (with `headers=[...]`).
   - `lines`: `"horizontal"` (default), `"booktabs"`, `"grid"`, `"outer"`, `"none"`.
@@ -116,7 +117,11 @@ plots = DataFramePlots(
     stacked=False,                 # True for stacked bars (kind="bar") or stacked area charts (kind="line" | "line+markers" | "step")
     size=None,                     # required col name when kind="bubble"
     size_range=(4.5, 22.0),        # bubble marker radius range in canvas px
-    kind="line",                   # "line" | "scatter" | "line+markers" | "step" | "bar" | "bubble"
+    open=None, high=None, low=None, close=None,  # OHLC col names when kind="candlestick"
+    bins="auto", density=False, kde=False,       # histogram options when kind="histogram"
+    complementary=False,           # True for survival P(X > x) when kind="ecdf"
+    kind="line",                   # "line" | "scatter" | "line+markers" | "step" | "bar" | "bubble" | "candlestick" | "histogram" | "ecdf"
+    xscale="linear", yscale="linear", xbase=10, ybase=10,  # "linear" | "log" axis scales
     dropdowns=None,                # int m <= len(keys): first m keys get menus/sliders; remaining keys tile as a grid
     sliders=False,                 # True (all numeric controlled keys become slider bars) or ["horizon", "alpha"]
     columns=None,                  # fixed grid column count when dropdowns < len(keys) (None = responsive auto-fit)
@@ -248,12 +253,12 @@ deck = Presentation(
     numbering="flat",              # "flat" | "section" | False
     references=None,               # {"key": "Text"} or {"key": ("Text", "https://...")}
     auto_references=True,
-    math=True,                     # on-demand KaTeX for inline $...$ in bullets/text/titles/notes & s.addEquation(...)
+    math=True,                     # on-demand KaTeX for inline $...$ in bullets/text/titles/notes/tables/flows/plots & s.addEquation(...)
 )
 ```
 - **Deck structure**:
   - `deck.addTitleSlide(title=None, subtitle=None, *, meta=None, notes=None, theme=None)`
-  - `deck.addTocSlide(title="Outline", *, columns=None, show_subsections=True, current_section=False, card=False)`
+  - `deck.addTocSlide(title="Outline", *, columns=None, show_subsections=True, current_section=False, card=False)` (`columns=None` uses 1 centered column for `<= 7` entries and 2 columns for `8+`)
   - `deck.addSection(title, subtitle=None, *, divider=False, label=None)` / `deck.addSubsection(title, *, label=None)`
   - `s = deck.addSlide(title=None, *, subtitle=None, rows=1, cols=1, width_ratios=None, height_ratios=None, canvas=None, notes=None, caption=None, label=None, theme=None)` — pass `canvas=existing_plot_or_flow` to wrap a prebuilt figure in one call, or `theme="midnight"` to override theme per slide.
   - `deck.addReference(key, text, *, url=None)` / `deck.addReferences({...})` / `deck.addReferencesSlide("References")`
@@ -261,8 +266,8 @@ deck = Presentation(
 - **`Slide` grid-cell helpers** (zero-based `row, col, rowspan=1, colspan=1`):
   - `s.addBullets(items, row=0, col=0, rowspan=1, colspan=1, *, title=None, auto_fit=True, card=False)` — use `("Parent bullet:", ["sub 1", "sub 2"])` 2-tuples for nested bullets.
   - `s.addTextBox(text, row=0, col=0, rowspan=1, colspan=1, *, title=None, align="left", valign="top", auto_fit=True, card=False)` — great for centered KPI callout cards (`align="center", valign="center", card=True`).
-  - `s.addTable(data, row=0, col=0, rowspan=1, colspan=1, *, caption=None, label=None, lines="booktabs", formats=None, bold_rows=None, card=False)`
-  - `s.subplot(row=0, col=0, rowspan=1, colspan=1, *, x_range=(0, 1), y_range=(0, 1), caption=None, label=None) -> Plot`
+  - `s.addTable(data, row=0, col=0, rowspan=1, colspan=1, *, caption=None, label=None, lines="booktabs", formats=None, bold_rows=None, fit_width="auto", card=False)`
+  - `s.subplot(row=0, col=0, rowspan=1, colspan=1, *, x_range="auto", y_range="auto", xscale="linear", yscale="linear", caption=None, label=None) -> Plot`
   - `s.subflow(row=0, col=0, rowspan=1, colspan=1, *, style=None, caption=None, label=None) -> Flow` (use `flow.addRow([...])` / `flow.addColumn([...])` / `flow.addGrid([...])` for zero-coordinate diagrams!)
   - `s.addImageBox(source, row=0, col=0, rowspan=1, colspan=1, *, title=None, caption=None, label=None, fit="contain", card=False)`
   - `s.addEquation(tex, row=0, col=0, rowspan=1, colspan=1, *, title=None, caption=None, label=None, numbered=None, card=False)` — zero-dependency offline KaTeX display equation(s) (no `pdflatex`/Inkscape needed!).

@@ -305,6 +305,18 @@ class HtmlReportTablesNumberingAndRefTests(unittest.TestCase):
         self.assertIn("z", packed_blocks[2])  # Plot SVG
         self.assertIn("z", packed_blocks[5])  # Native HTML table
 
+        # Scrollable booktabs tables must keep an opaque sticky header background (never transparent).
+        scroll_rep = HtmlReport("Scrollable Booktabs").addTable(
+            {"ID": [f"R-{i}" for i in range(20)], "Value": list(range(20))},
+            lines="booktabs",
+            max_height=240,
+        )
+        scroll_html = scroll_rep.toHtml(compress=False)
+        scroll_tbl = extract_payload(scroll_html)["tabs"][0]["blocks"][0]["s"]
+        self.assertNotIn("--sf-th-bg:transparent", scroll_tbl)
+        self.assertIn("--sf-th-bg:#ffffff", scroll_tbl)
+        self.assertIn("border-collapse: separate; border-spacing: 0;", scroll_html)
+
 
 if __name__ == "__main__":
     unittest.main()

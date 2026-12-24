@@ -640,7 +640,9 @@ class ReportAndPresentationMarginsTests(unittest.TestCase):
         h_plain = r_plain.toHtml(compress=False)
         self.assertEqual(self._shell_max_w(h_plain), "1136px")
         self.assertIn(".sf-prose { width: 100%; max-width: 100%;", h_plain)
+        self.assertIn(".sf-prose p { margin: 0 0 10px; max-width: 100%;", h_plain)
         self.assertIn(".sf-eq-block { width: 100%; max-width: 100%;", h_plain)
+        self.assertNotIn("90ch", h_plain)
 
         # 2. Report with sticky TOC automatically adds TOC + gap room (1400px):
         r_toc = HtmlReport("TOC Report", toc="auto")

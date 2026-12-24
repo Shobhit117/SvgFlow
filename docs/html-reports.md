@@ -248,7 +248,8 @@ DataFramePlots(runs_df, keys=["model", "dataset"], render=custom_panel).save("ru
 | --- | --- |
 | `keys`, `x`, `y` | Grouping column(s) (`str`, list of `str`, or `()` for a single plot), x column, and y column(s) |
 | `hue` / `series`, `style` | Long-form series grouping column (`hue="policy"`), plus optional `style="family"` (`style_col=`) for automatic dash/marker encoding (or a `PlotStyle` instance) |
-| `kind`, `stacked`, `y_start` | `"line"` (default), `"line+markers"`, `"scatter"`, `"step"`, `"bar"` (grouped by default, `stacked=True`, or `y_start=` for floating bars), or `"bubble"` (with `size="col"`, `size_range=(4.5, 22.0)`) |
+| `kind`, `stacked`, `y_start` | `"line"` (default), `"line+markers"`, `"scatter"`, `"step"`, `"bar"` (grouped, `stacked=True`, or `y_start=` floating bars), `"bubble"` (`size="col"`), `"candlestick"` (`open=`, `high=`, `low=`, `close=`), `"histogram"` (`bins=`, `density=`, `kde=`), or `"ecdf"` (`complementary=`) |
+| `xscale`, `yscale`, `xbase`, `ybase` | `"linear"` (default) or `"log"` logarithmic axis scaling (default base `10`, or e.g. `xbase=2`) |
 | `dropdowns`, `sliders`, `columns` | `dropdowns=m` puts menus on the first `m` keys and tiles the rest (`columns=` fixes grid column count); `sliders=True` or `["col", ...]` uses slider bars for numeric keys |
 | `sharex`, `sharey`, `x_range`, `y_range` | Share common axis limits across all groups, or set explicit `(lo, hi)` bounds |
 | `hline`, `vline`, `abline` / `diagonal` | Reference lines: scalar, `(val, "Label"[, "#color"])`, or list of specs; `abline=True` draws `y = x` (or pass `(slope, intercept)`) |

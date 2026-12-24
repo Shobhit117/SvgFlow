@@ -478,6 +478,77 @@ class FlowAutomationTests(unittest.TestCase):
         self.assertLess(recorded[0][1], 100.0 - 7.0)
         self.assertLess(recorded[1][1], 80.0 - 7.0)
 
+    def test_compact_mixed_shapes_backward_feedback_and_collision_free_labels(self):
+        # 1) Mixed shapes in addGrid must NOT bloat circles or parallelograms to rectangle width:
+        f = Flow(style=FlowStyle.theme("ocean"), background="white")
+        f.addGrid(
+            [
+                [
+                    ("s", "Start Pipeline\n02:00 UTC"),
+                    {"id": "io", "label": "Kafka Stream\n14M events", "shape": "parallelogram"},
+                    {"id": "chk", "label": "Schema Valid?"},
+                ],
+                [
+                    {"id": "api", "label": "Quotes\nAPI", "shape": "circle"},
+                    ("opt", "CVaR Optimizer\nMulti-echelon MIP"),
+                    ("gate", "Budget OK?"),
+                ],
+            ],
+            connect=False,
+        )
+        self.assertLess(f.nodes["api"]["w"], 115.0)
+        self.assertLess(f.nodes["io"]["h"], 60.0)
+
+        # 2) Forward + backward feedback edges between adjacent row nodes route backward edge via U-turn:
+        f.addElbowEdge("opt", "gate", label="candidate POs")
+        pts_back = f.addElbowEdge("gate", "opt", label="Exceeds cap: tighten lambda & re-solve", dashed=True)
+        rec_back = f._elbow_records[-1]
+        self.assertIn((rec_back["from_port"], rec_back["to_port"]), (("S", "S"), ("N", "N")))
+        self.assertTrue(_orthogonal(pts_back))
+        self._assert_texts_inside_svg(self, f.toSvg())
+
+    def test_slide_subflow_compact_spacing_and_diagonal_forward_ports(self):
+        deck = Presentation("Flow Optimization Deck")
+        slide = deck.addSlide("Architecture")
+        sf = slide.subflow(0, 0, caption="Routed slide subflow")
+        sf.addGrid(
+            [
+                [
+                    ("a", "Start Ingest"),
+                    {"id": "b", "label": "Event Stream", "shape": "parallelogram"},
+                    {"id": "c", "label": "Feature Store", "shape": "ellipse"},
+                    ("d", "Drift OK?"),
+                ],
+                [
+                    {"id": "e", "label": "Spot Quotes", "shape": "circle"},
+                    ("f", "PMF Convolution"),
+                    ("g", "CVaR Optimizer"),
+                    ("h", "Done"),
+                ],
+            ],
+            connect=False,
+        )
+        sf.addElbowEdge("a", "b", label="events")
+        sf.addElbowEdge("b", "c", label="append")
+        sf.addElbowEdge("c", "d", label="check")
+        sf.addElbowEdge("d", "f", label="Yes")
+        sf.addElbowEdge("d", "b", label="No", dashed=True)
+        sf.addElbowEdge("e", "g", label="quotes")
+        sf.addElbowEdge("f", "g", label="quantiles")
+        sf.addElbowEdge("g", "h", label="commit")
+        pts_skip = sf.addElbowEdge("a", "f", label="manual override skip", dashed=True)
+
+        # 1) No giant vertical chasm between the two rows inside a full-slide subflow:
+        row_dy = sf.nodes["f"]["y"] - sf.nodes["a"]["y"]
+        self.assertLess(row_dy, 220.0)
+
+        # 2) Diagonal top-left -> bottom-second-col edge exits forward (S or E), never backward (W):
+        rec_skip = sf._elbow_records[-1]
+        self.assertIn(rec_skip["from_port"], ("S", "E"))
+        self.assertIn(rec_skip["to_port"], ("N", "W"))
+        self.assertTrue(_orthogonal(pts_skip))
+        ET.fromstring(slide.toSvg())
+
 
 if __name__ == "__main__":
     unittest.main()

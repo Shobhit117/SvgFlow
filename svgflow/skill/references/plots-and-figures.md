@@ -19,6 +19,9 @@ p = Plot(
     width=680,                 # HEIGHT FIRST, WIDTH SECOND!
     x_range="auto",            # "auto" (default: inferred from series/ticks) or explicit (lo, hi)
     y_range="auto",            # "auto" (default: zero-anchored for bars, exact for Gantt/box) or (lo, hi)
+    xscale="linear",           # "linear" | "log" (also accepted on Figure.subplot / subplots!)
+    yscale="linear",           # "linear" | "log"
+    xbase=10, ybase=10,        # log base when xscale/yscale == "log" (e.g. 10 or 2)
     style=style,
     extra_margins=(0, 0, 0, 0),  # (left, bottom, right, top) extra px added to auto margins
     background="white",
@@ -94,6 +97,19 @@ When `color=None` (default), series advance automatically through `style.palette
 - **Bubble Plots**:
   `p.addBubblePlot(x, y, sizes, *, color=None, cmap="viridis", colorbar=False, colorbar_label=None, size_range=(4.5, 22.0), size_norm=None, scale_by="area", size_label="size", label=None)`
   - `color` may be a numeric sequence to encode a 4th variable through `cmap`!
+- **Candlestick / OHLC Plots**:
+  `p.addCandlestick(x, open, high, low, close, *, bar_width="auto", up_color="#16a34a", down_color="#dc2626", hollow_up=False, labels=None, x_rotation="auto", grid=False, label=None, tooltip=None)`
+  - `y_range="auto"` brackets `(min(low), max(high))` tightly without pulling down to `0`; pass `labels=[...]` for date/session x-ticks.
+- **2D Contour Plots (Filled Iso-Bands & Labeled Iso-Lines)**:
+  `p.addContour(z, x=None, y=None, *, levels=10, filled=False, cmap="viridis", color=None, colors=None, vmin=None, vmax=None, colorbar=None, colorbar_label=None, thickness=1.6, dashed=False, inline_labels=False, label_fmt=None)`
+  - Also accepts Matplotlib order `p.addContour(x, y, z, ...)` where `z` is a 2D `(ny, nx)` array or callable `z(X, Y)`.
+  - Pass `filled=True` for watertight vector iso-bands + colorbar (call before `easyAxes` to reserve colorbar right margin), and optionally overlay `filled=False, inline_labels=True, dashed="negative"` iso-lines on top.
+- **Histograms & Empirical CDFs**:
+  `p.addHistogram(data, *, bins="auto", range=None, density=False, cumulative=False, histtype="bar", kde=False, kde_bandwidth="scott", color=None, opacity=0.76, label=None, kde_label=None)` (`histtype`: `"bar"` | `"stepfilled"` | `"step"`; auto-uses geometric bins when `xscale="log"`)
+  `p.addEcdf(data, *, complementary=False, color=None, thickness=2.2, dashed=False, label=None)` (`complementary=True` plots survival `P(X > x)`, great with `yscale="log"`).
+- **Violin & Half-Violin Raincloud Plots**:
+  `p.addViolinPlot(data, positions=None, *, violin_width="auto", side="both", bandwidth="scott", color=None, show_box=True, show_means=False, show_points=False, labels=None, grid=False, label=None)`
+  - `side`: `"both"` (classic symmetric violin) | `"right"` | `"left"` (pair `side="right"` with `show_points=True` for raincloud plots!).
 
 ### Labels, Title, Legend (Inside or Outside Panels) & Data Annotations
 ```python
@@ -160,7 +176,8 @@ ax1.addAxisLabels("Tier", "Instock (%)")
   `canvas.addTable(data, x=20, y=20, width=560, *, lines="booktabs", formats={...}, caption="...", bold_rows=[-1])`
 - **Embed a `.ttf` / `.otf` / `.woff` font** (measured accurately in Python and bundled inline as base64 WOFF):
   Pass `font="path/to/Inter-Regular.ttf"` or `font={"regular": "Inter-Regular.ttf", "bold": "Inter-Bold.ttf"}` directly to `HtmlReport`, `Presentation`, `DataFramePlots`, `Plot`, or `Figure` (or register globally via `register_font("Inter", regular=..., bold=...)`).
-- **Save & Export**:
+- **Save & Export (and Offline KaTeX vs `pdflatex`)**:
+  - **In `HtmlReport` and `Presentation` (`math=True`)**: write inline `$...$` (or `\(...\)`) math directly in `Plot` titles, axis labels, ticks, `addLegend()` labels, and `addText()` annotations—zero TeX toolchain required! Python measures exact vendored KaTeX glyph metrics for margins and variable-height legend rows, while standalone `.toSvg()` / `.save()` / `.export()` stay pure vector `<text>`.
   - `canvas.save("figure.svg")` — zero external tools needed.
   - `canvas.export("figure.png", "png", dpi=300)` or `canvas.export("figure.pdf", "pdf")` — requires Inkscape installed.
-  - LaTeX labels (`xlatex=True`, `ylatex=True`, `addLaTeX(...)`) require `pdflatex` + Inkscape/`dvisvgm`/`pdf2svg`; avoid setting `latex=True` unless the user asks for TeX rendering or TeX tools are confirmed installed.
+  - Vector TeX compilation (`xlatex=True`, `ylatex=True`, `addLaTeX(...)`) requires `pdflatex` + Inkscape/`dvisvgm`/`pdf2svg`; avoid setting `latex=True` unless compiling standalone vector SVG/PDF with TeX tools confirmed installed.

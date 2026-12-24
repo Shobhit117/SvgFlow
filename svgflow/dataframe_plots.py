@@ -20,6 +20,7 @@ from typing import Any, Callable, Iterable, Literal, Mapping, Sequence
 import numpy as np
 
 from .canvas import (
+    AxisScale,
     LegendAnchor,
     MarkerType,
     PALETTES,
@@ -34,8 +35,8 @@ from .canvas import (
 )
 from .text_metrics import DEFAULT_FONT, FontInput, resolve_font, text_width, wrap_text
 
-PlotKind = Literal["line", "scatter", "line+markers", "step", "bar", "bubble"]
-PLOT_KINDS = ("line", "scatter", "line+markers", "step", "bar", "bubble")
+PlotKind = Literal["line", "scatter", "line+markers", "step", "bar", "bubble", "candlestick", "histogram", "ecdf"]
+PLOT_KINDS = ("line", "scatter", "line+markers", "step", "bar", "bubble", "candlestick", "histogram", "ecdf")
 MISSING_LABEL = "(missing)"
 _BUILTIN_TIP_VARS = {"x", "y", "y_start", "series", "x_label", "y_label", "y_start_label"}
 _STYLE_DASHES: tuple[bool | str, ...] = (False, True, "2,2.5", "7,3,2,3")
@@ -399,6 +400,18 @@ class DataFramePlots:
         stacked: bool = False,
         size: str | None = None,
         size_range: tuple[float, float] = (4.5, 22.0),
+        open: str | None = None,
+        high: str | None = None,
+        low: str | None = None,
+        close: str | None = None,
+        bins: int | str | Sequence[float] = "auto",
+        density: bool = False,
+        kde: bool = False,
+        complementary: bool = False,
+        xscale: AxisScale = "linear",
+        yscale: AxisScale = "linear",
+        xbase: float = 10.0,
+        ybase: float = 10.0,
         dropdowns: int | None = None,
         sliders: bool | str | Sequence[str] = False,
         kind: PlotKind = "line",
@@ -466,24 +479,63 @@ class DataFramePlots:
             raise TypeError("labels / label_map must be a dict/Mapping, callable, or None")
         self.labels = raw_mapper
         self._label_mapper = raw_mapper
+        self.xscale: AxisScale = Plot._normalizeAxisScale(xscale, "xscale")
+        self.yscale: AxisScale = Plot._normalizeAxisScale(yscale, "yscale")
+        self.xbase: float = float(xbase)
+        self.ybase: float = float(ybase)
+        if not (math.isfinite(self.xbase) and self.xbase > 1.0):
+            raise ValueError(f"xbase must be > 1, got {xbase!r}")
+        if not (math.isfinite(self.ybase) and self.ybase > 1.0):
+            raise ValueError(f"ybase must be > 1, got {ybase!r}")
+        self.bins = bins
+        self.density = bool(density)
+        self.kde = bool(kde)
+        self.complementary = bool(complementary)
+        self.ohlc: tuple[str, str, str, str] | None = None
+
+        if kind not in PLOT_KINDS:
+            raise ValueError(f"unknown kind {kind!r}; choose one of {PLOT_KINDS}")
 
         if render is None:
-            if x is None or not self.y:
-                raise ValueError("pass x and y (or a custom render callable)")
-            if x in self.keys or set(self.y) & set(self.keys):
-                raise ValueError("x and y columns must not also be key columns")
-            if self.hue is not None or self.style_col is not None:
-                if len(self.y) != 1:
-                    raise ValueError(f"hue/series/style grouping requires a single y column, got {self.y!r}")
-                if self.hue in self.keys or self.style_col in self.keys:
-                    raise ValueError("hue/series/style columns must not also be key columns")
+            if kind == "candlestick":
+                if open is not None and high is not None and low is not None and close is not None:
+                    self.ohlc = (open, high, low, close)
+                elif len(self.y) == 4:
+                    self.ohlc = (self.y[0], self.y[1], self.y[2], self.y[3])
+                else:
+                    raise ValueError("kind='candlestick' requires open=, high=, low=, close= column names (or y=[open, high, low, close])")
+                if x is None:
+                    raise ValueError("kind='candlestick' requires x column name")
+                if x in self.keys or set(self.ohlc) & set(self.keys):
+                    raise ValueError("x and OHLC columns must not also be key columns")
+                if not self.y:
+                    self.y = list(self.ohlc)
+            elif kind in ("histogram", "ecdf"):
+                if x is None and self.y:
+                    self.x = x = self.y[0]
+                elif x is not None and not self.y:
+                    self.y = [x]
+                if x is None or not self.y:
+                    raise ValueError(f"kind={kind!r} requires x (or y) sample column(s)")
+                if set(self.y) & set(self.keys) or (x in self.keys):
+                    raise ValueError("sample columns must not also be key columns")
+                if (self.hue is not None or self.style_col is not None) and len(self.y) != 1:
+                    raise ValueError(f"hue/series grouping with kind={kind!r} requires a single sample column")
+            else:
+                if x is None or not self.y:
+                    raise ValueError("pass x and y (or a custom render callable)")
+                if x in self.keys or set(self.y) & set(self.keys):
+                    raise ValueError("x and y columns must not also be key columns")
+                if self.hue is not None or self.style_col is not None:
+                    if len(self.y) != 1:
+                        raise ValueError(f"hue/series/style grouping requires a single y column, got {self.y!r}")
+                    if self.hue in self.keys or self.style_col in self.keys:
+                        raise ValueError("hue/series/style columns must not also be key columns")
         if len(set(self.keys)) != len(self.keys):
             raise ValueError("key columns must be unique")
         self.dropdowns = len(self.keys) if dropdowns is None else int(dropdowns)
         if not 0 <= self.dropdowns <= len(self.keys):
             raise ValueError(f"dropdowns must be between 0 and the number of keys ({len(self.keys)})")
-        if kind not in PLOT_KINDS:
-            raise ValueError(f"unknown kind {kind!r}; choose one of {PLOT_KINDS}")
         if kind == "bubble" and size is None:
             raise ValueError("kind='bubble' requires a size column name (pass size='...')")
         self.stacked = bool(stacked)
@@ -550,8 +602,10 @@ class DataFramePlots:
         else:
             y_start_cols = [s for s in self._y_starts if isinstance(s, str)]
             size_cols = [size] if size is not None else []
+            ohlc_cols = list(self.ohlc) if self.ohlc is not None else []
             hue_cols = [c for c in (self.hue, self.style_col) if c is not None]
-            needed = list(dict.fromkeys(self.keys + [x] + self.y + hue_cols + y_start_cols + size_cols + self._tip_extra_cols))
+            x_cols = [self.x] if self.x is not None else []
+            needed = list(dict.fromkeys(self.keys + x_cols + self.y + ohlc_cols + hue_cols + y_start_cols + size_cols + self._tip_extra_cols))
         self._columns = _table_columns(data, needed)
         self._global_size_norm: tuple[float, float] | None = None
         if self.size is not None and self.size in self._columns:
@@ -1080,8 +1134,270 @@ class DataFramePlots:
             return f if math.isfinite(f) else None
         return None
 
+    def _harmonizePlotList(self, canvases: list[Canvas]) -> list[Canvas]:
+        """Harmonize margins and outer dimensions across a list of generated :class:`Plot` panels."""
+        eligible: list[tuple[int, Plot, float, float, float, float]] = []
+        for idx, c in enumerate(canvases):
+            if not isinstance(c, Plot) or c._has_raw_canvas or not (c._auto_origin or c._auto_margins):
+                continue
+            if c._pre_legend_margins is not None and c._last_legend_anchor in ("right", "bottom", "top"):
+                ox, bot, mx, my = c._pre_legend_margins
+            else:
+                dx_0, dy_0 = float(c._left_shift_x), float(c._top_shift_y)
+                ox = float(c.O_x) + dx_0
+                bot = (float(c.height) - dy_0) - float(c.O_y)
+                mx = float(c.m_x) - dx_0
+                my = float(c.m_y) + dy_0
+            eligible.append((idx, c, ox, bot, mx, my))
+
+        if len(eligible) >= 2:
+            tgt_l = max(e[2] for e in eligible)
+            bot_vals = [e[3] for e in eligible if e[1]._last_legend_anchor != "bottom"]
+            tgt_b = max(bot_vals) if bot_vals else max(e[3] for e in eligible)
+            right_vals = [e[4] for e in eligible if e[1]._last_legend_anchor != "right" and getattr(e[1], "_cbar_seq", 0) == 0]
+            tgt_r = max(right_vals) if right_vals else 0.0
+            top_vals = [e[5] for e in eligible if e[1]._last_legend_anchor != "top"]
+            tgt_t = max(top_vals) if top_vals else max(e[5] for e in eligible)
+
+            max_horiz = max(0.0, float(self.width) - 45.0)
+            if tgt_l + tgt_r > max_horiz:
+                tgt_l = max(0.0, max_horiz - tgt_r)
+            max_vert = max(0.0, float(self.height) - 45.0)
+            if tgt_t + tgt_b > max_vert:
+                tgt_b = max(0.0, max_vert - tgt_t)
+
+            hmin = {"left": tgt_l, "bottom": tgt_b, "right": tgt_r, "top": tgt_t}
+            for _, p, ox, bot, mx, my in eligible:
+                chk_b = tgt_b if p._last_legend_anchor != "bottom" else bot
+                chk_r = tgt_r if (p._last_legend_anchor != "right" and getattr(p, "_cbar_seq", 0) == 0) else mx
+                chk_t = tgt_t if p._last_legend_anchor != "top" else my
+                if (
+                    tgt_l > ox + 0.25
+                    or chk_b > bot + 0.25
+                    or chk_r > mx + 0.25
+                    or chk_t > my + 0.25
+                ):
+                    p._harmonized_min = dict(hmin)
+                    if p._plot_ops:
+                        p._replayPlotOps()
+
+            plot_canvases = [c for c in canvases if isinstance(c, Plot)]
+            if len(plot_canvases) >= 2:
+                max_pw = max(float(p.width) for p in plot_canvases)
+                max_ph = max(float(p.height) for p in plot_canvases)
+                for p in plot_canvases:
+                    if float(p.width) < max_pw - 0.25:
+                        dw = round(max_pw - float(p.width), 2)
+                        p.width = round(float(p.width) + dw, 2)
+                        p.m_x = float(p.m_x) + dw
+                    if float(p.height) < max_ph - 0.25:
+                        p.height = round(max_ph, 2)
+        return canvases
+
+    def _renderSpecialKind(self, eff_font: str = DEFAULT_FONT) -> list[Canvas]:
+        """Build panels for ``kind='candlestick'``, ``'histogram'``, or ``'ecdf'``."""
+        s = self.style
+        canvases: list[Canvas] = []
+
+        if self.kind == "candlestick":
+            assert self.ohlc is not None and self.x is not None
+            o_col, h_col, l_col, c_col = (self._columns[col] for col in self.ohlc)
+            x_col = self._columns[self.x]
+            x_kind = self._xKind()
+            for g_key, idx in self._groups.items():
+                title = self._titleFor(g_key)
+                rows_valid = []
+                for r_i in idx:
+                    xv_raw = x_col[r_i]
+                    ov, hv, lv, cv = o_col[r_i], h_col[r_i], l_col[r_i], c_col[r_i]
+                    if xv_raw is None or not all(_is_number(v) for v in (ov, hv, lv, cv)):
+                        continue
+                    rows_valid.append((xv_raw, float(ov), float(hv), float(lv), float(cv)))
+                if not rows_valid:
+                    canvases.append(self._emptyCanvas(title, eff_font))
+                    continue
+                if x_kind == "number":
+                    if self.sort_x:
+                        rows_valid.sort(key=lambda r: float(r[0]))
+                    xs = [float(r[0]) for r in rows_valid]
+                    x_lbls = None
+                elif x_kind == "datetime":
+                    if self.sort_x:
+                        rows_valid.sort(key=lambda r: _to_seconds(r[0]))
+                    xs = [float(k) for k in range(len(rows_valid))]
+                    x_lbls = [
+                        _apply_tick_format(r[0], self.xformat) if self.xformat is not None else value_label(r[0])
+                        for r in rows_valid
+                    ]
+                else:
+                    xs = [float(k) for k in range(len(rows_valid))]
+                    x_lbls = [self._displayLabel(r[0], value_label(r[0])) for r in rows_valid]
+
+                plot = Plot(
+                    self.height,
+                    self.width,
+                    x_range=self.x_range if self.x_range is not None else "auto",
+                    y_range=self.y_range if self.y_range is not None else "auto",
+                    style=s,
+                    font=eff_font,
+                    xformat=self.xformat if x_kind == "number" else None,
+                    yformat=self.yformat,
+                    xscale=self.xscale if x_kind == "number" else "linear",
+                    yscale=self.yscale,
+                    xbase=self.xbase,
+                    ybase=self.ybase,
+                    background=self.background,
+                    tooltips=bool(self.tooltips),
+                )
+                if self.colors:
+                    plot.style = s.copy(palette=self.colors)
+                if x_lbls is not None:
+                    step_lbl = max(1, math.ceil(len(xs) / max(3, int(self.width / 80))))
+                    plot.addAxes(thickness=1.5, directed=False)
+                    plot.addCandlestick(
+                        xs,
+                        [r[1] for r in rows_valid],
+                        [r[2] for r in rows_valid],
+                        [r[3] for r in rows_valid],
+                        [r[4] for r in rows_valid],
+                    )
+                    plot.addTicksX([(xs[k], x_lbls[k]) for k in range(0, len(xs), step_lbl)], notch_thickness=1.5, grid=False)
+                    y_t, _ = (
+                        plot._niceLogTicks(plot._y, plot.y_, 5, base=self.ybase)
+                        if self.yscale == "log"
+                        else (plot._niceTicks(plot._y, plot.y_, 6), [])
+                    )
+                    if self.yformat is not None:
+                        y_t = [(vy, _apply_tick_format(vy, self.yformat)) for vy, _ in y_t]
+                    plot.addTicksY(y_t, notch_thickness=1.5, grid=self.grid)
+                else:
+                    plot.easyAxes(directed=False, grid=self.grid, xformat=self.xformat, yformat=self.yformat)
+                    plot.addCandlestick(
+                        xs,
+                        [r[1] for r in rows_valid],
+                        [r[2] for r in rows_valid],
+                        [r[3] for r in rows_valid],
+                        [r[4] for r in rows_valid],
+                    )
+                eff_xl = self._displayLabel(self.x, str(self.x)) if self.xlabel is None else (self.xlabel or None)
+                eff_yl = "Price" if self.ylabel is None else (self.ylabel or None)
+                plot.addAxisLabels(eff_xl, eff_yl)
+                if title:
+                    plot.addTitle(title)
+                canvases.append(plot)
+        else:
+            # kind in ("histogram", "ecdf")
+            specs, pair_to_idx, labelled = self._buildSeriesSpecs()
+            hue_col_vals = self._columns[self.hue] if self.hue is not None else None
+            sty_col_vals = self._columns[self.style_col] if self.style_col is not None else None
+            for g_key, idx in self._groups.items():
+                title = self._titleFor(g_key)
+                series_samples: list[list[float]] = [[] for _ in specs]
+                if pair_to_idx is None:
+                    for j, sp in enumerate(specs):
+                        col_v = self._columns[sp.y_col]
+                        series_samples[j] = [float(col_v[r_i]) for r_i in idx if _is_number(col_v[r_i]) and math.isfinite(float(col_v[r_i]))]
+                else:
+                    col_v = self._columns[specs[0].y_col]
+                    for r_i in idx:
+                        v = col_v[r_i]
+                        if not (_is_number(v) and math.isfinite(float(v))):
+                            continue
+                        hk = value_label(hue_col_vals[r_i]) if hue_col_vals is not None else ""
+                        sk = value_label(sty_col_vals[r_i]) if sty_col_vals is not None else ""
+                        s_i = pair_to_idx.get((hk, sk))
+                        if s_i is not None:
+                            series_samples[s_i].append(float(v))
+                if not any(series_samples):
+                    canvases.append(self._emptyCanvas(title, eff_font))
+                    continue
+                plot = Plot(
+                    self.height,
+                    self.width,
+                    x_range=self.x_range if self.x_range is not None else "auto",
+                    y_range=self.y_range if self.y_range is not None else "auto",
+                    style=s,
+                    font=eff_font,
+                    xformat=self.xformat,
+                    yformat=self.yformat,
+                    xscale=self.xscale,
+                    yscale=self.yscale,
+                    xbase=self.xbase,
+                    ybase=self.ybase,
+                    background=self.background,
+                    tooltips=bool(self.tooltips),
+                )
+                if self.colors:
+                    plot.style = s.copy(palette=self.colors)
+                plot.easyAxes(directed=False, grid=self.grid, xformat=self.xformat, yformat=self.yformat)
+                multi = sum(1 for smp in series_samples if smp) > 1
+                for sp, smp in zip(specs, series_samples):
+                    if not smp:
+                        continue
+                    plot._active_series_id = sp.index
+                    try:
+                        if self.kind == "histogram":
+                            plot.addHistogram(
+                                smp,
+                                bins=self.bins,
+                                density=self.density,
+                                kde=self.kde,
+                                histtype="stepfilled" if multi else "bar",
+                                opacity=0.62 if multi else 0.78,
+                                color=sp.color,
+                                label=sp.display_name if labelled else None,
+                            )
+                        else:
+                            plot.addEcdf(
+                                smp,
+                                complementary=self.complementary,
+                                color=sp.color,
+                                thickness=self.thickness,
+                                dashed=sp.dashed,
+                                label=sp.display_name if labelled else None,
+                            )
+                    finally:
+                        plot._active_series_id = None
+                default_xl = self._displayLabel(self.y[0], str(self.y[0])) if len(self.y) == 1 else "Value"
+                default_yl = (
+                    ("Density" if self.density else "Count")
+                    if self.kind == "histogram"
+                    else ("Survival 1 - F(x)" if self.complementary else "Empirical CDF")
+                )
+                eff_xl = default_xl if self.xlabel is None else (self.xlabel or None)
+                eff_yl = default_yl if self.ylabel is None else (self.ylabel or None)
+                plot.addAxisLabels(eff_xl, eff_yl)
+                if title:
+                    plot.addTitle(title)
+                if labelled and self.legend and plot.legend_items:
+                    plot.addLegend(anchor=self.legend, columns=self.legend_columns, title=self.legend_title)  # type: ignore[arg-type]
+                canvases.append(plot)
+
+        if (self.sharex or self.sharey) and sum(isinstance(c, Plot) for c in canvases) >= 2:
+            plts = [c for c in canvases if isinstance(c, Plot)]
+            gx0 = min(float(p._x) for p in plts)
+            gx1 = max(float(p.x_) for p in plts)
+            gy0 = min(float(p._y) for p in plts)
+            gy1 = max(float(p.y_) for p in plts)
+            for p in plts:
+                changed_r = False
+                if self.sharex and (abs(float(p._x) - gx0) > 1e-11 or abs(float(p.x_) - gx1) > 1e-11):
+                    p._x, p.x_ = gx0, gx1
+                    p._auto_x = False
+                    changed_r = True
+                if self.sharey and (abs(float(p._y) - gy0) > 1e-11 or abs(float(p.y_) - gy1) > 1e-11):
+                    p._y, p.y_ = gy0, gy1
+                    p._auto_y = False
+                    changed_r = True
+                if changed_r and p._plot_ops:
+                    p._replayPlotOps()
+
+        return self._harmonizePlotList(canvases)
+
     def _renderDefault(self, eff_font: str = DEFAULT_FONT) -> list[Canvas]:
         """Build the built-in plot for every group."""
+        if self.kind in ("candlestick", "histogram", "ecdf"):
+            return self._renderSpecialKind(eff_font)
         x_kind = self._xKind()
         xcol = self._columns[self.x]
         raw_categories: list[Any] = []
@@ -1185,15 +1501,23 @@ class DataFramePlots:
             return any(ye is not None for s_pts in per_series for _, ye, _, _ in s_pts)
 
         def extent(group_list: list[list[list[tuple[float, float | None, int, float | None]]]], axis: str) -> tuple[float, float] | None:
-            """Data min/max over ``group_list`` along ``axis`` (accounting for stacking and ref lines)."""
+            """Data min/max over ``group_list`` along ``axis`` (accounting for stacking, log scale and ref lines)."""
             if axis == "x":
-                vals = [xv for grp in group_list for s_pts in grp for xv, ye, _, _ in s_pts if ye is not None]
+                is_xlog = self.xscale == "log" and x_kind == "number"
+                vals = [
+                    xv for grp in group_list for s_pts in grp for xv, ye, _, _ in s_pts
+                    if ye is not None and (not is_xlog or xv > 0.0)
+                ]
                 if not vals:
-                    vals = [xv for grp in group_list for s_pts in grp for xv, _, _, _ in s_pts]
+                    vals = [
+                        xv for grp in group_list for s_pts in grp for xv, _, _, _ in s_pts
+                        if (not is_xlog or xv > 0.0)
+                    ]
                 if vals and ref_x_vals:
-                    vals.extend(ref_x_vals)
+                    vals.extend(v for v in ref_x_vals if (not is_xlog or v > 0.0))
                 return (min(vals), max(vals)) if vals else None
 
+            is_ylog = self.yscale == "log"
             if self.stacked:
                 vals_y: list[float] = []
                 for grp in group_list:
@@ -1208,9 +1532,14 @@ class DataFramePlots:
                     for ys_at_x in by_x.values():
                         pos_sum = sum(v for v in ys_at_x if v >= 0)
                         neg_sum = sum(v for v in ys_at_x if v < 0)
-                        vals_y.extend((0.0, pos_sum, neg_sum))
+                        if is_ylog:
+                            vals_y.extend(v for v in ys_at_x if v > 0)
+                            if pos_sum > 0:
+                                vals_y.append(pos_sum)
+                        else:
+                            vals_y.extend((0.0, pos_sum, neg_sum))
                 if vals_y and ref_y_vals:
-                    vals_y.extend(ref_y_vals)
+                    vals_y.extend(v for v in ref_y_vals if (not is_ylog or v > 0.0))
                 return (min(vals_y), max(vals_y)) if vals_y else None
 
             vals = [
@@ -1220,10 +1549,10 @@ class DataFramePlots:
                 for _, ye, _, yb in s_pts
                 if ye is not None
                 for v in (ye, yb)
-                if v is not None
+                if v is not None and (not is_ylog or v > 0.0)
             ]
             if vals and ref_y_vals:
-                vals.extend(ref_y_vals)
+                vals.extend(v for v in ref_y_vals if (not is_ylog or v > 0.0))
             return (min(vals), max(vals)) if vals else None
 
         shared_x = extent(groups_data, "x") if self.sharex else None
@@ -1338,10 +1667,17 @@ class DataFramePlots:
         is_bar = self.kind == "bar"
 
         # ---- x axis
+        eff_xscale: AxisScale = self.xscale if x_kind == "number" else "linear"
         x_target = max(2, round(approx_w / 85))
         if self.x_range is not None:
             xlo, xhi = map(float, self.x_range)
-            xticks = nice_axis(min(xlo, xhi), max(xlo, xhi), x_target, snap=False)[2] if x_kind == "number" else []
+            if eff_xscale == "log":
+                xticks = Plot._niceLogTicks(min(xlo, xhi), max(xlo, xhi), x_target, base=self.xbase)[0]
+            else:
+                xticks = nice_axis(min(xlo, xhi), max(xlo, xhi), x_target, snap=False)[2] if x_kind == "number" else []
+        elif x_kind == "number" and eff_xscale == "log":
+            xlo, xhi = Plot._resolveNiceLogAutoSpan(*xext, base=self.xbase)
+            xticks = Plot._niceLogTicks(xlo, xhi, x_target, base=self.xbase)[0]
         elif x_kind == "number":
             xlo, xhi, xticks = nice_axis(*xext, x_target, snap=False)
         elif x_kind == "datetime":
@@ -1353,7 +1689,7 @@ class DataFramePlots:
         else:
             xlo, xhi = xext[0] - 0.5, xext[1] + 0.5
             xticks = []
-        if is_bar and x_kind != "category" and self.x_range is None:
+        if is_bar and x_kind != "category" and self.x_range is None and eff_xscale != "log":
             unique = sorted({xv for s_pts in per_series for xv, ye, _, _ in s_pts if ye is not None})
             gap = min((b - a for a, b in zip(unique, unique[1:])), default=(xhi - xlo) or 1.0)
             if unique:
@@ -1376,22 +1712,31 @@ class DataFramePlots:
 
         # ---- y axis
         y_target = max(2, round(approx_h / 46))
-        if self.y_range is not None:
-            ylo, yhi = map(float, self.y_range)
-            yticks = nice_axis(min(ylo, yhi), max(ylo, yhi), y_target, snap=False)[2]
+        if self.yscale == "log":
+            if self.y_range is not None:
+                ylo, yhi = map(float, self.y_range)
+            else:
+                ylo, yhi = Plot._resolveNiceLogAutoSpan(*yext, base=self.ybase)
+            yticks = Plot._niceLogTicks(min(ylo, yhi), max(ylo, yhi), y_target, base=self.ybase)[0]
+            if self.yformat is not None:
+                yticks = [(tv, _apply_tick_format(tv, self.yformat)) for tv, _ in yticks]
         else:
-            include_zero = self.stacked or (is_bar and any(b is None for b in self._y_starts))
-            ylo, yhi, yticks = nice_axis(*yext, y_target, include_zero=include_zero)
-        yspan = abs(yhi - ylo)
-        y_min_b, y_max_b = min(ylo, yhi), max(ylo, yhi)
-        yticks = [t for t in yticks if y_min_b - 1e-9 * yspan <= t[0] <= y_max_b + 1e-9 * yspan]
-        if yspan > 0:
-            nearest_origin = min((abs(t[0] - ylo) for t in yticks), default=yspan)
-            if nearest_origin > 1e-9 * max(1.0, yspan, abs(ylo)):
-                if not yticks or (nearest_origin / yspan) * approx_h >= 1.15 * s.tick_size:
-                    yticks = [(ylo, _format_bound_tick(ylo, yticks, yspan)), *yticks]
-        if self.yformat is not None:
-            yticks = [(tv, _apply_tick_format(tv, self.yformat)) for tv, _ in yticks]
+            if self.y_range is not None:
+                ylo, yhi = map(float, self.y_range)
+                yticks = nice_axis(min(ylo, yhi), max(ylo, yhi), y_target, snap=False)[2]
+            else:
+                include_zero = self.stacked or (is_bar and any(b is None for b in self._y_starts))
+                ylo, yhi, yticks = nice_axis(*yext, y_target, include_zero=include_zero)
+            yspan = abs(yhi - ylo)
+            y_min_b, y_max_b = min(ylo, yhi), max(ylo, yhi)
+            yticks = [t for t in yticks if y_min_b - 1e-9 * yspan <= t[0] <= y_max_b + 1e-9 * yspan]
+            if yspan > 0:
+                nearest_origin = min((abs(t[0] - ylo) for t in yticks), default=yspan)
+                if nearest_origin > 1e-9 * max(1.0, yspan, abs(ylo)):
+                    if not yticks or (nearest_origin / yspan) * approx_h >= 1.15 * s.tick_size:
+                        yticks = [(ylo, _format_bound_tick(ylo, yticks, yspan)), *yticks]
+            if self.yformat is not None:
+                yticks = [(tv, _apply_tick_format(tv, self.yformat)) for tv, _ in yticks]
 
         title_lines = wrap_text(title, s.title_size, max(self.width - 2 * s.outer_pad, 120), eff_font) if title else []
         extra_top = max(0, len(title_lines) - 1) * s.line_height * s.title_size
@@ -1406,6 +1751,10 @@ class DataFramePlots:
             extra_margins=(0, 0, 0, extra_top),
             xformat=self.xformat if x_kind == "number" else None,
             yformat=self.yformat,
+            xscale=eff_xscale,
+            yscale=self.yscale,
+            xbase=self.xbase,
+            ybase=self.ybase,
             background=self.background,
             tooltips=bool(self.tooltips),
         )
@@ -1816,6 +2165,15 @@ class DataFramePlots:
                     plot._active_series_id = None
 
     # ------------------------------------------------------------------ #
+    def toHtml(self, title: str = "Plots", *, compress: bool = True, **report_options: Any) -> str:
+        """Render a standalone single-tab :class:`HtmlReport` HTML string containing these plots."""
+        from .html_report import HtmlReport
+        if self.font is not None and "font" not in report_options:
+            report_options["font"] = self.font
+        report = HtmlReport(title, **report_options)
+        report.addTab(self)
+        return report.toHtml(compress=compress)
+
     def save(self, filename: str, title: str = "Plots", *, compress: bool = True, **report_options: Any) -> None:
         """Write a single-tab :class:`HtmlReport` containing these plots.
 

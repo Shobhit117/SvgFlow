@@ -29,6 +29,7 @@ from .katex_bundle import (
     format_html_segments,
     has_math_tokens,
     strip_outer_math_delimiters,
+    upgrade_svg_math_text,
 )
 from .numbering import (
     BibEntry,
@@ -714,7 +715,7 @@ class Slide(Figure):
         numbered: bool | None = None,
     ) -> Flow:
         """Create a :class:`~svgflow.Flow` in the given cell(s), defaulting to the slide's flow style."""
-        return Figure.subflow(
+        fl = Figure.subflow(
             self,
             row,
             col,
@@ -727,6 +728,8 @@ class Slide(Figure):
             label=label,
             numbered=numbered,
         )
+        fl._tight_in_slide = True
+        return fl
 
     def _xhtmlFontFamily(self, font: str | None = None) -> str:
         """Return an XML-attribute-safe CSS font-family string and mark the font used."""
@@ -3108,16 +3111,19 @@ class Presentation:
                 slide.addText("No sections defined.", ix, iy + 12, color=s.muted_color, size=s.body_size, anchor="start", baseline="hanging")
                 continue
 
-            ncols = spec.columns if spec.columns is not None else (2 if len(entries) > 6 else 1)
-            ncols = max(1, min(int(ncols), len(entries)))
-            cols_entries = _split_toc_columns(entries, ncols)
-            col_gap = 38.0 if ncols > 1 else 0.0
-            col_w = (iw - col_gap * (ncols - 1)) / ncols
-
             sec_size = min(float(s.heading_size), 22.0)
             sub_size = round(0.84 * sec_size, 1)
             sec_h = 2.15 * sec_size
             sub_h = 1.62 * sub_size
+            if spec.columns is not None:
+                ncols = int(spec.columns)
+            else:
+                one_col_h = sum(sec_h if e.level == 1 else sub_h for e in entries)
+                ncols = 2 if (len(entries) >= 4 and one_col_h > ih) else 1
+            ncols = max(1, min(ncols, len(entries)))
+            cols_entries = _split_toc_columns(entries, ncols)
+            col_gap = 38.0 if ncols > 1 else 0.0
+            col_w = (iw - col_gap * (ncols - 1)) / ncols
             max_col_h = max(
                 sum(sec_h if e.level == 1 else sub_h for e in col_list) for col_list in cols_entries
             )
@@ -3764,6 +3770,8 @@ class Presentation:
         with self._renderSession() as render_slides:
             for i, (label, canvas) in enumerate(render_slides):
                 svg, used = canvas._svgDocument(embed_fonts=False)
+                if self.math and getattr(canvas, "math", True):
+                    svg = upgrade_svg_math_text(svg)
                 fonts |= used
                 if tex_sink is not None and "data-sf-tex=" in svg:
                     for m in re.finditer(r'data-sf-tex="([^"]*)"', svg):

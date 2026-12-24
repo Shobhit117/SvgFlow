@@ -475,6 +475,34 @@ class FlowRoutingAndHtmlKatexTests(unittest.TestCase):
         self.assertEqual(len(pts_horiz), 2)
         self.assertAlmostEqual(pts_horiz[0][1], pts_horiz[1][1], places=4)
 
+    def test_custom_ticks_pin_exact_auto_range_without_trailing_dead_space(self) -> None:
+        """Custom addTicksX/addTicksY pin exact auto ranges (e.g. [0, 2*pi]) instead of rounding up to 8.0."""
+        phi = np.linspace(0.0, 2.0 * np.pi, 60)
+        ticks_x = [(0.0, "$0$"), (np.pi, "$\\pi$"), (2.0 * np.pi, "$2\\pi$")]
+        ticks_y = [(-1.0, "$-A_0$"), (0.0, "$0$"), (1.0, "$+A_0$")]
+
+        # Order 1: addTicksX/Y before addPlot
+        p1 = Plot(280, 460)
+        p1.addAxes(directed=False)
+        p1.addTicksX(ticks_x)
+        p1.addTicksY(ticks_y)
+        p1.addPlot(phi, np.exp(-0.2 * phi) * np.cos(phi))
+        self.assertAlmostEqual(float(p1._x), 0.0, places=6)
+        self.assertAlmostEqual(float(p1.x_), float(2.0 * np.pi), places=6)
+        self.assertAlmostEqual(float(p1._y), -1.0, places=6)
+        self.assertAlmostEqual(float(p1.y_), 1.0, places=6)
+
+        # Order 2: addPlot before addTicksX/Y
+        p2 = Plot(280, 460)
+        p2.addPlot(phi, np.exp(-0.2 * phi) * np.cos(phi))
+        p2.addAxes(directed=False)
+        p2.addTicksX(ticks_x)
+        p2.addTicksY(ticks_y)
+        self.assertAlmostEqual(float(p2._x), 0.0, places=6)
+        self.assertAlmostEqual(float(p2.x_), float(2.0 * np.pi), places=6)
+        self.assertAlmostEqual(float(p2._y), -1.0, places=6)
+        self.assertAlmostEqual(float(p2.y_), 1.0, places=6)
+
 
 if __name__ == "__main__":
     unittest.main()

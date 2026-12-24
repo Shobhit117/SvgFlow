@@ -338,6 +338,7 @@ class _SeriesSpec:
         dashed: bool | str = False,
         marker: MarkerType | None = None,
     ) -> None:
+        """Store resolved column bindings, display label, color, dash pattern, and marker style."""
         self.index = index
         self.y_col = y_col
         self.start_spec = start_spec
@@ -1498,6 +1499,7 @@ class DataFramePlots:
         ]
 
         def group_has_data(per_series: list[list[tuple[float, float | None, int, float | None]]]) -> bool:
+            """Return True if at least one series in ``per_series`` contains a non-null y value."""
             return any(ye is not None for s_pts in per_series for _, ye, _, _ in s_pts)
 
         def extent(group_list: list[list[list[tuple[float, float | None, int, float | None]]]], axis: str) -> tuple[float, float] | None:
@@ -1979,6 +1981,7 @@ class DataFramePlots:
             unique_xs = sorted(x_set)
 
         def raw_x_for(xv: float) -> Any:
+            """Convert numeric x coordinate ``xv`` back to its original category label or datetime."""
             if x_kind == "category":
                 idx = int(round(xv))
                 return raw_categories[idx] if 0 <= idx < len(raw_categories) else xv

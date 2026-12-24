@@ -168,7 +168,7 @@ Return a copy with some attributes replaced.
 ## Plot
 
 ```python
-Plot(height: Number, width: Number, origin: Point | Literal['auto'] | None='auto', margins: Point | Literal['auto'] | None='auto', x_range: Point=(0, 1), y_range: Point=(0, 1), *, style: PlotStyle | None=None, font: FontInput | None=None, extra_margins: Sequence[Number]=(0, 0, 0, 0), xformat: Any=None, yformat: Any=None, background: Color | None=None, tooltips: bool=True, executables: ExecutablePaths | None=None)
+Plot(height: Number, width: Number, origin: Point | Literal['auto'] | None='auto', margins: Point | Literal['auto'] | None='auto', x_range: Point | Literal['auto'] | None='auto', y_range: Point | Literal['auto'] | None='auto', *, style: PlotStyle | None=None, font: FontInput | None=None, extra_margins: Sequence[Number]=(0, 0, 0, 0), xformat: Any=None, yformat: Any=None, xscale: AxisScale='linear', yscale: AxisScale='linear', xbase: Number=10, ybase: Number=10, background: Color | None=None, tooltips: bool=True, executables: ExecutablePaths | None=None)
 ```
 
 A Canvas with linear data mapping, axes, series and legends.
@@ -180,24 +180,14 @@ for data annotations.
 
 **Construction:**
 
-Create a plotting canvas with data-to-canvas coordinate mapping.
+Create a plotting canvas with linear or logarithmic data-to-canvas coordinate mapping.
 
-`origin` is the canvas position of the bottom-left corner of the plot
-area and `margins` the `(right, top)` space left around it. Both
-default to `"auto"`: they are sized from the fonts in `style` so
-tick labels, axis labels and the title fit, and automatically expand
-when manual `addTicksX(..., rotation=...)` or wide `addTicksY`
-labels are added prior to data series. `None` restores the
-legacy percentage-based layout (15%/15% left/bottom, 10%/10% right/top).
-`extra_margins` = `(left, bottom, right, top)`
-is added on top of the automatic margins. `xformat` / `yformat` set
-default format strings (e.g. `"{:.1%}"`, `"${:,.0f}"`) or callables
-for `easyAxes` / `easyTicks` and hover tooltips.
-`tooltips=True` embeds hover metadata on plotted marks for HTML reports
-and presentations (ignored visually by standalone SVG and PDF/PNG exports).
-
-Range endpoints must be distinct. Too-small automatic layouts warn and
-fall back to percentage margins.
+`origin` and `margins` default to `"auto"` (sized from font metrics).
+`x_range` and `y_range` also default to `"auto"`, inferring clean
+rounded axis bounds from plotted series; pass explicit `(min, max)` tuples
+to pin either axis. Set `xscale="log"` and/or `yscale="log"` (with
+optional `xbase` / `ybase`, default `10`) for logarithmic axes.
+`None` on `origin`/`margins` restores legacy percentage margins.
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
@@ -205,13 +195,17 @@ fall back to percentage margins.
 | `width` | `required` | `Number` |
 | `origin` | `'auto'` | `Point \| Literal['auto'] \| None` |
 | `margins` | `'auto'` | `Point \| Literal['auto'] \| None` |
-| `x_range` | `(0, 1)` | `Point` |
-| `y_range` | `(0, 1)` | `Point` |
+| `x_range` | `'auto'` | `Point \| Literal['auto'] \| None` |
+| `y_range` | `'auto'` | `Point \| Literal['auto'] \| None` |
 | `style` | `None` | `PlotStyle \| None (keyword-only)` |
 | `font` | `None` | `FontInput \| None (keyword-only)` |
 | `extra_margins` | `(0, 0, 0, 0)` | `Sequence[Number] (keyword-only)` |
 | `xformat` | `None` | `Any (keyword-only)` |
 | `yformat` | `None` | `Any (keyword-only)` |
+| `xscale` | `'linear'` | `AxisScale (keyword-only)` |
+| `yscale` | `'linear'` | `AxisScale (keyword-only)` |
+| `xbase` | `10` | `Number (keyword-only)` |
+| `ybase` | `10` | `Number (keyword-only)` |
 | `background` | `None` | `Color \| None (keyword-only)` |
 | `tooltips` | `True` | `bool (keyword-only)` |
 | `executables` | `None` | `ExecutablePaths \| None (keyword-only)` |
@@ -220,7 +214,7 @@ fall back to percentage margins.
 
 **Inherited drawing API:** all [Canvas methods](canvas.md), including text, paths, gradients, imports, `toSvg`, `save` and `export`. Inherited primitives use canvas coordinates.
 
-**Own methods/properties:** [nextColor](#plot-nextcolor), [resetColors](#plot-resetcolors), [tickExtent](#plot-tickextent), [mapToCanvas](#plot-maptocanvas), [putMarker](#plot-putmarker), [addAxes](#plot-addaxes), [addTicksX](#plot-addticksx), [addTicksY](#plot-addticksy), [addBar](#plot-addbar), [addHorizontalBar](#plot-addhorizontalbar), [addAxisLabels](#plot-addaxislabels), [addTitle](#plot-addtitle), [addPlot](#plot-addplot), [addScatterPlot](#plot-addscatterplot), [addBarPlot](#plot-addbarplot), [addFillBetween](#plot-addfillbetween), [addHLine](#plot-addhline), [addVLine](#plot-addvline), [addAbLine](#plot-addabline), [addErrorBars](#plot-adderrorbars), [addBoxPlot](#plot-addboxplot), [addGantt](#plot-addgantt), [addHeatmap](#plot-addheatmap), [addBubblePlot](#plot-addbubbleplot), [addLegend](#plot-addlegend), [easyTicks](#plot-easyticks), [easyAxes](#plot-easyaxes).
+**Own methods/properties:** [nextColor](#plot-nextcolor), [resetColors](#plot-resetcolors), [tickExtent](#plot-tickextent), [mapToCanvas](#plot-maptocanvas), [putMarker](#plot-putmarker), [addAxes](#plot-addaxes), [addTicksX](#plot-addticksx), [addTicksY](#plot-addticksy), [addBar](#plot-addbar), [addHorizontalBar](#plot-addhorizontalbar), [addAxisLabels](#plot-addaxislabels), [addTitle](#plot-addtitle), [addPlot](#plot-addplot), [addScatterPlot](#plot-addscatterplot), [addBarPlot](#plot-addbarplot), [addFillBetween](#plot-addfillbetween), [addHLine](#plot-addhline), [addVLine](#plot-addvline), [addAbLine](#plot-addabline), [addErrorBars](#plot-adderrorbars), [addBoxPlot](#plot-addboxplot), [addGantt](#plot-addgantt), [addHeatmap](#plot-addheatmap), [addBubblePlot](#plot-addbubbleplot), [addCandlestick](#plot-addcandlestick), [addContour](#plot-addcontour), [addHistogram](#plot-addhistogram), [addEcdf](#plot-addecdf), [addViolinPlot](#plot-addviolinplot), [addLegend](#plot-addlegend), [easyTicks](#plot-easyticks), [easyAxes](#plot-easyaxes).
 
 <a id="plot-nextcolor"></a>
 
@@ -283,11 +277,7 @@ labels have been drawn on that axis yet.
 Plot.mapToCanvas(x: Number, y: Number) -> Point
 ```
 
-Return the user-unit position of data point `(x, y)`.
-
-Range minima map to the bottom-left plot corner and maxima to the
-top-right for increasing ranges. Values outside the ranges extrapolate
-without clipping. Equal range endpoints cause division by zero.
+Return the user-unit position of data point `(x, y)` under linear or logarithmic scaling.
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
@@ -333,15 +323,6 @@ Plot.addAxes(color: Color | None=None, thickness: Number=1, directed: bool=False
 
 Draw axes along the bottom and left plot boundaries.
 
-Axes do not move to data value zero when the ranges include negatives.
-`directed=True` adds arrowheads; no ticks or grid lines are added.
-`color` defaults to `style.ink_color`.
-
-Each axis extends past the plot area by `style.axis_gap` plus the
-arrowhead length, so ticks and grid lines at the range maxima always
-end before the arrowhead starts. Both axes cross by half a tick notch
-at the origin.
-
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
 | `color` | `None` | `Color \| None` |
@@ -361,20 +342,6 @@ Plot.addTicksX(labels: Iterable[tuple[Number, Any]], color: Color | None=None, n
 ```
 
 Add x-axis tick labels and optional vertical grid lines.
-
-Labels are placed `pad` below the outer end of the notch (default:
-`style.tick_pad` x font size). `rotation` defaults to `"auto"`,
-which keeps labels horizontal (`0` degrees) when they fit cleanly and
-automatically tilts them (`-30`..`-90` degrees) when font metrics
-detect overlap. Pass an explicit angle (e.g. `0` or `-45`) to pin
-rotation manually. Rotated labels are anchored at their end (negative
-rotation) or start (positive rotation) so they hang off the tick without
-overlapping the axis. `text_size`/`notch_length`/`color` default
-to the plot's `PlotStyle`.
-
-`labels` is an iterable of `(data_value, display_text)` pairs.
-Explicit `pad` uses user units. The minimum-range tick has a label
-but no notch/grid line.
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
@@ -400,15 +367,6 @@ Plot.addTicksY(labels: Iterable[tuple[Number, Any]], color: Color | None=None, n
 
 Add y-axis tick labels and optional horizontal grid lines.
 
-Labels end `pad` to the left of the outer end of the notch (default:
-`style.tick_pad` x font size). Rotated labels are centred on the tick
-with their rotated bounding box kept clear of the axis. `color`
-defaults to `style.ink_color`.
-
-`labels` is an iterable of `(data_value, display_text)` pairs.
-Explicit `pad` uses user units. The minimum-range tick has a label
-but no notch/grid line.
-
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
 | `labels` | `required` | `Iterable[tuple[Number, Any]]` |
@@ -428,21 +386,18 @@ but no notch/grid line.
 ## Plot.addBar
 
 ```python
-Plot.addBar(x: Number, y: Number, bar_width: Number, _y: Number=0, bar_color: Color='orange', opacity: Number=1, border: Color='none', thickness: Number=1, corner_radius: Number=0, *, tooltip: bool | str | tuple[str | None, str | None] | None=None) -> None
+Plot.addBar(x: Number, y: Number, bar_width: Number | Literal['auto']='auto', _y: Number=0, bar_color: Color='orange', opacity: Number=1, border: Color='none', thickness: Number=1, corner_radius: Number=0, *, tooltip: bool | str | tuple[str | None, str | None] | None=None) -> None
 ```
 
 Draw a vertical bar centered at data x, between data `_y` and `y`.
 
-`bar_width` and `corner_radius` are in canvas units, not data units;
-`_y` defaults to zero here. Both `y >= _y` and `y < _y` (negative
-or downward bars) are normalized automatically so the emitted SVG
-rectangle always has a non-negative height.
+`bar_width` defaults to `"auto"` (or pass a fixed width in canvas units).
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
 | `x` | `required` | `Number` |
 | `y` | `required` | `Number` |
-| `bar_width` | `required` | `Number` |
+| `bar_width` | `'auto'` | `Number \| Literal['auto']` |
 | `_y` | `0` | `Number` |
 | `bar_color` | `'orange'` | `Color` |
 | `opacity` | `1` | `Number` |
@@ -458,21 +413,16 @@ rectangle always has a non-negative height.
 ## Plot.addHorizontalBar
 
 ```python
-Plot.addHorizontalBar(y: Number, x_end: Number, bar_height: Number, x_start: Number=0, bar_color: Color='orange', opacity: Number=1, border: Color='none', thickness: Number=1, corner_radius: Number=0, *, tooltip: bool | str | tuple[str | None, str | None] | None=None) -> None
+Plot.addHorizontalBar(y: Number, x_end: Number, bar_height: Number | Literal['auto']='auto', x_start: Number=0, bar_color: Color='orange', opacity: Number=1, border: Color='none', thickness: Number=1, corner_radius: Number=0, *, tooltip: bool | str | tuple[str | None, str | None] | None=None) -> None
 ```
 
 Draw a horizontal bar centered at data y, between data `x_start` and `x_end`.
-
-`bar_height` and `corner_radius` are in canvas units, not data units;
-`x_start` defaults to zero. Both `x_end >= x_start` and
-`x_end < x_start` are normalized so the emitted SVG rectangle always
-has a non-negative width.
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
 | `y` | `required` | `Number` |
 | `x_end` | `required` | `Number` |
-| `bar_height` | `required` | `Number` |
+| `bar_height` | `'auto'` | `Number \| Literal['auto']` |
 | `x_start` | `0` | `Number` |
 | `bar_color` | `'orange'` | `Color` |
 | `opacity` | `1` | `Number` |
@@ -491,17 +441,7 @@ has a non-negative width.
 Plot.addAxisLabels(xlabel: str | None=None, ylabel: str | None=None, xsize: Number | None=None, ysize: Number | None=None, color: Color | None=None, xpad: Number | None=None, ypad: Number | None=None, xrot: Number=0, yrot: Number=0, xlatex: bool=False, ylatex: bool=False) -> None
 ```
 
-Add optional x- and y-axis labels with automatic font-metric margin sizing.
-
-By default labels are placed just outside the tick labels already
-drawn on that axis (plus `style.label_pad` x font size). Empty strings
-(`""`) are treated the same as `None` (omitted without warnings).
-When automatic margins are active, single- or multi-line axis labels
-automatically wrap if wider than the canvas and expand canvas margins
-(or bounds) so they never clip. `xpad` overrides the distance from
-the x axis to the top of the x label; `ypad` overrides the distance
-from the y axis to the centre line of the y label. `color` defaults
-to `style.ink_color`.
+Add optional x- and y-axis labels with automatic text and LaTeX margin sizing.
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
@@ -549,21 +489,6 @@ Plot.addPlot(x: Iterable[Number], y: Iterable[Number], color: Color | None=None,
 
 Draw paired data with straight segments, steps or an interpolating spline.
 
-`interp=True` fits a cubic spline and may overshoot. `step` may be
-`"post"` (hold y then step at next x), `"pre"` (step immediately at
-each x) or `"mid"` (step halfway between adjacent x values), and
-cannot be combined with `interp=True`. Pass `marker="circle" | "square" | "cross"`
-(or `marker=True`) to draw vertex markers sharing the same series ID
-and combined line+marker legend swatch. At least two pairs are
-required. Iterables are consumed with `zip`: extra values in a longer
-input are ignored. Data is neither clipped nor autoscaled. A non-None
-`label` registers an entry for `addLegend`.
-
-`tooltip` controls interactive HTML hover labels per data vertex:
-`None`/`True` shows automatic `(x, y)` values, `False` disables
-them, a format string (e.g. `"{y:.2f} at {x}"`) formats each point,
-a sequence supplies one string per point, or `callable(x, y) -> str`.
-
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
 | `x` | `required` | `Iterable[Number]` |
@@ -591,12 +516,6 @@ Plot.addScatterPlot(x: Iterable[Number], y: Iterable[Number], color: Color | Non
 
 Draw circle/cross/square markers at paired data coordinates.
 
-`marker_scale` multiplies user-unit marker size (see `putMarker`)
-independently of data ranges. Inputs are consumed with `zip`;
-unmatched trailing values are ignored. A non-None `label` registers
-a legend entry. `tooltip` customizes or disables per-point hover text
-(same forms as `addPlot`).
-
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
 | `x` | `required` | `Iterable[Number]` |
@@ -614,17 +533,10 @@ a legend entry. `tooltip` customizes or disables per-point hover text
 ## Plot.addBarPlot
 
 ```python
-Plot.addBarPlot(x: Iterable[Number], y: Iterable[Number], _y: Iterable[Number] | Number | None=None, color: Color | None=None, bar_width: Number=20, label: str | None=None, *, opacity: Number=1, border: Color='none', thickness: Number=1, corner_radius: Number=0, tooltip: TooltipSpec=None) -> None
+Plot.addBarPlot(x: Iterable[Number], y: Iterable[Number], _y: Iterable[Number] | Number | None=None, color: Color | None=None, bar_width: Number | Literal['auto']='auto', label: str | None=None, *, opacity: Number=1, border: Color='none', thickness: Number=1, corner_radius: Number=0, tooltip: TooltipSpec=None) -> None
 ```
 
-Draw data-space bars with a fixed canvas-unit `bar_width`.
-
-`_y` supplies either a scalar baseline (e.g. `_y=0` for diverging
-positive/negative bars) or one baseline per bar; when omitted the
-baseline is the lower y-range endpoint `self._y`. Both `y >= _y`
-and `y < _y` are normalized automatically. Inputs are zipped,
-truncating to the shortest. A non-None `label` registers a legend
-entry. `tooltip` customizes or disables per-bar hover text. See `addBar`.
+Draw data-space bars with automatic (or fixed canvas-unit) `bar_width`.
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
@@ -632,7 +544,7 @@ entry. `tooltip` customizes or disables per-bar hover text. See `addBar`.
 | `y` | `required` | `Iterable[Number]` |
 | `_y` | `None` | `Iterable[Number] \| Number \| None` |
 | `color` | `None` | `Color \| None` |
-| `bar_width` | `20` | `Number` |
+| `bar_width` | `'auto'` | `Number \| Literal['auto']` |
 | `label` | `None` | `str \| None` |
 | `opacity` | `1` | `Number (keyword-only)` |
 | `border` | `'none'` | `Color (keyword-only)` |
@@ -651,11 +563,6 @@ Plot.addFillBetween(x: Iterable[Number], y1: Iterable[Number], y2: Iterable[Numb
 ```
 
 Shade the data-space region between `(x, y1)` and `(x, y2)`.
-
-`y2` may be an iterable of values paired with `x` or a scalar
-baseline (default `0`). When `color` is omitted, the next palette
-color is used. A non-None `label` registers a square swatch in
-`addLegend`.
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
@@ -681,10 +588,6 @@ Plot.addHLine(y: Number, x_min: Number | None=None, x_max: Number | None=None, c
 
 Draw a horizontal data-space reference line at `y`.
 
-`x_min` and `x_max` default to the plot's full x-range endpoints;
-`color` defaults to `style.ink_color`.
-A non-None `label` registers a line entry in `addLegend`.
-
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
 | `y` | `required` | `Number` |
@@ -708,10 +611,6 @@ Plot.addVLine(x: Number, y_min: Number | None=None, y_max: Number | None=None, c
 ```
 
 Draw a vertical data-space reference line at `x`.
-
-`y_min` and `y_max` default to the plot's full y-range endpoints;
-`color` defaults to `style.ink_color`.
-A non-None `label` registers a line entry in `addLegend`.
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
@@ -737,10 +636,6 @@ Plot.addAbLine(slope: Number=1.0, intercept: Number=0.0, *, color: Color | None=
 
 Draw a data-space line `y = slope * x + intercept` clipped to `x_range` and `y_range`.
 
-Defaults to `slope=1, intercept=0` (the `y = x` calibration diagonal).
-`color` defaults to `style.ink_color`. A non-None `label` registers
-an entry in `addLegend`.
-
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
 | `slope` | `1.0` | `Number` |
@@ -764,11 +659,6 @@ Plot.addErrorBars(x: Iterable[Number], y: Iterable[Number], yerr: Iterable[Numbe
 
 Draw vertical and/or horizontal error bars at paired data points `(x, y)`.
 
-`yerr` and `xerr` each accept a scalar symmetric error, a 1D
-sequence of symmetric errors, or a 2-sequence `(low_errors, high_errors)`
-of asymmetric magnitudes. `cap_size` sets the total cap length in
-canvas units (`0` omits caps). `color` defaults to `style.ink_color`.
-
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
 | `x` | `required` | `Iterable[Number]` |
@@ -788,30 +678,16 @@ canvas units (`0` omits caps). `color` defaults to `style.ink_color`.
 ## Plot.addBoxPlot
 
 ```python
-Plot.addBoxPlot(data: Sequence[Sequence[Number] | dict[str, Any]], positions: Sequence[Number] | None=None, *, box_width: Number=28, color: Color | Sequence[Color] | None=None, border: Color='#1e293b', thickness: Number=1.5, opacity: Number=0.78, median_color: Color | None=None, whisker_scale: Number=1.5, cap_width: Number | None=None, show_outliers: bool=True, show_means: bool=False, labels: Sequence[str] | None=None, x_rotation: Number | Literal['auto']='auto', grid: bool=False, label: str | None=None, tooltip: TooltipSpec=None) -> None
+Plot.addBoxPlot(data: Sequence[Sequence[Number] | dict[str, Any]], positions: Sequence[Number] | None=None, *, box_width: Number | Literal['auto']='auto', color: Color | Sequence[Color] | None=None, border: Color='#1e293b', thickness: Number=1.5, opacity: Number=0.78, median_color: Color | None=None, whisker_scale: Number=1.5, cap_width: Number | None=None, show_outliers: bool=True, show_means: bool=False, labels: Sequence[str] | None=None, x_rotation: Number | Literal['auto']='auto', grid: bool=False, label: str | None=None, tooltip: TooltipSpec=None) -> None
 ```
 
-Draw box-and-whisker distributions at `positions` along the x axis.
-
-Each entry in `data` is either a 1D sample sequence (from which the
-quartiles `q1`, `median`, `q3`, Tukey whiskers within
-`whisker_scale * IQR`, mean, and outliers are computed automatically)
-or a precomputed dictionary with keys `'q1'`, `'median'`, `'q3'`,
-`'whislo'` (or `'whisker_low'`), `'whishi'` (or `'whisker_high'`),
-and optional `'fliers'`/`'outliers'` and `'mean'`.
-
-`color` may be `None` (takes one color from the plot palette),
-`"cycle"` (advances the palette per box), a single color string, or a
-sequence of colors per box. Passing `labels` also draws categorical
-x-axis ticks at `positions`. `tooltip` customizes or disables hover
-summaries (format string using `label`, `median`, `q1`, `q3`,
-`iqr`, `whislo`, `whishi`, `mean`; sequence; or `callable(stats_dict)`).
+Draw box-and-whisker distributions at `positions` along the x axis (`box_width='auto'` by default).
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
 | `data` | `required` | `Sequence[Sequence[Number] \| dict[str, Any]]` |
 | `positions` | `None` | `Sequence[Number] \| None` |
-| `box_width` | `28` | `Number (keyword-only)` |
+| `box_width` | `'auto'` | `Number \| Literal['auto'] (keyword-only)` |
 | `color` | `None` | `Color \| Sequence[Color] \| None (keyword-only)` |
 | `border` | `'#1e293b'` | `Color (keyword-only)` |
 | `thickness` | `1.5` | `Number (keyword-only)` |
@@ -834,30 +710,15 @@ summaries (format string using `label`, `median`, `q1`, `q3`,
 ## Plot.addGantt
 
 ```python
-Plot.addGantt(tasks: Iterable[tuple[Any, ...] | dict[str, Any]], *, bar_height: Number=22, color: Color | Sequence[Color] | None=None, opacity: Number=0.9, border: Color='none', thickness: Number=1, corner_radius: Number=4, show_labels: bool=True, text_color: Color | None=None, text_size: Number | None=None, grid: bool=True, show_durations: bool=False, label: str | None=None, tooltip: TooltipSpec=None) -> None
+Plot.addGantt(tasks: Iterable[tuple[Any, ...] | dict[str, Any]], *, bar_height: Number | Literal['auto']='auto', color: Color | Sequence[Color] | None=None, opacity: Number=0.9, border: Color='none', thickness: Number=1, corner_radius: Number=4, show_labels: bool=True, text_color: Color | None=None, text_size: Number | None=None, grid: bool=True, show_durations: bool=False, label: str | None=None, tooltip: TooltipSpec=None) -> None
 ```
 
-Draw a horizontal Gantt chart from task intervals.
-
-Each item in `tasks` can be:
-
-* a tuple `(name, start, end[, color[, progress]])`, or
-* a dictionary with keys `'task'` (or `'name'`/`'label'`),
-  `'start'`, and `'end'` (or `'duration'`), plus optional
-  `'color'`, `'progress'` (in `[0, 1]`), `'row'` (explicit y
-  coordinate), and `'text'` (inline bar annotation).
-
-Unique task names are ordered top-to-bottom automatically so the first
-task appears on the top row. When `start == end`, a diamond milestone
-marker is drawn instead of a bar. When `show_labels=True`, task names
-are added as y-axis ticks via `addTicksY`. `tooltip` customizes
-or disables hover cards (format string using `name`/`task`, `start`,
-`end`, `duration`, `progress`, `text`; sequence; or `callable(task_dict)`).
+Draw a horizontal Gantt chart from task intervals (`bar_height='auto'` by default).
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
 | `tasks` | `required` | `Iterable[tuple[Any, ...] \| dict[str, Any]]` |
-| `bar_height` | `22` | `Number (keyword-only)` |
+| `bar_height` | `'auto'` | `Number \| Literal['auto'] (keyword-only)` |
 | `color` | `None` | `Color \| Sequence[Color] \| None (keyword-only)` |
 | `opacity` | `0.9` | `Number (keyword-only)` |
 | `border` | `'none'` | `Color (keyword-only)` |
@@ -971,6 +832,202 @@ cards (exposing `x`, `y`, `x_label`, `y_label`, `size`, `c`,
 | `border` | `'#ffffff'` | `Color \| None (keyword-only)` |
 | `thickness` | `1.2` | `Number (keyword-only)` |
 | `size_label` | `'size'` | `str (keyword-only)` |
+| `label` | `None` | `str \| None (keyword-only)` |
+| `tooltip` | `None` | `TooltipSpec (keyword-only)` |
+
+[Source](../../svgflow/canvas.py)
+
+<a id="plot-addcandlestick"></a>
+
+## Plot.addCandlestick
+
+```python
+Plot.addCandlestick(x: Iterable[Number], open: Iterable[Number], high: Iterable[Number], low: Iterable[Number], close: Iterable[Number], *, bar_width: Number | Literal['auto']='auto', up_color: Color='#16a34a', down_color: Color='#dc2626', hollow_up: bool=False, wick_color: Color | None=None, wick_thickness: Number=1.4, border_thickness: Number=1.2, opacity: Number=1.0, corner_radius: Number=1.5, labels: Sequence[Any] | None=None, x_rotation: Number | Literal['auto']='auto', grid: bool=False, label: str | None=None, tooltip: TooltipSpec=None) -> None
+```
+
+Draw financial / interval OHLC candlesticks at `x`.
+
+Candles with `close >= open` use `up_color` (hollow when
+`hollow_up=True`); candles with `close < open` use `down_color`.
+`bar_width="auto"` sizes bodies from adjacent `x` spacing, and
+`y_range="auto"` spans `(min(low), max(high))` tightly without
+forcing `y = 0`. Pass `labels=[...]` to draw categorical/date
+x-axis ticks automatically.
+
+| Parameter | Default | Type / calling convention |
+| --- | --- | --- |
+| `x` | `required` | `Iterable[Number]` |
+| `open` | `required` | `Iterable[Number]` |
+| `high` | `required` | `Iterable[Number]` |
+| `low` | `required` | `Iterable[Number]` |
+| `close` | `required` | `Iterable[Number]` |
+| `bar_width` | `'auto'` | `Number \| Literal['auto'] (keyword-only)` |
+| `up_color` | `'#16a34a'` | `Color (keyword-only)` |
+| `down_color` | `'#dc2626'` | `Color (keyword-only)` |
+| `hollow_up` | `False` | `bool (keyword-only)` |
+| `wick_color` | `None` | `Color \| None (keyword-only)` |
+| `wick_thickness` | `1.4` | `Number (keyword-only)` |
+| `border_thickness` | `1.2` | `Number (keyword-only)` |
+| `opacity` | `1.0` | `Number (keyword-only)` |
+| `corner_radius` | `1.5` | `Number (keyword-only)` |
+| `labels` | `None` | `Sequence[Any] \| None (keyword-only)` |
+| `x_rotation` | `'auto'` | `Number \| Literal['auto'] (keyword-only)` |
+| `grid` | `False` | `bool (keyword-only)` |
+| `label` | `None` | `str \| None (keyword-only)` |
+| `tooltip` | `None` | `TooltipSpec (keyword-only)` |
+
+[Source](../../svgflow/canvas.py)
+
+<a id="plot-addcontour"></a>
+
+## Plot.addContour
+
+```python
+Plot.addContour(z: Any, x: Any=None, y: Any=None, *, levels: int | Sequence[Number]=10, filled: bool=False, cmap: ColormapName | Sequence[Color]='viridis', color: Color | None=None, colors: Color | Sequence[Color] | None=None, vmin: Number | None=None, vmax: Number | None=None, colorbar: bool | None=None, colorbar_label: str | None=None, colorbar_width: Number=14, colorbar_pad: Number=14, thickness: Number=1.6, dashed: bool | str=False, opacity: Number=1.0, inline_labels: bool=False, label_size: Number | None=None, label_fmt: Any=None, frame: bool=True, label: str | None=None, tooltip: TooltipSpec=None) -> None
+```
+
+Draw 2D iso-line contours (`filled=False`) or filled iso-band contours (`filled=True`).
+
+Accepts either `addContour(Z, x=..., y=...)` or Matplotlib-style
+`addContour(x, y, Z)` where `Z` is a 2D array of shape `(ny, nx)`
+or a callable `Z(X, Y)` evaluated on `np.meshgrid(x, y)`. Pure-NumPy
+Marching Squares with a 4-triangle bilinear saddle resolver produces
+watertight vector SVG paths without external dependencies. Pass
+`inline_labels=True` on line contours to print level values directly
+along curves with a readable background stroke halo, or
+`dashed="negative"` to dash negative levels.
+
+| Parameter | Default | Type / calling convention |
+| --- | --- | --- |
+| `z` | `required` | `Any` |
+| `x` | `None` | `Any` |
+| `y` | `None` | `Any` |
+| `levels` | `10` | `int \| Sequence[Number] (keyword-only)` |
+| `filled` | `False` | `bool (keyword-only)` |
+| `cmap` | `'viridis'` | `ColormapName \| Sequence[Color] (keyword-only)` |
+| `color` | `None` | `Color \| None (keyword-only)` |
+| `colors` | `None` | `Color \| Sequence[Color] \| None (keyword-only)` |
+| `vmin` | `None` | `Number \| None (keyword-only)` |
+| `vmax` | `None` | `Number \| None (keyword-only)` |
+| `colorbar` | `None` | `bool \| None (keyword-only)` |
+| `colorbar_label` | `None` | `str \| None (keyword-only)` |
+| `colorbar_width` | `14` | `Number (keyword-only)` |
+| `colorbar_pad` | `14` | `Number (keyword-only)` |
+| `thickness` | `1.6` | `Number (keyword-only)` |
+| `dashed` | `False` | `bool \| str (keyword-only)` |
+| `opacity` | `1.0` | `Number (keyword-only)` |
+| `inline_labels` | `False` | `bool (keyword-only)` |
+| `label_size` | `None` | `Number \| None (keyword-only)` |
+| `label_fmt` | `None` | `Any (keyword-only)` |
+| `frame` | `True` | `bool (keyword-only)` |
+| `label` | `None` | `str \| None (keyword-only)` |
+| `tooltip` | `None` | `TooltipSpec (keyword-only)` |
+
+[Source](../../svgflow/canvas.py)
+
+<a id="plot-addhistogram"></a>
+
+## Plot.addHistogram
+
+```python
+Plot.addHistogram(data: Iterable[Number], *, bins: int | str | Sequence[Number]='auto', range: tuple[Number, Number] | None=None, density: bool=False, cumulative: bool=False, histtype: Literal['bar', 'stepfilled', 'step']='bar', kde: bool=False, kde_bandwidth: Literal['scott', 'silverman'] | float='scott', kde_color: Color | None=None, kde_thickness: Number=2.2, color: Color | None=None, opacity: Number=0.76, border: Color | None='#ffffff', thickness: Number=1.2, corner_radius: Number=1.5, label: str | None=None, kde_label: str | None=None, tooltip: TooltipSpec=None) -> None
+```
+
+Draw a 1D histogram (`bar`, `stepfilled`, or `step`) with an optional Gaussian KDE overlay.
+
+`bins` accepts `"auto"` (default Freedman-Diaconis / Sturges),
+`"fd"`, `"sturges"`, `"scott"`, `"sqrt"`, a positive bin count,
+or explicit bin edges. When `kde=True`, a pure-NumPy Gaussian kernel
+density curve is overlaid automatically—scaled to probability density
+when `density=True` or bin-scaled sample counts when `density=False`.
+
+| Parameter | Default | Type / calling convention |
+| --- | --- | --- |
+| `data` | `required` | `Iterable[Number]` |
+| `bins` | `'auto'` | `int \| str \| Sequence[Number] (keyword-only)` |
+| `range` | `None` | `tuple[Number, Number] \| None (keyword-only)` |
+| `density` | `False` | `bool (keyword-only)` |
+| `cumulative` | `False` | `bool (keyword-only)` |
+| `histtype` | `'bar'` | `Literal['bar', 'stepfilled', 'step'] (keyword-only)` |
+| `kde` | `False` | `bool (keyword-only)` |
+| `kde_bandwidth` | `'scott'` | `Literal['scott', 'silverman'] \| float (keyword-only)` |
+| `kde_color` | `None` | `Color \| None (keyword-only)` |
+| `kde_thickness` | `2.2` | `Number (keyword-only)` |
+| `color` | `None` | `Color \| None (keyword-only)` |
+| `opacity` | `0.76` | `Number (keyword-only)` |
+| `border` | `'#ffffff'` | `Color \| None (keyword-only)` |
+| `thickness` | `1.2` | `Number (keyword-only)` |
+| `corner_radius` | `1.5` | `Number (keyword-only)` |
+| `label` | `None` | `str \| None (keyword-only)` |
+| `kde_label` | `None` | `str \| None (keyword-only)` |
+| `tooltip` | `None` | `TooltipSpec (keyword-only)` |
+
+[Source](../../svgflow/canvas.py)
+
+<a id="plot-addecdf"></a>
+
+## Plot.addEcdf
+
+```python
+Plot.addEcdf(data: Iterable[Number], *, complementary: bool=False, color: Color | None=None, thickness: Number=2.2, dashed: bool | str=False, opacity: Number=1.0, pad_ends: bool=True, label: str | None=None, tooltip: TooltipSpec=None) -> None
+```
+
+Draw an exact empirical cumulative distribution step curve `F_n(x)` (or survival `1 - F_n(x)` when `complementary=True`).
+
+| Parameter | Default | Type / calling convention |
+| --- | --- | --- |
+| `data` | `required` | `Iterable[Number]` |
+| `complementary` | `False` | `bool (keyword-only)` |
+| `color` | `None` | `Color \| None (keyword-only)` |
+| `thickness` | `2.2` | `Number (keyword-only)` |
+| `dashed` | `False` | `bool \| str (keyword-only)` |
+| `opacity` | `1.0` | `Number (keyword-only)` |
+| `pad_ends` | `True` | `bool (keyword-only)` |
+| `label` | `None` | `str \| None (keyword-only)` |
+| `tooltip` | `None` | `TooltipSpec (keyword-only)` |
+
+[Source](../../svgflow/canvas.py)
+
+<a id="plot-addviolinplot"></a>
+
+## Plot.addViolinPlot
+
+```python
+Plot.addViolinPlot(data: Sequence[Sequence[Number]], positions: Sequence[Number] | None=None, *, violin_width: Number | Literal['auto']='auto', side: Literal['both', 'left', 'right']='both', bandwidth: Literal['scott', 'silverman'] | float='scott', cut: Number=0.0, grid_size: int=96, color: Color | Sequence[Color] | None=None, border: Color | None=None, thickness: Number=1.5, opacity: Number=0.72, show_box: bool=True, show_median: bool=True, show_means: bool=False, show_points: bool=False, jitter: Number=0.22, point_scale: Number=0.48, labels: Sequence[str] | None=None, x_rotation: Number | Literal['auto']='auto', grid: bool=False, label: str | None=None, tooltip: TooltipSpec=None) -> None
+```
+
+Draw kernel-density violin distributions at `positions` along the x axis.
+
+Uses a pure-NumPy Gaussian KDE with automatic `violin_width="auto"`
+sizing. `side="both"` draws classic symmetric violins, while
+`"left"` / `"right"` draw half-violins (pairable with
+`show_points=True` for raincloud-style plots). `show_box=True` draws
+a compact inner Tukey whisker spine, IQR capsule, and white median dot.
+Pass `color="cycle"` for one palette color per violin and
+`labels=[...]` for auto-rotating categorical x-ticks.
+
+| Parameter | Default | Type / calling convention |
+| --- | --- | --- |
+| `data` | `required` | `Sequence[Sequence[Number]]` |
+| `positions` | `None` | `Sequence[Number] \| None` |
+| `violin_width` | `'auto'` | `Number \| Literal['auto'] (keyword-only)` |
+| `side` | `'both'` | `Literal['both', 'left', 'right'] (keyword-only)` |
+| `bandwidth` | `'scott'` | `Literal['scott', 'silverman'] \| float (keyword-only)` |
+| `cut` | `0.0` | `Number (keyword-only)` |
+| `grid_size` | `96` | `int (keyword-only)` |
+| `color` | `None` | `Color \| Sequence[Color] \| None (keyword-only)` |
+| `border` | `None` | `Color \| None (keyword-only)` |
+| `thickness` | `1.5` | `Number (keyword-only)` |
+| `opacity` | `0.72` | `Number (keyword-only)` |
+| `show_box` | `True` | `bool (keyword-only)` |
+| `show_median` | `True` | `bool (keyword-only)` |
+| `show_means` | `False` | `bool (keyword-only)` |
+| `show_points` | `False` | `bool (keyword-only)` |
+| `jitter` | `0.22` | `Number (keyword-only)` |
+| `point_scale` | `0.48` | `Number (keyword-only)` |
+| `labels` | `None` | `Sequence[str] \| None (keyword-only)` |
+| `x_rotation` | `'auto'` | `Number \| Literal['auto'] (keyword-only)` |
+| `grid` | `False` | `bool (keyword-only)` |
 | `label` | `None` | `str \| None (keyword-only)` |
 | `tooltip` | `None` | `TooltipSpec (keyword-only)` |
 

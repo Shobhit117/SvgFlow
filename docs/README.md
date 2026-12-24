@@ -38,6 +38,7 @@ flow edges. Read the guides below for each ingredient.
 | [Composition, LaTeX and export](composition-and-export.md) | Importing SVGs, math, external programs, PNG/PDF output |
 | [Recipes](recipes.md) | Data bands, grouped/stacked bars, thresholds, category labels, reusable assets |
 | [Troubleshooting and limits](troubleshooting.md) | Common errors, surprising defaults, viewer differences, unsupported features |
+| [Developer guide & architecture](developer-guide.md) | Module map, internal state machines, and core layout/routing/plotting algorithms |
 | [Maintenance](maintenance.md) | Rebuilding examples/reference and checking documentation |
 
 Read the first guide, then choose the topic matching your project. Each topic

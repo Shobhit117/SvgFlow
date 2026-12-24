@@ -3418,6 +3418,7 @@ class HtmlReport:
         content_w = 1040.0
 
         def inspect_df_grid(obj: Mapping[str, Any]) -> None:
+            """Update ``content_w`` to accommodate multi-column ``DataFramePlots`` facet grids."""
             nonlocal content_w
             pw = float(obj.get("plotWidth") or 640.0)
             panels = obj.get("panels") or ()

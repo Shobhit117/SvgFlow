@@ -286,6 +286,7 @@ def build_katex_css(tex_expressions: Iterable[str] = ()) -> str:
     raw_css = _load_katex_raw_css()
 
     def replace_font_face(match: re.Match[str]) -> str:
+        """Inline base64 WOFF2 data URIs for required KaTeX ``@font-face`` blocks and strip unused ones."""
         block = match.group(0)
         fam_m = _FONT_FAMILY_RE.search(block)
         if fam_m:
@@ -387,6 +388,7 @@ def split_math_tokens(text: str) -> tuple[list[MathSegment], bool]:
     n = len(text)
 
     def flush_buf() -> None:
+        """Append accumulated plain-text characters in ``buf`` as a non-math ``MathSegment``."""
         if buf:
             segments.append(MathSegment("".join(buf), is_math=False))
             buf.clear()
@@ -525,10 +527,12 @@ def _approx_tex_to_plain(tex: str) -> str:
     s = re.sub(r"\\[,;:!]", " ", s)
 
     def _frac_repl(m: re.Match[str]) -> str:
+        """Approximate fraction width by keeping the wider of numerator or denominator."""
         a, b = m.group(1), m.group(2)
         return a if len(a) >= len(b) else b
 
     def _subsup_pair_repl(m: re.Match[str]) -> str:
+        """Collapse simultaneous subscript/superscript pairs to the wider script's scaled span."""
         sub_a = m.group(1) if m.group(1) is not None else (m.group(3) or "")
         sup_b = m.group(2) if m.group(2) is not None else (m.group(4) or "")
         longer = sub_a if len(sub_a) >= len(sup_b) else sup_b
@@ -841,6 +845,7 @@ def measure_katex_tex_em(tex: str, *, display: bool = False) -> tuple[float, flo
     fonts, symbols = _katex_metrics_tables()
 
     def _next_script_scale(sc: float) -> float:
+        """Return script font scale (`0.70` for first-level scripts, `0.50` for nested scripts)."""
         return 0.70 if sc >= 0.99 else 0.50
 
     def _measure_delim_token(s: str, pos: int, end: int) -> tuple[float, int]:
@@ -889,6 +894,7 @@ def measure_katex_tex_em(tex: str, *, display: bool = False) -> tuple[float, flo
         stop_on_right: bool = False,
         rec_depth: int = 0,
     ) -> tuple[tuple[float, float, float], int]:
+        """Measure ``(width_em, ascent_em, descent_em)`` of TeX substring ``s[pos:end]``."""
         if rec_depth > 24:
             return ((0.5 * scale, 0.7 * scale, 0.1 * scale), end)
 
@@ -1489,6 +1495,7 @@ def upgrade_svg_math_text(svg: str, *, tex_sink: list[str] | None = None) -> str
         return svg
 
     def _upgrade_text_match(match: re.Match[str]) -> str:
+        """Convert one SVG ``<text>`` element containing math tokens into a ``<foreignObject>`` block."""
         raw_attrs, raw_inner = match.group(1), match.group(2)
         if "$" not in raw_inner and "\\(" not in raw_inner and "\\[" not in raw_inner:
             return match.group(0)

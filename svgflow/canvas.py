@@ -1645,6 +1645,7 @@ class Canvas:
         max_ms_for_row = (0.78 * row_h) / 10.0
 
         def _draw_legend_marker(cx: float, cy: float, m_type: str, m_sc: float, col: Color, op: Number = 1) -> None:
+            """Emit a circle, square, or cross legend swatch glyph centered at ``(cx, cy)``."""
             op_attr = f' opacity="{op}"' if float(op) < 1.0 else ""
             if m_type == "cross":
                 arm = 4.65 * m_sc
@@ -2435,12 +2436,14 @@ class Plot(Canvas):
                 if abs(shi) < 1e-12 * s:
                     shi = 0.0
                 n_int = max(1, round((shi - slo) / s))
-                diff = n_int - target
-                err = abs(diff) * 1.35 if diff < 0 else float(diff)
+                if n_int < 4:
+                    err = (4 - n_int) * 1.45 + 0.20
+                else:
+                    err = max(0.0, (n_int - 6) * 0.72) + 0.18 * abs(n_int - 5)
                 if n_int < 2:
                     err += 10.0
                 waste = ((shi - slo) - span) / span
-                score = err + 0.16 * waste + mult_pen[mult]
+                score = err + 3.6 * waste + mult_pen[mult]
                 if best_score is None or score < best_score:
                     best_score = score
                     best_pair = (round(slo, 10), round(shi, 10))
@@ -3558,7 +3561,7 @@ class Plot(Canvas):
         """Add x-axis tick labels and optional vertical grid lines."""
         labels_list = list(labels)
         tx_vals = [float(xv) for xv, _ in labels_list if np.isfinite(float(xv))]
-        xb = self._makeXBounds(tx_vals) if (tx_vals and not self._in_easy_ticks and not self._data_x_bounds) else None
+        xb = self._makeXBounds(tx_vals, exact=True) if (tx_vals and not self._in_easy_ticks) else None
         if self._beginPlotOp(
             "addTicksX",
             (labels_list, color, notch_thickness, notch_length, rotation, text_anchor, text_size, grid),
@@ -3640,7 +3643,7 @@ class Plot(Canvas):
         """Add y-axis tick labels and optional horizontal grid lines."""
         labels_list = list(labels)
         ty_vals = [float(yv) for yv, _ in labels_list if np.isfinite(float(yv))]
-        yb = self._makeYBounds(ty_vals) if (ty_vals and not self._in_easy_ticks and not self._data_y_bounds) else None
+        yb = self._makeYBounds(ty_vals, exact=True) if (ty_vals and not self._in_easy_ticks) else None
         if self._beginPlotOp(
             "addTicksY",
             (labels_list, color, notch_thickness, notch_length, rotation, text_baseline, text_size, grid),
@@ -6870,6 +6873,7 @@ class Plot(Canvas):
             )
 
             def measure_cols(c: int) -> tuple[int, float, float]:
+                """Return ``(effective_cols, box_width, box_height)`` for a ``c``-column legend trial."""
                 eff_c, _, _, lw, lh, _ = _layout_legend_columns(
                     line_widths,
                     t_size,
@@ -7805,6 +7809,7 @@ class Figure(Canvas):
         )
 
         def measure_cols(c: int) -> tuple[int, float, float]:
+            """Return ``(effective_cols, box_width, box_height)`` for a ``c``-column figure legend trial."""
             eff_c, _, _, lw, lh, _ = _layout_legend_columns(
                 line_widths,
                 t_size,
@@ -8188,6 +8193,7 @@ class Figure(Canvas):
             sub_defs_txt, sub_contents_txt = block.split(separator)
             if has_fig_leg and self._fig_legend_sid_map:
                 def _tag_fig_sid(m: re.Match[str]) -> str:
+                    """Append shared figure-level series ID attribute ``data-sf-fs`` onto subplot elements."""
                     lsid = int(m.group(1))
                     fid = self._fig_legend_sid_map.get((item.index, lsid))
                     return f'{m.group(0)} data-sf-fs="{fid}"' if fid is not None else m.group(0)
@@ -8232,7 +8238,9 @@ class Figure(Canvas):
         in_fo = False
 
         def cite_fmt_for(span_tag: str) -> Any:
+            """Build an SVG or XHTML citation bracket formatter using ``span_tag``."""
             def _fmt(entries: list[BibEntry]) -> str:
+                """Format ``entries`` as clickable ``[1, 2]`` spans with hover tooltips."""
                 parts: list[str] = []
                 for e in entries:
                     num_txt = xml_escape(str(e.number))
@@ -9782,6 +9790,7 @@ class Flow(Canvas):
                     xs_raw.extend((float(qa[0]) - chan_step, float(qa[0]) + chan_step))
 
             def _dedup_coords(vals: list[float]) -> list[float]:
+                """Sort Hanan grid coordinates, insert wide-gap midpoints, and merge near-duplicates."""
                 sv = sorted(vals)
                 mids = [0.5 * (a + b) for a, b in zip(sv[:-1], sv[1:]) if b - a > 12.0]
                 merged = sorted(sv + mids)
@@ -9799,6 +9808,7 @@ class Flow(Canvas):
             iy_goal = min(range(len(ys)), key=lambda i: abs(ys[i] - s2[1]))
 
             def _seg_blocked(a: Point, b: Point, *, skip_nid: str | None = None) -> bool:
+                """Return True if orthogonal segment ``a -> b`` intersects any padded obstacle box."""
                 return any(self._segHitsBox(a, b, box) for nid, box in obs_boxes if nid != skip_nid)
 
             if _seg_blocked(p1, (xs[ix_start], ys[iy_start]), skip_nid=node1) or _seg_blocked(
@@ -9835,23 +9845,6 @@ class Flow(Canvas):
                 ):
                     if not (0 <= nx_i < len(xs) and 0 <= ny_i < len(ys)):
                         continue
-                    nxt_pt = (xs[nx_i], ys[ny_i])
-                    if (
-                        cx_i == ix_start
-                        and cy_i == iy_start
-                        and ((nxt_pt[0] - cur_pt[0]) * d1[0] + (nxt_pt[1] - cur_pt[1]) * d1[1]) < -1e-6
-                    ):
-                        continue
-                    if (
-                        nx_i == ix_goal
-                        and ny_i == iy_goal
-                        and ((nxt_pt[0] - cur_pt[0]) * d2[0] + (nxt_pt[1] - cur_pt[1]) * d2[1]) > 1e-6
-                    ):
-                        continue
-                    if _seg_blocked(cur_pt, nxt_pt):
-                        continue
-                    step_len = abs(nxt_pt[0] - cur_pt[0]) + abs(nxt_pt[1] - cur_pt[1])
-                    bend_pen = 60.0 if n_dir != c_dir else 0.0
                     if nx_i == ix_goal and ny_i == iy_goal and n_dir != goal_dir:
                         bend_pen += 60.0
                     ov_pen = 0.0
@@ -10906,6 +10899,7 @@ class Flow(Canvas):
         cfgs = [self._normalizeLayoutNode(item, used, shape, shared) for item in items]
 
         def _measure_with_wrap(wrap_w: float | None, force_w: bool) -> list[tuple[dict[str, Any], float, float]]:
+            """Resolve and unify 1D row/column node shapes under candidate wrap width ``wrap_w``."""
             m_list = []
             for c_item in cfgs:
                 c_copy = dict(c_item)
@@ -11192,6 +11186,7 @@ class Flow(Canvas):
                     row_min_gaps[rg] = max(row_min_gaps[rg], per_rgap)
 
         def _measure_grid(wrap_w: float | None, force_w: bool) -> tuple[list[tuple[dict[str, Any], float, float]], list[float], list[float]]:
+            """Resolve 2D grid node boxes and per-column/per-row max spans under ``wrap_w``."""
             m_list = []
             for c_item in cfgs:
                 c_copy = dict(c_item)

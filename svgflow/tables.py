@@ -435,6 +435,7 @@ def _compute_column_widths(
         return cw
 
     def _line_w(raw: str, sz: float, bold_flag: bool) -> float:
+        """Measure mixed prose and inline-KaTeX cell width at ``sz``."""
         return measure_mixed_line_metrics(raw, sz, lambda seg_s: text_width(seg_s, sz, font=font, bold=bold_flag))[0]
 
     natural: list[float] = []

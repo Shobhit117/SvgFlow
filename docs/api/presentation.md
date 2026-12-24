@@ -246,9 +246,10 @@ Draw a word-wrapped (optionally nested) bullet list inside grid cell(s).
 Each element of `items` is either a text value or a `(text, sub_items)`
 2-tuple for nested bullets. When `auto_fit=True` (default), the font
 size shrinks down toward `min_size` only if the wrapped list would
-overflow the available cell height. Pass `card=True` to enclose the
-cell in a themed rounded card and `title` for a bold heading above the
-list. Returns the y coordinate just below the last bullet.
+overflow the available cell height, and harmonizes across sibling cards
+in the same row. Pass `card=True` to enclose the cell in a themed
+rounded card and `title` for a bold heading above the list. Returns
+the y coordinate just below the last bullet.
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
@@ -286,7 +287,8 @@ Draw word-wrapped paragraph text (or a callout/metric card) inside grid cell(s).
 `text` may be a string (`\n\n` separates paragraphs) or a sequence
 of paragraph strings. When `auto_fit=True` (default), the font size
 shrinks toward `min_size` only if the wrapped paragraphs would exceed
-the available cell height. Returns `(max_line_width, total_text_height)`.
+the available cell height, and harmonizes across sibling cards in the
+same row. Returns `(max_line_width, total_text_height)`.
 
 | Parameter | Default | Type / calling convention |
 | --- | --- | --- |
@@ -449,7 +451,7 @@ Returns the drawn image box `(x, y, width, height)` in slide coordinates.
 ## Slide.addTable
 
 ```python
-Slide.addTable(data: Any, row: int=0, col: int=0, rowspan: int=1, colspan: int=1, *, title: str | None=None, caption: str | None=None, caption_position: CaptionPosition='top', caption_size: Number | None=None, label: str | None=None, numbered: bool | None=None, headers: Sequence[str] | bool | None=None, columns: Sequence[str] | None=None, col_widths: Sequence[Number] | None=None, align: TableAlign | Sequence[TableAlign] | Mapping[Any, TableAlign] | None=None, decimals: int | None=2, formats: Mapping[Any, Any] | Sequence[Any] | None=None, missing: str='—', fit_width: bool=True, box_align: TableAlign='center', valign: Literal['top', 'center', 'bottom']='center', card: bool=False, box_color: Color | None=None, border: Color | None=None, pad: Number | None=None, style: TableStyle | None=None, lines: TableLines | None=None, header_fill: Color | None=None, header_color: Color | None=None, row_fill: Color | None=None, stripe_fill: Color | None=None, text_color: Color | None=None, line_color: Color | None=None, header_line_color: Color | None=None, outer_border: Color | None=None, thickness: Number | None=None, header_thickness: Number | None=None, outer_thickness: Number | None=None, corner_radius: Number | None=None, row_lines: bool | None=None, col_lines: bool | None=None, outer_lines: bool | None=None, header_line: bool | None=None, font_size: Number | None=None, header_size: Number | None=None, font: FontInput | None=None, pad_x: Number | None=None, pad_y: Number | None=None, bold_rows: Sequence[int] | None=None, row_fills: Mapping[int, Color] | None=None) -> tuple[float, float, float, float]
+Slide.addTable(data: Any, row: int=0, col: int=0, rowspan: int=1, colspan: int=1, *, title: str | None=None, caption: str | None=None, caption_position: CaptionPosition='top', caption_size: Number | None=None, label: str | None=None, numbered: bool | None=None, headers: Sequence[str] | bool | None=None, columns: Sequence[str] | None=None, col_widths: Sequence[Number] | None=None, align: TableAlign | Sequence[TableAlign] | Mapping[Any, TableAlign] | None=None, decimals: int | None=2, formats: Mapping[Any, Any] | Sequence[Any] | None=None, missing: str='—', fit_width: bool | Literal['auto']='auto', box_align: TableAlign='center', valign: Literal['top', 'center', 'bottom']='center', card: bool=False, box_color: Color | None=None, border: Color | None=None, pad: Number | None=None, style: TableStyle | None=None, lines: TableLines | None=None, header_fill: Color | None=None, header_color: Color | None=None, row_fill: Color | None=None, stripe_fill: Color | None=None, text_color: Color | None=None, line_color: Color | None=None, header_line_color: Color | None=None, outer_border: Color | None=None, thickness: Number | None=None, header_thickness: Number | None=None, outer_thickness: Number | None=None, corner_radius: Number | None=None, row_lines: bool | None=None, col_lines: bool | None=None, outer_lines: bool | None=None, header_line: bool | None=None, font_size: Number | None=None, header_size: Number | None=None, font: FontInput | None=None, pad_x: Number | None=None, pad_y: Number | None=None, bold_rows: Sequence[int] | None=None, row_fills: Mapping[int, Color] | None=None) -> tuple[float, float, float, float]
 ```
 
 Draw a theme-aware vector SVG table inside grid cell(s) and return `(x, y, width, height)`.
@@ -483,7 +485,7 @@ presentation `numbering` mode.
 | `decimals` | `2` | `int \| None (keyword-only)` |
 | `formats` | `None` | `Mapping[Any, Any] \| Sequence[Any] \| None (keyword-only)` |
 | `missing` | `'—'` | `str (keyword-only)` |
-| `fit_width` | `True` | `bool (keyword-only)` |
+| `fit_width` | `'auto'` | `bool \| Literal['auto'] (keyword-only)` |
 | `box_align` | `'center'` | `TableAlign (keyword-only)` |
 | `valign` | `'center'` | `Literal['top', 'center', 'bottom'] (keyword-only)` |
 | `card` | `False` | `bool (keyword-only)` |

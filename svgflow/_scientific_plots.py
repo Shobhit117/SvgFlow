@@ -164,6 +164,7 @@ def _chain_segments(segments: list[tuple[tuple[float, float], tuple[float, float
         return []
 
     def qkey(pt: tuple[float, float]) -> tuple[int, int]:
+        """Quantize a 2D vertex coordinate to micron integer grid keys for endpoint matching."""
         return (round(pt[0] * 1e6), round(pt[1] * 1e6))
 
     adj: dict[tuple[int, int], list[int]] = {}
@@ -188,6 +189,7 @@ def _chain_segments(segments: list[tuple[tuple[float, float], tuple[float, float
     polylines: list[list[tuple[float, float]]] = []
 
     def extend_from(start_key: tuple[int, int]) -> list[tuple[float, float]]:
+        """Walk unused incident contour segments greedily from ``start_key`` into a polyline."""
         out: list[tuple[float, float]] = []
         cur = start_key
         while True:

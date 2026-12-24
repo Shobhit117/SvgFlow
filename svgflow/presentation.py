@@ -914,6 +914,7 @@ class Slide(Figure):
             return float(item_gap) * (sz / req_size) if req_size > 0 else float(item_gap)
 
         def entries_have_math(entries: Sequence[Any]) -> bool:
+            """Return True if any bullet or nested sub-bullet contains inline/display math tokens."""
             for entry in entries:
                 if isinstance(entry, tuple) and len(entry) == 2 and isinstance(entry[1], (list, tuple)):
                     lbl, ch = entry
@@ -951,6 +952,7 @@ class Slide(Figure):
             return total, last_g
 
         def fit_size_for(ix_v: float, iw_v: float, ih_v: float) -> float:
+            """Compute largest bullet font size ``<= req_size`` fitting inside ``(iw_v, ih_v)``."""
             if not auto_fit or not items_list:
                 return req_size
             tot0, lg0 = measure_list(items_list, req_size, 0, ix_v, iw_v)
@@ -976,6 +978,7 @@ class Slide(Figure):
             forced_size: float | None = None,
             fit_group: str | None = None,
         ) -> float:
+            """Render bullet card chrome and SVG/XHTML bullet items, returning fitted font size."""
             ix, iy, iw, ih = self._prepareTextCell(
                 row, col, rowspan, colspan, title, card, box_color, border, pad,
                 font=eff_font, claim=claim_cell, min_title_h=min_title_h,
@@ -994,6 +997,7 @@ class Slide(Figure):
                 gap_em = (0.48 if item_gap is None else float(item_gap) / max(eff_req, 1.0))
 
                 def build_xhtml_bullets(entries: Sequence[Any], depth: int) -> str:
+                    """Recursively render nested XHTML ``<div>`` bullet rows with KaTeX math spans."""
                     rel_scale = 0.9 ** min(depth, 2)
                     indent_em = 1.35 if depth > 0 else 0.0
                     dot_em = 0.34 if depth == 0 else 0.28
@@ -1088,6 +1092,7 @@ class Slide(Figure):
         self.contents.append(frag)
 
         def probe_for_title(tgt_th: float) -> float:
+            """Return bullet font size when card heading height is harmonized to ``tgt_th``."""
             extra_dh = max(0.0, tgt_th - state["title_h"]) if title else 0.0
             return fit_size_for(state["ix"], state["iw"], max(state["base_ih"] - extra_dh, 10.0))
 
@@ -1163,6 +1168,7 @@ class Slide(Figure):
             return blocks, pg, th
 
         def fit_size_for(iw_v: float, ih_v: float) -> float:
+            """Compute largest text-box font size ``<= req_size`` fitting inside ``(iw_v, ih_v)``."""
             if not auto_fit or not expanded:
                 return req_size
             if layout_at(req_size, iw_v)[2] <= ih_v:
@@ -1186,6 +1192,7 @@ class Slide(Figure):
             forced_size: float | None = None,
             fit_group: str | None = None,
         ) -> tuple[float, float]:
+            """Render text-box card chrome and wrapped SVG/XHTML paragraphs, returning ``(size, height)``."""
             ix, iy, iw, ih = self._prepareTextCell(
                 row, col, rowspan, colspan, title, card, box_color, border, pad,
                 font=eff_font, claim=claim_cell, min_title_h=min_title_h,
@@ -1267,6 +1274,7 @@ class Slide(Figure):
         self.contents.append(frag)
 
         def probe_for_title(tgt_th: float) -> float:
+            """Return text-box font size when card heading height is harmonized to ``tgt_th``."""
             extra_dh = max(0.0, tgt_th - state["title_h"]) if title else 0.0
             return fit_size_for(state["iw"], max(state["base_ih"] - extra_dh, 10.0))
 

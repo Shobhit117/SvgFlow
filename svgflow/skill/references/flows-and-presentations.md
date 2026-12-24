@@ -151,12 +151,12 @@ deck.save("review_deck.html")
 ```
 
 ### `Slide` Cell Helpers Quick List
-- `s.addBullets(items, row=0, col=0, rowspan=1, colspan=1, *, title=None, auto_fit=True, card=False)` (supports inline `$...$` KaTeX math, `{ref:...}`, `{cite:...}`)
-- `s.addTextBox(text, row=0, col=0, rowspan=1, colspan=1, *, title=None, align="left", valign="top", auto_fit=True, card=False)` (supports inline/display KaTeX math)
+- `s.addBullets(items, row=0, col=0, rowspan=1, colspan=1, *, title=None, auto_fit=True, card=False)` (supports inline `$...$` KaTeX math, `{ref:...}`, `{cite:...}`; harmonizes body font size & wrapped heading baselines across sibling cards in a row)
+- `s.addTextBox(text, row=0, col=0, rowspan=1, colspan=1, *, title=None, align="left", valign="top", auto_fit=True, card=False)` (supports inline/display KaTeX math and row-level sibling card harmonization)
 - `s.addEquation(tex, row=0, col=0, rowspan=1, colspan=1, *, title=None, caption=None, label=None, numbered=None, card=False)` (zero-toolchain offline KaTeX display equation)
-- `s.addTable(data, row=0, col=0, rowspan=1, colspan=1, *, caption=None, label=None, lines="booktabs", formats=None, bold_rows=None, auto_fit=True, card=False)`
+- `s.addTable(data, row=0, col=0, rowspan=1, colspan=1, *, caption=None, label=None, lines="booktabs", formats=None, bold_rows=None, fit_width="auto", card=False)` (`fit_width="auto"` proportions compact tables comfortably and fits wide tables cleanly)
 - `s.addImageBox(source, row=0, col=0, rowspan=1, colspan=1, *, title=None, caption=None, label=None, fit="contain", card=False)`
 - `s.addLaTeXBox(tex, row=0, col=0, rowspan=1, colspan=1, *, title=None, caption=None, label=None, card=False, backend="latex")` (`backend="latex"` requires `pdflatex` + Inkscape; `backend="katex"` uses bundled KaTeX)
-- `s.subplot(row=0, col=0, rowspan=1, colspan=1, *, x_range=(0, 1), y_range=(0, 1), caption=None, label=None) -> Plot`
+- `s.subplot(row=0, col=0, rowspan=1, colspan=1, *, x_range="auto", y_range="auto", caption=None, label=None) -> Plot` (auto-aligns plot boxes and coordinates scaling across sibling subplots)
 - `s.subflow(row=0, col=0, rowspan=1, colspan=1, *, style=None, caption=None, label=None) -> Flow`
 - `s.addNotes(notes, *, append=True)` (supports `$...$` KaTeX math in Presenter Console)

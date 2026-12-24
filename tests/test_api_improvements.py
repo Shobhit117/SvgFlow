@@ -776,5 +776,212 @@ class ReportAndPresentationMarginsTests(unittest.TestCase):
             HtmlReport("Bad", figure_align="top")  # type: ignore[arg-type]
 
 
+class SlideAndHtmlReportSpacingAlignmentTests(unittest.TestCase):
+    """Test Slide and HtmlReport spacing, scaling, card harmonization, table width, and grid alignment."""
+
+    def test_slide_subplot_uniform_row_scale_and_baseline_alignment(self) -> None:
+        # Case A: Post-data multi-line title on ax0 heals via margin harmonization back to native 1.0 scale
+        s = Slide(720, 1280, rows=1, cols=2, title="Aligned Slide Subplots")
+        ax0 = s.subplot(0, 0)
+        ax0.addPlot([0, 10], [0, 1])
+        ax0.easyAxes(directed=False)
+        ax0.addTitle(
+            "Multi-Line Post-Data Subplot Title That Expands Left Panel Top Margin Cleanly"
+        )
+        ax1 = s.subplot(0, 1)
+        ax1.easyAxes(directed=False)
+        ax1.addPlot([0, 10], [0, 250000])
+        ax1.addTitle("Compact Right Title")
+
+        ET.fromstring(s.toSvg())
+        self.assertAlmostEqual(s._slotOf(ax0).scale, 1.0, places=4)
+        self.assertAlmostEqual(s._slotOf(ax1).scale, 1.0, places=4)
+        _, top0 = s.mapToFigure(ax0, ax0._x, ax0.y_)
+        _, top1 = s.mapToFigure(ax1, ax1._x, ax1.y_)
+        _, bot0 = s.mapToFigure(ax0, ax0._x, ax0._y)
+        _, bot1 = s.mapToFigure(ax1, ax1._x, ax1._y)
+        self.assertAlmostEqual(top0, top1, places=1)
+        self.assertAlmostEqual(bot0, bot1, places=1)
+
+        # Case B: Compact slide cell where rotated x-ticks genuinely grow subplot height > cell_h -> uniform row scale < 1.0
+        s_tight = Slide(340, 960, rows=1, cols=2, title="Compact Slide Row")
+        t0 = s_tight.subplot(0, 0)
+        t0.addAxes(directed=False)
+        t0.addTicksX([(i, f"VeryLongRotatedCategoryLabel_{i}") for i in range(6)], grid=False)
+        t0.addTicksY([(0, "0"), (10, "10")])
+        t0.addBarPlot(list(range(6)), [3, 6, 4, 8, 5, 7])
+
+        t1 = s_tight.subplot(0, 1)
+        t1.easyAxes(directed=False)
+        t1.addPlot([0, 10], [0, 100])
+
+        ET.fromstring(s_tight.toSvg())
+        sl_t0 = s_tight._slotOf(t0)
+        sl_t1 = s_tight._slotOf(t1)
+        self.assertLess(sl_t0.scale, 1.0)
+        self.assertAlmostEqual(sl_t0.scale, sl_t1.scale, places=4)
+        _, tt0 = s_tight.mapToFigure(t0, t0._x, t0.y_)
+        _, tt1 = s_tight.mapToFigure(t1, t1._x, t1.y_)
+        _, tb0 = s_tight.mapToFigure(t0, t0._x, t0._y)
+        _, tb1 = s_tight.mapToFigure(t1, t1._x, t1._y)
+        self.assertAlmostEqual(tt0, tt1, places=1)
+        self.assertAlmostEqual(tb0, tb1, places=1)
+
+    def test_slide_sibling_card_heading_and_font_harmonization(self) -> None:
+        s = Slide(720, 1280, rows=1, cols=2, title="Comparison Cards")
+        # Col 0: short 1-line card title and 2 short bullets (naturally fits at 20px)
+        s.addBullets(
+            ["Fast FFT evaluation.", "Exact discrete quantiles."],
+            row=0,
+            col=0,
+            title="Exact Convolution",
+            card=True,
+        )
+        # Col 1: long 2-line card title and dense bullets (auto-fits below 20px, >= 13px)
+        s.addBullets(
+            [
+                f"Observation {i}: compound lead-time variability introduces skewness and heavy upper tails across intermittent SKUs."
+                for i in range(1, 7)
+            ],
+            row=0,
+            col=1,
+            title="Parametric Gaussian Approximation Under Stochastic Lead Time",
+            card=True,
+        )
+        svg = s.toSvg()
+        root = ET.fromstring(svg)
+
+        # First bullet circle in both cards sits at the exact same y coordinate (aligned below 2-line heading):
+        circles = [el for el in root.iter() if el.tag.endswith("circle")]
+        self.assertGreaterEqual(len(circles), 8)
+        first_c_col0 = circles[0]
+        first_c_col1 = circles[2]
+        self.assertAlmostEqual(float(first_c_col0.attrib["cy"]), float(first_c_col1.attrib["cy"]), places=1)
+
+        # Both cards harmonized to the same body font-size (< 20.0):
+        rec0, rec1 = s._text_cards[0], s._text_cards[1]
+        self.assertLess(rec1["fitted_size"], 20.0)
+        self.assertAlmostEqual(rec0["fitted_size"], rec1["fitted_size"], places=2)
+
+        # Compact 4-column card row tightens inner card padding below 24px automatically:
+        s4 = Slide(720, 1280, rows=1, cols=4, title="Four Compact Cards")
+        ix0, _, _, _ = s4._prepareTextCell(0, 0, 1, 1, "C1", True, None, None, None)
+        cx0 = s4.cellBox(0, 0)[0]
+        self.assertLess(ix0 - cx0, 24.0)
+        self.assertGreaterEqual(ix0 - cx0, 12.0)
+
+    def test_slide_table_auto_fit_width_and_math_column_sizing(self) -> None:
+        from svgflow.tables import TableStyle, _compute_column_widths, normalize_table
+
+        compact_data = {"Hub": ["North", "South"], "SKUs": [420, 315], "Fill": ["98.1%", "97.4%"]}
+        s_auto = Slide(720, 1280, title="Compact Summary Table")
+        _, _, dw_auto, _ = s_auto.addTable(compact_data)
+        _, _, cell_w, _ = s_auto.cellBox(0, 0)
+        # fit_width="auto" keeps a narrow 3-col table compact instead of stretching to ~1184px:
+        self.assertLess(dw_auto, 0.55 * cell_w)
+        self.assertGreater(dw_auto, 180.0)
+
+        s_full = Slide(720, 1280, title="Full Width Table")
+        _, _, dw_full, _ = s_full.addTable(compact_data, fit_width=True)
+        self.assertAlmostEqual(dw_full, cell_w - 8.0, places=1)
+
+        # Math-aware column sizing: LaTeX commands do not inflate column natural width vs plain text
+        norm_math = normalize_table({"Formula": [r"$\mathcal{O}(N \log N)$"], "Val": [1]})
+        norm_plain = normalize_table({"Formula": ["O(N log N)  "], "Val": [1]})
+        w_math = _compute_column_widths(norm_math, TableStyle(), "sans", None, None)[0]
+        w_plain = _compute_column_widths(norm_plain, TableStyle(), "sans", None, None)[0]
+        self.assertLess(w_math, w_plain * 1.35)
+
+    def test_slide_multiline_header_long_footer_prebuilt_reflow_and_image_caption_clamp(self) -> None:
+        import numpy as np
+
+        # 1. Multi-line slide title tightens header to preserve more content height:
+        long_t = "Comprehensive Multi-Echelon Inventory & Stochastic Lead-Time Demand Convolution Review Across Regional Hubs"
+        s_multi = Slide(720, 1280, title=long_t, subtitle="Quarterly Benchmark")
+        self.assertGreater(s_multi.cellBox(0, 0)[3], 450.0)
+
+        # 2. Long footer is ellipsized clear of the right-aligned slide number badge:
+        deck = Presentation("Footer Deck", slide_numbers=True)
+        s_foot = deck.addSlide("Footer Test", footer=" Very Long Confidential Footer " * 8)
+        s_foot.addBullets(["Item"])
+        foot_svg = _extract_payload(deck.toHtml(compress=False))["slides"][0]["s"]
+        ET.fromstring(foot_svg)
+        self.assertIn("\u2026", foot_svg)
+
+        # 3. Pre-built standalone Slide with subplot reflows above deck slide number badge:
+        pre = Slide(720, 1280, title="Standalone First")
+        ax = pre.subplot(0, 0)
+        ax.easyAxes()
+        ax.addPlot([0, 5], [0, 10])
+        old_cell_bottom = pre.cellBox(0, 0)[1] + pre.cellBox(0, 0)[3]
+        deck2 = Presentation("Wrap Prebuilt", slide_numbers=True)
+        deck2.addSlide(canvas=pre)
+        slot = pre._slotOf(ax)
+        self.assertLess(slot.y + ax.height * slot.scale, old_cell_bottom)
+
+        # 4. Narrow portrait image aligned left/right clamps wide caption inside [ix, ix + iw]:
+        s_img = Slide(720, 1280, rows=1, cols=2, title="Image Captions")
+        portrait = np.zeros((120, 30, 3), dtype=float)
+        s_img.addImageBox(
+            portrait,
+            0,
+            0,
+            align="left",
+            card=True,
+            caption="Detailed portrait figure caption that is wider than the narrow image thumbnail.",
+        )
+        s_img.addImageBox(
+            portrait,
+            0,
+            1,
+            align="right",
+            card=True,
+            caption="Detailed right-aligned portrait caption wider than the narrow image thumbnail.",
+        )
+        img_svg = s_img.toSvg()
+        _assert_all_svg_texts_inside_canvas(self, img_svg)
+
+    def test_html_report_native_figure_sizing_kpi_alignment_and_dataframe_plots_stabilization(self) -> None:
+        rep = HtmlReport("Polished Report")
+        rep.addSection("Summary")
+        # 6 KPIs -> balanced 3x2 (--sf-kpi-cols:3) instead of 4+2 or 5+1 orphans!
+        rep.addKpis([(f"{i * 10}%", f"Metric {i}", "delta" if i % 2 == 0 else None) for i in range(1, 7)])
+        rep.addText("Narrative paragraph.")
+        rep.addTable({"Region": ["North", "South"], "Cost": [120, 95]}, caption="Compact table caption.")
+        rep.addFigure(Plot(280, 520), caption="Crisp native-width plot.")
+        html = rep.toHtml(compress=False)
+        data = _extract_payload(html)
+
+        # Crisp 1:1 native figure container width (+18px card padding/border) instead of 1.4x upscale:
+        self.assertIn("calc(var(--sf-w, 640px) + 18px)", html)
+        self.assertNotIn("var(--sf-w) * 1.4", html)
+        # KPI top-baseline alignment & balanced 3-col grid for 6 items:
+        self.assertIn("justify-content: flex-start;", html)
+        kpi_blk = next(b for b in data["tabs"][0]["blocks"] if b["type"] == "kpis")
+        self.assertIn("--sf-kpi-cols:3", kpi_blk["html"])
+        # Floating hover toolbar (no 30px dead gap) & table-matched caption width:
+        self.assertIn(".sf-table-block > .sf-tbl-cap { width: 0; min-width: 100%; }", html)
+        self.assertIn(".sf-tbl-tools:not(.sf-tbl-tools-open) { position: absolute;", html)
+
+        # DataFramePlots stabilizes (O_x, O_y, m_x, m_y, width, height) across disparate facet scales:
+        df = {
+            "group": ["Small", "Small", "Huge", "Huge"],
+            "cat": ["Short", "Mid", "VeryLongCategoryLabel_Alpha", "VeryLongCategoryLabel_Beta"],
+            "val": [0.2, 0.8, 125000.0, 250000.0],
+        }
+        dp = DataFramePlots(df, keys="group", x="cat", y="val", sharey=False, dropdowns=0, columns=2)
+        panels = [p.canvas for p in dp.panels()]
+        self.assertEqual(len(panels), 2)
+        p0, p1 = panels[0], panels[1]
+        self.assertIsInstance(p0, Plot)
+        self.assertIsInstance(p1, Plot)
+        self.assertAlmostEqual(p0.O_x, p1.O_x, places=1)
+        self.assertAlmostEqual(p0.O_y, p1.O_y, places=1)
+        self.assertAlmostEqual(p0.m_x, p1.m_x, places=1)
+        self.assertAlmostEqual(p0.m_y, p1.m_y, places=1)
+        self.assertAlmostEqual(p0.width, p1.width, places=1)
+        self.assertAlmostEqual(p0.height, p1.height, places=1)
+
+
 if __name__ == "__main__":
     unittest.main()

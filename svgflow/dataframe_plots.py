@@ -1230,8 +1230,8 @@ class DataFramePlots:
         shared_y = extent(groups_data, "y") if self.sharey else None
         if x_kind == "category" and self.sharex:
             shared_x = (0.0, float(len(categories) - 1)) if categories else None
-        return [
-            self._plotGroup(
+        group_args = [
+            (
                 per_series,
                 specs,
                 labelled,
@@ -1246,6 +1246,64 @@ class DataFramePlots:
             )
             for per_series, title in zip(groups_data, map(self._titleFor, self._groups))
         ]
+        canvases = [self._plotGroup(*ga) for ga in group_args]
+
+        eligible: list[tuple[int, Plot, float, float, float, float]] = []
+        for idx, c in enumerate(canvases):
+            if not isinstance(c, Plot) or c._has_raw_canvas or not (c._auto_origin or c._auto_margins):
+                continue
+            if c._pre_legend_margins is not None and c._last_legend_anchor in ("right", "bottom", "top"):
+                ox, bot, mx, my = c._pre_legend_margins
+            else:
+                dx_0, dy_0 = float(c._left_shift_x), float(c._top_shift_y)
+                ox = float(c.O_x) + dx_0
+                bot = (float(c.height) - dy_0) - float(c.O_y)
+                mx = float(c.m_x) - dx_0
+                my = float(c.m_y) + dy_0
+            eligible.append((idx, c, ox, bot, mx, my))
+
+        if len(eligible) >= 2:
+            tgt_l = max(e[2] for e in eligible)
+            bot_vals = [e[3] for e in eligible if e[1]._last_legend_anchor != "bottom"]
+            tgt_b = max(bot_vals) if bot_vals else max(e[3] for e in eligible)
+            right_vals = [e[4] for e in eligible if e[1]._last_legend_anchor != "right" and getattr(e[1], "_cbar_seq", 0) == 0]
+            tgt_r = max(right_vals) if right_vals else 0.0
+            top_vals = [e[5] for e in eligible if e[1]._last_legend_anchor != "top"]
+            tgt_t = max(top_vals) if top_vals else max(e[5] for e in eligible)
+
+            max_horiz = max(0.0, float(self.width) - 45.0)
+            if tgt_l + tgt_r > max_horiz:
+                tgt_l = max(0.0, max_horiz - tgt_r)
+            max_vert = max(0.0, float(self.height) - 45.0)
+            if tgt_t + tgt_b > max_vert:
+                tgt_b = max(0.0, max_vert - tgt_t)
+
+            hmin = {"left": tgt_l, "bottom": tgt_b, "right": tgt_r, "top": tgt_t}
+            for idx, p, ox, bot, mx, my in eligible:
+                chk_b = tgt_b if p._last_legend_anchor != "bottom" else bot
+                chk_r = tgt_r if (p._last_legend_anchor != "right" and getattr(p, "_cbar_seq", 0) == 0) else mx
+                chk_t = tgt_t if p._last_legend_anchor != "top" else my
+                if (
+                    tgt_l > ox + 0.25
+                    or chk_b > bot + 0.25
+                    or chk_r > mx + 0.25
+                    or chk_t > my + 0.25
+                ):
+                    canvases[idx] = self._plotGroup(*group_args[idx], harmonized_min=hmin)
+
+            plot_canvases = [c for c in canvases if isinstance(c, Plot)]
+            if len(plot_canvases) >= 2:
+                max_pw = max(float(p.width) for p in plot_canvases)
+                max_ph = max(float(p.height) for p in plot_canvases)
+                for p in plot_canvases:
+                    if float(p.width) < max_pw - 0.25:
+                        dw = round(max_pw - float(p.width), 2)
+                        p.width = round(float(p.width) + dw, 2)
+                        p.m_x = float(p.m_x) + dw
+                    if float(p.height) < max_ph - 0.25:
+                        p.height = round(max_ph, 2)
+
+        return canvases
 
     def _emptyCanvas(self, title: str, eff_font: str = DEFAULT_FONT) -> Canvas:
         """Placeholder panel for a group without plottable data."""
@@ -1268,6 +1326,8 @@ class DataFramePlots:
         yext: tuple[float, float] | None,
         title: str,
         eff_font: str = DEFAULT_FONT,
+        *,
+        harmonized_min: Mapping[str, float] | None = None,
     ) -> Canvas:
         """Render one group's series into a :class:`Plot`."""
         if yext is None or xext is None or not any(ye is not None for s_pts in per_series for _, ye, _, _ in s_pts):
@@ -1349,6 +1409,9 @@ class DataFramePlots:
             background=self.background,
             tooltips=bool(self.tooltips),
         )
+        if harmonized_min:
+            plot._harmonized_min = dict(harmonized_min)
+            plot._setLayout("auto", "auto", _keep_spec=True)
         if self.colors:
             plot.style = s.copy(palette=self.colors)
         plot.addAxes(thickness=1.5)

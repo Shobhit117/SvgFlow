@@ -18,6 +18,7 @@ from xml.sax.saxutils import escape as xml_escape
 
 import numpy as np
 
+from .katex_bundle import approx_math_plain_text, has_math_tokens
 from .text_metrics import DEFAULT_FONT, FontInput, get_font, is_bold, resolve_font, text_width, wrap_text
 
 Number: TypeAlias = int | float | np.number
@@ -433,18 +434,22 @@ def _compute_column_widths(
             return [target_width * w / total for w in cw]
         return cw
 
+    def _measure_str(raw: str) -> str:
+        return approx_math_plain_text(raw) if has_math_tokens(raw) else raw
+
     natural: list[float] = []
     min_w: list[float] = []
     for c in range(ncols):
         max_line = 0.0
         longest_word = style.font_size * 1.5
         if table.headers is not None:
-            for line in str(table.headers[c]).split("\n"):
+            hdr_txt = _measure_str(str(table.headers[c]))
+            for line in hdr_txt.split("\n"):
                 max_line = max(max_line, text_width(line, style.header_size, font=font, bold=hdr_bold))
-            for word in str(table.headers[c]).split():
+            for word in hdr_txt.split():
                 longest_word = max(longest_word, text_width(word, style.header_size, font=font, bold=hdr_bold))
         for r in range(table.nrows):
-            cell = table.rows[r][c]
+            cell = _measure_str(table.rows[r][c])
             for line in cell.split("\n"):
                 max_line = max(max_line, text_width(line, style.font_size, font=font))
             for word in cell.split():

@@ -5944,14 +5944,67 @@ class Figure(Canvas):
         if not self._slots:
             return
         if hasattr(self, "slide_style"):
-            # Presentation slides keep fixed slide dimensions; scale expanded subplots to fit their cell.
+            # Presentation slides keep fixed slide dimensions; coordinate scale and vertical
+            # plot-box alignment across sibling Plot slots in the same row.
+            handled_slots: set[int] = set()
+            if getattr(self, "align_axes", True):
+                row_groups: dict[tuple[int, int], list[_SubplotSlot]] = {}
+                for slot in self._slots:
+                    if (
+                        isinstance(slot.plot, Plot)
+                        and abs(slot.base_scale - 1.0) < 1e-6
+                        and getattr(slot.plot, "_last_legend_anchor", None) not in ("right", "bottom", "top")
+                    ):
+                        row_groups.setdefault((slot.row, slot.rowspan), []).append(slot)
+                for grp in row_groups.values():
+                    if len(grp) < 2:
+                        continue
+                    indiv_scales = []
+                    for sl in grp:
+                        pw_i, ph_i = float(sl.plot.width), float(sl.plot.height)
+                        cap_s = min(sl.cell_w / max(pw_i, 1.0), sl.cell_h / max(ph_i, 1.0))
+                        indiv_scales.append(cap_s if sl.fit_cell else min(1.0, cap_s))
+                    row_s = min(indiv_scales)
+                    ref_top = max(float(sl.plot.m_y) + float(sl.plot._top_shift_y) for sl in grp)
+                    ref_bot = max(
+                        max(0.0, float(sl.plot.height) - (float(sl.plot.m_y) + float(sl.plot._top_shift_y)))
+                        for sl in grp
+                    )
+                    min_ch = min(sl.cell_h for sl in grp)
+                    if (ref_top + ref_bot) * row_s > min_ch + 0.5:
+                        row_s = min(row_s, min_ch / max(ref_top + ref_bot, 1.0))
+                    heights_differ = (
+                        max(float(sl.plot.height) for sl in grp) - min(float(sl.plot.height) for sl in grp) > 0.5
+                    )
+                    if row_s < 1.0 - 1e-6 or heights_differ or any(sl.fit_cell for sl in grp):
+                        for sl in grp:
+                            pw_i = float(sl.plot.width)
+                            top_v = float(sl.plot.m_y) + float(sl.plot._top_shift_y)
+                            y_data_top = sl.cell_y + (sl.cell_h - (ref_top + ref_bot) * row_s) / 2.0 + ref_top * row_s
+                            sl.scale = row_s
+                            sl.x = sl.cell_x + (sl.cell_w - pw_i * row_s) / 2.0
+                            sl.y = y_data_top - top_v * row_s
+                            handled_slots.add(sl.index)
+                    else:
+                        for sl in grp:
+                            sl.scale = sl.base_scale
+                            sl.x = sl.cell_x + sl.offset_x
+                            sl.y = sl.cell_y + sl.offset_y
+                            handled_slots.add(sl.index)
+
             for slot in self._slots:
+                if slot.index in handled_slots:
+                    continue
                 pw, ph = float(slot.plot.width), float(slot.plot.height)
                 if pw * slot.base_scale > slot.cell_w + 0.5 or ph * slot.base_scale > slot.cell_h + 0.5 or slot.fit_cell:
                     s_fit = min(slot.cell_w / max(pw, 1.0), slot.cell_h / max(ph, 1.0))
                     slot.scale = s_fit
                     slot.x = slot.cell_x + (slot.cell_w - pw * s_fit) / 2.0
                     slot.y = slot.cell_y + (slot.cell_h - ph * s_fit) / 2.0
+                else:
+                    slot.scale = slot.base_scale
+                    slot.x = slot.cell_x + slot.offset_x
+                    slot.y = slot.cell_y + slot.offset_y
             return
 
         col_extra = [0.0] * self.cols

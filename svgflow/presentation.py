@@ -43,6 +43,7 @@ from .tables import (
     TableAlign,
     TableLines,
     TableStyle,
+    _compute_column_widths,
     _svg_caption_lines,
     _wrap_cell,
     normalize_table,
@@ -505,27 +506,37 @@ class Slide(Figure):
         self._deck: Presentation | None = None
         self._show_slide_number: bool | None = show_slide_number
         self._effective_pad: float = float(pad)
+        self._text_cards: list[dict[str, Any]] = []
+        self._harmonizing_cards: bool = False
+        self._last_title_h: float = 0.0
         self.title = title
         self.subtitle = subtitle
         self.notes = self._normalizeNotes(notes)
 
         top = float(pad)
         max_w = max(width - 2 * pad, 40)
+        eff_tsize = float(s.title_size)
+        multiline_hdr = False
         if title:
+            probe_title = approx_math_plain_text(str(title)) if (self.math and has_math_tokens(str(title))) else str(title)
+            probe_lines = self._textLines(probe_title, eff_tsize, self.default_font or DEFAULT_FONT, True, False, float(max_w))
+            if len(probe_lines) >= 2:
+                multiline_hdr = True
+                eff_tsize = round(eff_tsize * (0.88 if len(probe_lines) == 2 else 0.80), 2)
             _, th = self._addTextOrMathHeading(
                 title,
                 float(pad),
                 top,
                 float(max_w),
                 color=s.title_color,
-                size=float(s.title_size),
+                size=eff_tsize,
                 bold=True,
-                line_height=1.18,
+                line_height=1.14 if multiline_hdr else 1.18,
             )
             top += th
         if subtitle:
             if title:
-                top += 0.36 * s.subtitle_size
+                top += (0.24 if multiline_hdr else 0.36) * s.subtitle_size
             _, sh = self._addTextOrMathHeading(
                 subtitle,
                 float(pad),
@@ -539,19 +550,22 @@ class Slide(Figure):
             top += sh
         if title or subtitle:
             if show_rule and s.rule_color and s.rule_color != "none":
-                rule_y = top + 0.36 * s.title_size
+                rule_y = top + (0.24 * eff_tsize if multiline_hdr else 0.36 * float(s.title_size))
                 self.addLine(pad, rule_y, width - pad, rule_y, color=s.rule_color, thickness=1.5)
                 accent_end = min(pad + 56, width - pad)
                 self.addLine(pad, rule_y, accent_end, rule_y, color=s.accent_color, thickness=3.5)
-                top = rule_y + 0.58 * s.title_size
+                top = rule_y + (0.42 * eff_tsize if multiline_hdr else 0.58 * float(s.title_size))
             else:
-                top += 0.5 * s.title_size
+                top += (0.36 * eff_tsize if multiline_hdr else 0.5 * float(s.title_size))
 
         bottom = float(pad)
         fsize = max(12.0, round(0.65 * float(s.body_size) * dim_scale, 1))
         if footer:
+            num_reserve = (4.8 * fsize) if (show_slide_number is not False) else 0.0
+            max_foot_w = max(80.0, float(width) - 2.0 * float(pad) - num_reserve)
+            foot_txt = _ellipsize_line(str(footer), fsize, max_foot_w, self.default_font or DEFAULT_FONT, False)
             self.addText(
-                footer,
+                foot_txt,
                 pad,
                 height - 0.52 * pad,
                 color=s.muted_color,
@@ -588,11 +602,81 @@ class Slide(Figure):
             self.notes = text
         return self
 
+    def _harmonizeTextCards(self) -> None:
+        """Align wrapped card-heading baselines and harmonize auto-fitted body font sizes across sibling cards."""
+        cards = getattr(self, "_text_cards", None)
+        if not cards or len(cards) < 2 or getattr(self, "_harmonizing_cards", False):
+            return
+
+        by_row: dict[tuple[int, int], list[dict[str, Any]]] = {}
+        for rec in cards:
+            by_row.setdefault((rec["row"], rec["rowspan"]), []).append(rec)
+
+        self._harmonizing_cards = True
+        try:
+            for (r_idx, r_span), grp in by_row.items():
+                if len(grp) < 2:
+                    continue
+                max_th = max((r["title_h"] for r in grp if r["has_title"]), default=0.0)
+                fit_grp_id = f"r{r_idx}_{r_span}"
+
+                # Re-probe fitted font sizes under the aligned heading baseline height:
+                probed_sizes: dict[int, float] = {}
+                for rec in grp:
+                    tgt_th = max_th if rec["has_title"] else 0.0
+                    if rec["auto_fit"] and not rec["explicit_size"] and not rec["is_math"]:
+                        probed_sizes[id(rec)] = rec["probe_fn"](tgt_th)
+                    else:
+                        probed_sizes[id(rec)] = rec["fitted_size"]
+
+                # Group auto-fitted sibling cards sharing the same requested base font size:
+                shared_by_req: dict[float, float] = {}
+                req_buckets: dict[float, list[dict[str, Any]]] = {}
+                for rec in grp:
+                    if rec["auto_fit"] and not rec["explicit_size"]:
+                        req_buckets.setdefault(round(rec["req_size"], 2), []).append(rec)
+                for req_k, bucket in req_buckets.items():
+                    if len(bucket) < 2:
+                        continue
+                    non_math_sz = [probed_sizes[id(r)] for r in bucket if not r["is_math"]]
+                    if non_math_sz:
+                        lo_s = min(non_math_sz)
+                        if lo_s >= 0.65 * req_k:
+                            shared_by_req[req_k] = lo_s
+
+                for rec in grp:
+                    tgt_th = max_th if rec["has_title"] else 0.0
+                    req_k = round(rec["req_size"], 2)
+                    tgt_sz = shared_by_req.get(req_k, probed_sizes[id(rec)])
+                    need_fit_grp = rec["is_math"] and rec["auto_fit"] and not rec["explicit_size"] and len(req_buckets.get(req_k, ())) >= 2
+                    th_changed = rec["has_title"] and (tgt_th > rec["title_h"] + 0.5)
+                    sz_changed = abs(tgt_sz - rec["fitted_size"]) > 0.25
+                    grp_changed = need_fit_grp and rec.get("fit_group") != fit_grp_id
+                    if th_changed or sz_changed or grp_changed:
+                        c_idx = rec["content_idx"]
+                        if 0 <= c_idx < len(self.contents):
+                            start_len = len(self.contents)
+                            rec["render_fn"](
+                                min_title_h=tgt_th,
+                                forced_size=tgt_sz if (rec["auto_fit"] and not rec["explicit_size"]) else None,
+                                fit_group=fit_grp_id if need_fit_grp else None,
+                            )
+                            frag = "\n".join(str(x) for x in self.contents[start_len:])
+                            del self.contents[start_len:]
+                            self.contents[c_idx] = frag
+                            rec["title_h"] = max(rec["title_h"], tgt_th)
+                            rec["fitted_size"] = tgt_sz
+                            if need_fit_grp:
+                                rec["fit_group"] = fit_grp_id
+        finally:
+            self._harmonizing_cards = False
+
     def _renderParts(self) -> tuple[list[str], list[str], set[str]]:
         """Populate any deferred TOC or References slides on the parent deck and serialize markup."""
         if self._deck is not None and not self._deck._in_render_session:
             with self._deck._renderSession():
                 return self._renderParts()
+        self._harmonizeTextCards()
         defs, contents, fonts = Figure._renderParts(self)
         if self._deck is not None:
             show_num = self._deck.slide_numbers if self._show_slide_number is None else bool(self._show_slide_number)
@@ -734,22 +818,33 @@ class Slide(Figure):
         border: Color | None,
         pad: Number | None,
         font: str | None = None,
+        *,
+        claim: bool = True,
+        min_title_h: float = 0.0,
     ) -> tuple[float, float, float, float]:
         """Claim a cell, optionally draw a card box and section heading, and return inner ``(x, y, w, h)``."""
         s = self.slide_style
-        x, y, w, h, cells = self._claimCells(row, col, rowspan, colspan)
-        for cell in cells:
-            self._occupied[cell] = -1
+        if claim:
+            x, y, w, h, cells = self._claimCells(row, col, rowspan, colspan)
+            for cell in cells:
+                self._occupied[cell] = -1
+        else:
+            x, y, w, h = self.cellBox(row, col, rowspan, colspan)
         use_card = card or box_color is not None or border is not None
         if use_card:
             fill = s.card_color if box_color is None else box_color
             stroke = s.card_border if border is None else border
             self.addRectangle(h, w, x, y, color=fill, border=stroke, thickness=1.5, corner_radius=12)
-        inner_pad = (24 if use_card else 4) if pad is None else float(pad)
+        auto_card_pad = round(
+            min(24.0 * (float(s.body_size) / 20.0), max(12.0, min(0.075 * float(w), 0.095 * float(h)))),
+            2,
+        )
+        inner_pad = (auto_card_pad if use_card else 4.0) if pad is None else float(pad)
         ix = x + inner_pad
         iy = y + inner_pad
         iw = max(w - 2 * inner_pad, 20.0)
         ih = max(h - 2 * inner_pad, 20.0)
+        self._last_title_h = 0.0
         if title:
             _, th = self._addTextOrMathHeading(
                 title,
@@ -762,9 +857,11 @@ class Slide(Figure):
                 line_height=1.2,
                 font=font,
             )
+            self._last_title_h = float(th)
+            eff_th = max(float(th), float(min_title_h))
             gap = 0.55 * s.heading_size
-            iy += th + gap
-            ih = max(ih - th - gap, 10.0)
+            iy += eff_th + gap
+            ih = max(ih - eff_th - gap, 10.0)
         return ix, iy, iw, ih
 
     def addBullets(
@@ -794,13 +891,14 @@ class Slide(Figure):
         Each element of ``items`` is either a text value or a ``(text, sub_items)``
         2-tuple for nested bullets. When ``auto_fit=True`` (default), the font
         size shrinks down toward ``min_size`` only if the wrapped list would
-        overflow the available cell height. Pass ``card=True`` to enclose the
-        cell in a themed rounded card and ``title`` for a bold heading above the
-        list. Returns the y coordinate just below the last bullet.
+        overflow the available cell height, and harmonizes across sibling cards
+        in the same row. Pass ``card=True`` to enclose the cell in a themed
+        rounded card and ``title`` for a bold heading above the list. Returns
+        the y coordinate just below the last bullet.
         """
         s = self.slide_style
         eff_font = resolve_font(font) or self.default_font
-        ix, iy, iw, ih = self._prepareTextCell(row, col, rowspan, colspan, title, card, box_color, border, pad, font=eff_font)
+        items_list = list(items)
         req_size = float(s.body_size if size is None else size)
         fg = s.text_color if color is None else color
         bcol = s.accent_color if bullet_color is None else bullet_color
@@ -822,61 +920,14 @@ class Slide(Figure):
                     return True
             return False
 
-        if self.math and items and entries_have_math(items):
-            fam = self._xhtmlFontFamily(eff_font)
-            fg_esc = xml_escape(str(fg))
-            bcol_esc = xml_escape(str(bcol))
-            gap_em = (0.48 if item_gap is None else float(item_gap) / max(req_size, 1.0))
+        is_math = bool(self.math and items_list and entries_have_math(items_list))
 
-            def build_xhtml_bullets(entries: Sequence[Any], depth: int) -> str:
-                rel_scale = 0.9 ** min(depth, 2)
-                indent_em = 1.35 if depth > 0 else 0.0
-                dot_em = 0.34 if depth == 0 else 0.28
-                dot_style = (
-                    f"background:{bcol_esc};"
-                    if depth == 0
-                    else f"background:transparent;border:1.6px solid {bcol_esc};"
-                )
-                rows_xhtml: list[str] = []
-                for entry in entries:
-                    if isinstance(entry, tuple) and len(entry) == 2 and isinstance(entry[1], (list, tuple)):
-                        lbl, ch = entry
-                    else:
-                        lbl, ch = entry, ()
-                    mb = 0.55 * gap_em if ch else gap_em
-                    body_xhtml = format_html_segments(str(lbl), xml_escape, enable_math=True, xhtml=True)
-                    rows_xhtml.append(
-                        f'<div style="display:flex;align-items:baseline;gap:0.55em;font-size:{rel_scale:.3f}em;margin-bottom:{mb:.3f}em;">'
-                        f'<span style="flex:0 0 auto;display:inline-block;width:{dot_em:.2f}em;height:{dot_em:.2f}em;'
-                        f'border-radius:50%;transform:translateY(-0.18em);{dot_style}"></span>'
-                        f'<div style="flex:1;min-width:0;white-space:pre-line;">{body_xhtml}</div>'
-                        "</div>"
-                    )
-                    if ch:
-                        rows_xhtml.append(
-                            f'<div style="margin-left:{indent_em:.2f}em;">{build_xhtml_bullets(ch, depth + 1)}</div>'
-                        )
-                return "".join(rows_xhtml)
-
-            fit_attrs = (
-                f' data-sf-autofit="{float(min_size):.2f}" data-sf-basesz="{req_size:.2f}" data-sf-maxh="{ih:.2f}"'
-                if auto_fit
-                else ""
-            )
-            self.contents.append(
-                f'<foreignObject x="{ix:.2f}" y="{iy:.2f}" width="{iw:.2f}" height="{ih:.2f}">'
-                f'<div xmlns="http://www.w3.org/1999/xhtml" class="sf-fo-bullets"{fit_attrs} '
-                f'style="font-family:{fam};font-size:{req_size:.2f}px;line-height:{lh};color:{fg_esc};width:100%;margin:0;padding:0;">'
-                f"{build_xhtml_bullets(items, 0)}</div></foreignObject>"
-            )
-            return iy + ih
-
-        def measure_list(entries: Sequence[Any], sz: float, depth: int) -> tuple[float, float]:
+        def measure_list(entries: Sequence[Any], sz: float, depth: int, ix_v: float, iw_v: float) -> tuple[float, float]:
             """Return ``(total_advance_with_trailing_gap, last_gap)`` at base font size ``sz``."""
             cur_sz = round(sz * (0.9 ** min(depth, 2)), 2)
             indent = depth * (1.35 * sz)
-            text_x = ix + indent + 1.05 * cur_sz
-            avail_w = max(iw - (text_x - ix), 20.0)
+            text_x = ix_v + indent + 1.05 * cur_sz
+            avail_w = max(iw_v - (text_x - ix_v), 20.0)
             g = gap_for(sz)
             total = 0.0
             last_g = 0.0
@@ -891,65 +942,170 @@ class Slide(Figure):
                 total += bh + step_g
                 last_g = step_g
                 if children:
-                    ch_tot, ch_last = measure_list(children, sz, depth + 1)
+                    ch_tot, ch_last = measure_list(children, sz, depth + 1, ix_v, iw_v)
                     total += ch_tot
                     last_g = ch_last
             return total, last_g
 
-        base_size = req_size
-        if auto_fit and items:
-            tot0, lg0 = measure_list(items, req_size, 0)
-            if tot0 - lg0 > ih:
-                floor_sz = max(4.0, min(float(min_size), req_size))
-                lo, hi = floor_sz, req_size
-                for _ in range(14):
-                    mid = (lo + hi) / 2.0
-                    tot_m, lg_m = measure_list(items, mid, 0)
-                    if tot_m - lg_m <= ih:
-                        lo = mid
-                    else:
-                        hi = mid
-                base_size = round(lo, 2)
-
-        gap = gap_for(base_size)
-
-        def draw_list(entries: Sequence[Any], cur_y: float, depth: int) -> float:
-            """Recursively render one indentation level of bullet entries."""
-            cur_size = round(base_size * (0.9 ** min(depth, 2)), 2)
-            indent = depth * (1.35 * base_size)
-            bullet_x = ix + indent + 0.35 * cur_size
-            text_x = ix + indent + 1.05 * cur_size
-            avail_w = max(iw - (text_x - ix), 20.0)
-            for entry in entries:
-                if isinstance(entry, tuple) and len(entry) == 2 and isinstance(entry[1], (list, tuple)):
-                    label, children = entry
+        def fit_size_for(ix_v: float, iw_v: float, ih_v: float) -> float:
+            if not auto_fit or not items_list:
+                return req_size
+            tot0, lg0 = measure_list(items_list, req_size, 0, ix_v, iw_v)
+            if tot0 - lg0 <= ih_v:
+                return req_size
+            floor_sz = max(4.0, min(float(min_size), req_size))
+            lo, hi = floor_sz, req_size
+            for _ in range(14):
+                mid = (lo + hi) / 2.0
+                tot_m, lg_m = measure_list(items_list, mid, 0, ix_v, iw_v)
+                if tot_m - lg_m <= ih_v:
+                    lo = mid
                 else:
-                    label, children = entry, ()
-                lines = self._textLines(label, cur_size, eff_font, False, False, avail_w)
-                marker_y = cur_y + 0.38 * cur_size
-                r = max(2.2, 0.16 * cur_size if depth == 0 else 0.13 * cur_size)
-                if depth == 0:
-                    self.addCircle(bullet_x, marker_y, r, color=bcol, border="none")
-                else:
-                    self.addCircle(bullet_x, marker_y, r, color="none", border=bcol, thickness=1.6)
-                _, bh = self.addText(
-                    lines,
-                    text_x,
-                    cur_y,
-                    color=fg,
-                    size=cur_size,
-                    anchor="start",
-                    baseline="hanging",
-                    valign="top",
-                    font=eff_font,
-                    line_height=lh,
+                    hi = mid
+            return round(lo, 2)
+
+        state: dict[str, float] = {"ix": 0.0, "iw": 0.0, "base_ih": 0.0, "title_h": 0.0, "fitted_size": req_size}
+
+        def render_cell(
+            *,
+            claim_cell: bool = False,
+            min_title_h: float = 0.0,
+            forced_size: float | None = None,
+            fit_group: str | None = None,
+        ) -> float:
+            ix, iy, iw, ih = self._prepareTextCell(
+                row, col, rowspan, colspan, title, card, box_color, border, pad,
+                font=eff_font, claim=claim_cell, min_title_h=min_title_h,
+            )
+            state["ix"], state["iw"] = ix, iw
+            state["title_h"] = self._last_title_h
+            if claim_cell:
+                state["base_ih"] = ih
+
+            if is_math:
+                fam = self._xhtmlFontFamily(eff_font)
+                fg_esc = xml_escape(str(fg))
+                bcol_esc = xml_escape(str(bcol))
+                eff_req = req_size if forced_size is None else min(req_size, float(forced_size))
+                state["fitted_size"] = eff_req
+                gap_em = (0.48 if item_gap is None else float(item_gap) / max(eff_req, 1.0))
+
+                def build_xhtml_bullets(entries: Sequence[Any], depth: int) -> str:
+                    rel_scale = 0.9 ** min(depth, 2)
+                    indent_em = 1.35 if depth > 0 else 0.0
+                    dot_em = 0.34 if depth == 0 else 0.28
+                    dot_style = (
+                        f"background:{bcol_esc};"
+                        if depth == 0
+                        else f"background:transparent;border:1.6px solid {bcol_esc};"
+                    )
+                    rows_xhtml: list[str] = []
+                    for entry in entries:
+                        if isinstance(entry, tuple) and len(entry) == 2 and isinstance(entry[1], (list, tuple)):
+                            lbl, ch = entry
+                        else:
+                            lbl, ch = entry, ()
+                        mb = 0.55 * gap_em if ch else gap_em
+                        body_xhtml = format_html_segments(str(lbl), xml_escape, enable_math=True, xhtml=True)
+                        rows_xhtml.append(
+                            f'<div style="display:flex;align-items:baseline;gap:0.55em;font-size:{rel_scale:.3f}em;margin-bottom:{mb:.3f}em;">'
+                            f'<span style="flex:0 0 auto;display:inline-block;width:{dot_em:.2f}em;height:{dot_em:.2f}em;'
+                            f'border-radius:50%;transform:translateY(-0.18em);{dot_style}"></span>'
+                            f'<div style="flex:1;min-width:0;white-space:pre-line;">{body_xhtml}</div>'
+                            "</div>"
+                        )
+                        if ch:
+                            rows_xhtml.append(
+                                f'<div style="margin-left:{indent_em:.2f}em;">{build_xhtml_bullets(ch, depth + 1)}</div>'
+                            )
+                    return "".join(rows_xhtml)
+
+                grp_attr = f' data-sf-fitgroup="{fit_group}"' if fit_group else ""
+                fit_attrs = (
+                    f' data-sf-autofit="{float(min_size):.2f}" data-sf-basesz="{eff_req:.2f}" data-sf-maxh="{ih:.2f}"{grp_attr}'
+                    if auto_fit
+                    else ""
                 )
-                cur_y += bh + (0.55 * gap if children else gap)
-                if children:
-                    cur_y = draw_list(children, cur_y, depth + 1)
-            return cur_y
+                self.contents.append(
+                    f'<foreignObject x="{ix:.2f}" y="{iy:.2f}" width="{iw:.2f}" height="{ih:.2f}">'
+                    f'<div xmlns="http://www.w3.org/1999/xhtml" class="sf-fo-bullets"{fit_attrs} '
+                    f'style="font-family:{fam};font-size:{eff_req:.2f}px;line-height:{lh};color:{fg_esc};width:100%;margin:0;padding:0;">'
+                    f"{build_xhtml_bullets(items_list, 0)}</div></foreignObject>"
+                )
+                return iy + ih
 
-        return draw_list(items, iy, 0)
+            natural_fit = fit_size_for(ix, iw, ih)
+            base_size = natural_fit if forced_size is None else min(natural_fit, float(forced_size))
+            state["fitted_size"] = base_size
+            gap = gap_for(base_size)
+
+            def draw_list(entries: Sequence[Any], cur_y: float, depth: int) -> float:
+                """Recursively render one indentation level of bullet entries."""
+                cur_size = round(base_size * (0.9 ** min(depth, 2)), 2)
+                indent = depth * (1.35 * base_size)
+                bullet_x = ix + indent + 0.35 * cur_size
+                text_x = ix + indent + 1.05 * cur_size
+                avail_w = max(iw - (text_x - ix), 20.0)
+                for entry in entries:
+                    if isinstance(entry, tuple) and len(entry) == 2 and isinstance(entry[1], (list, tuple)):
+                        label, children = entry
+                    else:
+                        label, children = entry, ()
+                    lines = self._textLines(label, cur_size, eff_font, False, False, avail_w)
+                    marker_y = cur_y + 0.38 * cur_size
+                    r = max(2.2, 0.16 * cur_size if depth == 0 else 0.13 * cur_size)
+                    if depth == 0:
+                        self.addCircle(bullet_x, marker_y, r, color=bcol, border="none")
+                    else:
+                        self.addCircle(bullet_x, marker_y, r, color="none", border=bcol, thickness=1.6)
+                    _, bh = self.addText(
+                        lines,
+                        text_x,
+                        cur_y,
+                        color=fg,
+                        size=cur_size,
+                        anchor="start",
+                        baseline="hanging",
+                        valign="top",
+                        font=eff_font,
+                        line_height=lh,
+                    )
+                    cur_y += bh + (0.55 * gap if children else gap)
+                    if children:
+                        cur_y = draw_list(children, cur_y, depth + 1)
+                return cur_y
+
+            return draw_list(items_list, iy, 0)
+
+        start_len = len(self.contents)
+        end_y = render_cell(claim_cell=True)
+        frag = "\n".join(str(x) for x in self.contents[start_len:])
+        del self.contents[start_len:]
+        c_idx = len(self.contents)
+        self.contents.append(frag)
+
+        def probe_for_title(tgt_th: float) -> float:
+            extra_dh = max(0.0, tgt_th - state["title_h"]) if title else 0.0
+            return fit_size_for(state["ix"], state["iw"], max(state["base_ih"] - extra_dh, 10.0))
+
+        self._text_cards.append({
+            "kind": "bullets",
+            "row": row,
+            "col": col,
+            "rowspan": rowspan,
+            "colspan": colspan,
+            "has_title": bool(title),
+            "title_h": state["title_h"],
+            "auto_fit": bool(auto_fit),
+            "explicit_size": size is not None,
+            "req_size": req_size,
+            "fitted_size": state["fitted_size"],
+            "is_math": is_math,
+            "content_idx": c_idx,
+            "probe_fn": probe_for_title,
+            "render_fn": render_cell,
+        })
+        return end_y
 
     def addTextBox(
         self,
@@ -979,11 +1135,11 @@ class Slide(Figure):
         ``text`` may be a string (``\\n\\n`` separates paragraphs) or a sequence
         of paragraph strings. When ``auto_fit=True`` (default), the font size
         shrinks toward ``min_size`` only if the wrapped paragraphs would exceed
-        the available cell height. Returns ``(max_line_width, total_text_height)``.
+        the available cell height, and harmonizes across sibling cards in the
+        same row. Returns ``(max_line_width, total_text_height)``.
         """
         s = self.slide_style
         eff_font = resolve_font(font) or self.default_font
-        ix, iy, iw, ih = self._prepareTextCell(row, col, rowspan, colspan, title, card, box_color, border, pad, font=eff_font)
         req_size = float(s.body_size if size is None else size)
         fg = s.text_color if color is None else color
         lh = float(s.line_height if line_height is None else line_height)
@@ -994,82 +1150,141 @@ class Slide(Figure):
             parts = p.split("\n\n") if "\n\n" in p else [p]
             expanded.extend(parts)
 
-        if self.math and any(has_math_tokens(p) for p in expanded):
-            fam = self._xhtmlFontFamily(eff_font)
-            fg_esc = xml_escape(str(fg))
-            wt = xml_escape(str(weight)) if weight is not None else "400"
-            just = "center" if valign == "center" else ("flex-end" if valign == "bottom" else "flex-start")
-            p_tags: list[str] = []
-            for p_idx, p_str in enumerate(expanded):
-                mb = "0" if p_idx + 1 == len(expanded) else "0.55em"
-                p_xhtml = format_html_segments(p_str, xml_escape, enable_math=True, xhtml=True)
-                p_tags.append(f'<p style="margin:0 0 {mb} 0;white-space:pre-line;">{p_xhtml}</p>')
-            fit_attrs = (
-                f' data-sf-autofit="{float(min_size):.2f}" data-sf-basesz="{req_size:.2f}" data-sf-maxh="{ih:.2f}"'
-                if auto_fit
-                else ""
-            )
-            self.contents.append(
-                f'<foreignObject x="{ix:.2f}" y="{iy:.2f}" width="{iw:.2f}" height="{ih:.2f}">'
-                f'<div xmlns="http://www.w3.org/1999/xhtml" '
-                f'style="display:flex;flex-direction:column;justify-content:{just};width:100%;height:100%;">'
-                f'<div class="sf-fo-textbox"{fit_attrs} '
-                f'style="font-family:{fam};font-size:{req_size:.2f}px;font-weight:{wt};line-height:{lh};'
-                f'color:{fg_esc};text-align:{align};width:100%;">{"".join(p_tags)}</div>'
-                "</div></foreignObject>"
-            )
-            return iw, ih
+        is_math = bool(self.math and any(has_math_tokens(p) for p in expanded))
 
-        def layout_at(sz: float) -> tuple[list[list[str]], float, float]:
+        def layout_at(sz: float, iw_v: float) -> tuple[list[list[str]], float, float]:
             """Wrap ``expanded`` paragraphs at ``sz`` and return ``(blocks, gap, total_h)``."""
-            blocks = [self._textLines(p, sz, eff_font, bold, False, iw) for p in expanded]
+            blocks = [self._textLines(p, sz, eff_font, bold, False, iw_v) for p in expanded]
             pg = 0.55 * sz
             th = sum(len(b) * lh * sz for b in blocks) + pg * max(len(blocks) - 1, 0)
             return blocks, pg, th
 
-        fsize = req_size
-        para_blocks, para_gap, total_h = layout_at(fsize)
-        if auto_fit and total_h > ih:
+        def fit_size_for(iw_v: float, ih_v: float) -> float:
+            if not auto_fit or not expanded:
+                return req_size
+            if layout_at(req_size, iw_v)[2] <= ih_v:
+                return req_size
             floor_sz = max(4.0, min(float(min_size), req_size))
             lo, hi = floor_sz, req_size
             for _ in range(14):
                 mid = (lo + hi) / 2.0
-                if layout_at(mid)[2] <= ih:
+                if layout_at(mid, iw_v)[2] <= ih_v:
                     lo = mid
                 else:
                     hi = mid
-            fsize = round(lo, 2)
-            para_blocks, para_gap, total_h = layout_at(fsize)
+            return round(lo, 2)
 
-        if valign == "center":
-            cur_y = iy + max((ih - total_h) / 2, 0.0)
-        elif valign == "bottom":
-            cur_y = iy + max(ih - total_h, 0.0)
-        else:
-            cur_y = iy
+        state: dict[str, float] = {"iw": 0.0, "base_ih": 0.0, "title_h": 0.0, "fitted_size": req_size}
 
-        anchor_map: dict[str, Literal["start", "middle", "end"]] = {"left": "start", "center": "middle", "right": "end"}
-        anchor = anchor_map.get(align, "start")
-        tx = ix if align == "left" else (ix + iw / 2 if align == "center" else ix + iw)
-
-        max_w = 0.0
-        for lines in para_blocks:
-            bw, bh = self.addText(
-                lines,
-                tx,
-                cur_y,
-                color=fg,
-                size=fsize,
-                weight=weight,
-                anchor=anchor,
-                baseline="hanging",
-                valign="top",
-                font=eff_font,
-                line_height=lh,
+        def render_cell(
+            *,
+            claim_cell: bool = False,
+            min_title_h: float = 0.0,
+            forced_size: float | None = None,
+            fit_group: str | None = None,
+        ) -> tuple[float, float]:
+            ix, iy, iw, ih = self._prepareTextCell(
+                row, col, rowspan, colspan, title, card, box_color, border, pad,
+                font=eff_font, claim=claim_cell, min_title_h=min_title_h,
             )
-            max_w = max(max_w, bw)
-            cur_y += bh + para_gap
-        return max_w, total_h
+            state["iw"] = iw
+            state["title_h"] = self._last_title_h
+            if claim_cell:
+                state["base_ih"] = ih
+
+            if is_math:
+                fam = self._xhtmlFontFamily(eff_font)
+                fg_esc = xml_escape(str(fg))
+                wt = xml_escape(str(weight)) if weight is not None else "400"
+                just = "center" if valign == "center" else ("flex-end" if valign == "bottom" else "flex-start")
+                eff_req = req_size if forced_size is None else min(req_size, float(forced_size))
+                state["fitted_size"] = eff_req
+                p_tags: list[str] = []
+                for p_idx, p_str in enumerate(expanded):
+                    mb = "0" if p_idx + 1 == len(expanded) else "0.55em"
+                    p_xhtml = format_html_segments(p_str, xml_escape, enable_math=True, xhtml=True)
+                    p_tags.append(f'<p style="margin:0 0 {mb} 0;white-space:pre-line;">{p_xhtml}</p>')
+                grp_attr = f' data-sf-fitgroup="{fit_group}"' if fit_group else ""
+                fit_attrs = (
+                    f' data-sf-autofit="{float(min_size):.2f}" data-sf-basesz="{eff_req:.2f}" data-sf-maxh="{ih:.2f}"{grp_attr}'
+                    if auto_fit
+                    else ""
+                )
+                self.contents.append(
+                    f'<foreignObject x="{ix:.2f}" y="{iy:.2f}" width="{iw:.2f}" height="{ih:.2f}">'
+                    f'<div xmlns="http://www.w3.org/1999/xhtml" '
+                    f'style="display:flex;flex-direction:column;justify-content:{just};width:100%;height:100%;">'
+                    f'<div class="sf-fo-textbox"{fit_attrs} '
+                    f'style="font-family:{fam};font-size:{eff_req:.2f}px;font-weight:{wt};line-height:{lh};'
+                    f'color:{fg_esc};text-align:{align};width:100%;">{"".join(p_tags)}</div>'
+                    "</div></foreignObject>"
+                )
+                return iw, ih
+
+            natural_fit = fit_size_for(iw, ih)
+            fsize = natural_fit if forced_size is None else min(natural_fit, float(forced_size))
+            state["fitted_size"] = fsize
+            para_blocks, para_gap, total_h = layout_at(fsize, iw)
+
+            if valign == "center":
+                cur_y = iy + max((ih - total_h) / 2, 0.0)
+            elif valign == "bottom":
+                cur_y = iy + max(ih - total_h, 0.0)
+            else:
+                cur_y = iy
+
+            anchor_map: dict[str, Literal["start", "middle", "end"]] = {"left": "start", "center": "middle", "right": "end"}
+            anchor = anchor_map.get(align, "start")
+            tx = ix if align == "left" else (ix + iw / 2 if align == "center" else ix + iw)
+
+            max_w = 0.0
+            for lines in para_blocks:
+                bw, bh = self.addText(
+                    lines,
+                    tx,
+                    cur_y,
+                    color=fg,
+                    size=fsize,
+                    weight=weight,
+                    anchor=anchor,
+                    baseline="hanging",
+                    valign="top",
+                    font=eff_font,
+                    line_height=lh,
+                )
+                max_w = max(max_w, bw)
+                cur_y += bh + para_gap
+            return max_w, total_h
+
+        start_len = len(self.contents)
+        res_wh = render_cell(claim_cell=True)
+        frag = "\n".join(str(x) for x in self.contents[start_len:])
+        del self.contents[start_len:]
+        c_idx = len(self.contents)
+        self.contents.append(frag)
+
+        def probe_for_title(tgt_th: float) -> float:
+            extra_dh = max(0.0, tgt_th - state["title_h"]) if title else 0.0
+            return fit_size_for(state["iw"], max(state["base_ih"] - extra_dh, 10.0))
+
+        self._text_cards.append({
+            "kind": "textbox",
+            "row": row,
+            "col": col,
+            "rowspan": rowspan,
+            "colspan": colspan,
+            "has_title": bool(title),
+            "title_h": state["title_h"],
+            "auto_fit": bool(auto_fit),
+            "explicit_size": size is not None,
+            "req_size": req_size,
+            "fitted_size": state["fitted_size"],
+            "is_math": is_math,
+            "content_idx": c_idx,
+            "probe_fn": probe_for_title,
+            "render_fn": render_cell,
+        })
+        return res_wh
 
     def addLaTeXBox(
         self,
@@ -1419,8 +1634,11 @@ class Slide(Figure):
         self.addImage(uri, x, y, w, h, fit=fit, opacity=opacity, smooth=smooth)
         if cap_lines:
             self.used_fonts.add(font)
+            cap_w = max((text_width(ln, csize, font=font) for ln in cap_lines), default=0.0)
+            half_cw = min(iw / 2.0, cap_w / 2.0)
+            cap_cx = min(ix + iw - half_cw, max(ix + half_cw, x + w / 2.0))
             self.contents.extend(
-                _svg_caption_lines(cap_lines, prefix, body, x + w / 2.0, y + h + 0.5 * csize, csize, s.muted_color, font)
+                _svg_caption_lines(cap_lines, prefix, body, cap_cx, y + h + 0.5 * csize, csize, s.muted_color, font)
             )
         return x, y, w, h
 
@@ -1445,7 +1663,7 @@ class Slide(Figure):
         decimals: int | None = 2,
         formats: Mapping[Any, Any] | Sequence[Any] | None = None,
         missing: str = "\u2014",
-        fit_width: bool = True,
+        fit_width: bool | Literal["auto"] = "auto",
         box_align: TableAlign = "center",
         valign: Literal["top", "center", "bottom"] = "center",
         card: bool = False,
@@ -1540,6 +1758,17 @@ class Slide(Figure):
             "center": "middle",
             "bottom": "text-top",
         }
+        if isinstance(fit_width, str):
+            if fit_width.strip().lower() != "auto":
+                raise ValueError(f"fit_width must be True, False or 'auto', got {fit_width!r}")
+            tfont_measure = resolved_tfont or self.default_font or DEFAULT_FONT
+            nat_w = sum(_compute_column_widths(norm, resolved, tfont_measure, None, col_widths))
+            eff_tbl_w: float | None = (
+                iw if nat_w >= iw else min(iw, round(max(nat_w * 1.28, nat_w + 28.0 * norm.ncols), 2))
+            )
+        else:
+            eff_tbl_w = iw if fit_width else None
+
         tx = ix if box_align == "left" else (ix + iw if box_align == "right" else ix + iw / 2.0)
         ty = iy if valign == "top" else (iy + ih if valign == "bottom" else iy + ih / 2.0)
         csize = float(0.75 * s.body_size if caption_size is None else caption_size)
@@ -1548,7 +1777,7 @@ class Slide(Figure):
             norm,
             tx,
             ty,
-            width=iw if fit_width else None,
+            width=eff_tbl_w,
             height=ih,
             col_widths=col_widths,
             baseline=base_map.get(valign, "middle"),
@@ -3129,6 +3358,20 @@ class Presentation:
             if notes is not None:
                 canvas.addNotes(notes)
             canvas._deck = self
+            eff_num = self.slide_numbers if show_slide_number is None else bool(show_slide_number)
+            if show_slide_number is not None:
+                canvas._show_slide_number = bool(show_slide_number)
+            if eff_num and canvas._show_slide_number is not False and canvas._slots and canvas._col_x and canvas._row_y:
+                short_d = float(min(canvas.height, canvas.width))
+                d_sc = (short_d / 720.0) if (short_d < 680.0 or short_d > 820.0) else 1.0
+                f_sz = max(12.0, round(0.65 * float(canvas.slide_style.body_size) * d_sc, 1))
+                max_gy1 = float(canvas.height) - round(0.9 * float(canvas._effective_pad) + f_sz, 2)
+                gx0 = float(canvas._col_x[0])
+                gx1 = float(canvas._col_x[-1] + canvas._col_w[-1])
+                gy0 = float(canvas._row_y[0])
+                gy1 = float(canvas._row_y[-1] + canvas._row_h[-1])
+                if gy1 > max_gy1 + 0.5:
+                    canvas._reflowSlideGrid(gx0, gy0, max(60.0, gx1 - gx0), max(40.0, max_gy1 - gy0))
             self._slides.append((canvas.title, canvas))
             return canvas
 

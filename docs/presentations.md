@@ -366,10 +366,10 @@ primary content argument:
 
 | Method | What it places in `(row, col, rowspan, colspan)` |
 | --- | --- |
-| `s.addBullets(items, row=0, col=0, ...)` | Word-wrapped bullet list (auto-shrinks font toward `min_size` only if needed so long lists never overflow; `auto_fit=False` to disable). Supports `(parent, [sub_items])` nested tuples, inline `$...$` KaTeX math, `title=`, and `card=True`. |
-| `s.addTextBox(text, row=0, col=0, ...)` | Wrapped paragraphs, callout boxes, or centered KPI metric cards (`align="left" \| "center" \| "right"`, `valign="top" \| "center" \| "bottom"`, `auto_fit=True`, `card=True`, inline/display KaTeX math). |
-| `s.addTable(data, row=0, col=0, ...)` | Theme-coordinated vector SVG table from a DataFrame, column dict, list of row dicts, or 2D list (`lines="booktabs" \| "horizontal" \| "grid" \| "outer" \| "none"`, `formats=`, `bold_rows=`, `caption=`, `label=`, `card=`). |
-| `s.subplot(row=0, col=0, ...)` | Returns a `Plot` sized to the cell with its own `x_range` / `y_range` data coordinates (optional `caption=`, `label=`). |
+| `s.addBullets(items, row=0, col=0, ...)` | Word-wrapped bullet list (auto-shrinks font toward `min_size` only if needed so long lists never overflow, and harmonizes body font size & wrapped card-heading baselines across sibling cards in the same row; `auto_fit=False` to disable). Supports `(parent, [sub_items])` nested tuples, inline `$...$` KaTeX math, `title=`, and `card=True`. |
+| `s.addTextBox(text, row=0, col=0, ...)` | Wrapped paragraphs, callout boxes, or centered KPI metric cards (`align="left" \| "center" \| "right"`, `valign="top" \| "center" \| "bottom"`, `auto_fit=True`, `card=True`, row-harmonized font size & heading baselines, inline/display KaTeX math). |
+| `s.addTable(data, row=0, col=0, ...)` | Theme-coordinated vector SVG table (`fit_width="auto"` keeps compact tables comfortably proportioned instead of over-stretching across wide cells while fitting wide tables cleanly; pass `fit_width=True` to force full cell width). Supports `lines="booktabs" \| "horizontal" \| "grid" \| "outer" \| "none"`, `formats=`, `bold_rows=`, `caption=`, `label=`, `card=`. |
+| `s.subplot(row=0, col=0, ...)` | Returns a `Plot` sized to the cell (`x_range="auto"`, `y_range="auto"` by default, with row/column plot-box alignment and uniform row scaling across sibling subplots; optional `caption=`, `label=`). |
 | `s.subflow(row=0, col=0, ...)` | Returns a `Flow` sized to the cell (`0 .. flow.width`, `0 .. flow.height`) using the slide theme's `FlowStyle` (optional `caption=`, `label=`). |
 | `s.subcanvas(row=0, col=0, ...)` | Returns a blank `Canvas` sized to the cell (`0 .. c.width`, `0 .. c.height`) for custom vector drawings (optional `caption=`, `label=`). |
 | `s.placeCanvas(canvas, row=0, col=0, ...)` | Uniformly scales and centers an already-drawn `Plot`, `Flow`, `Figure`, or `Canvas` inside the cell (`fit=True` by default; optional `caption=`, `label=`). |

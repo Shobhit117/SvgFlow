@@ -92,7 +92,7 @@ body { margin: 0; font-family: var(--sf-font); color: var(--fg); background: var
 .sf-shell { width: 100%; max-width: var(--sf-max-w, 1400px); margin: 0 auto; padding: 0 var(--sf-pad-x); }
 header { padding: 24px 0 10px; }
 h1 { margin: 0 0 4px; font-size: 1.6rem; font-weight: 650; }
-.sf-desc { margin: 4px 0 0; max-width: 100%; color: var(--muted); white-space: pre-line; line-height: 1.5; }
+.sf-desc { margin: 4px 0 0; max-width: min(100%, 90ch); color: var(--muted); white-space: pre-line; line-height: 1.5; }
 .sf-view > .sf-desc { margin: 2px 0 18px; }
 .sf-tabbar { display: flex; align-items: center; gap: 6px; padding: 8px 0 0; border-bottom: 1px solid var(--line); }
 .sf-tabs { flex: 1; min-width: 0; display: flex; flex-wrap: nowrap; gap: 4px; overflow-x: auto; scrollbar-width: none; margin-bottom: -1px; }
@@ -158,7 +158,7 @@ main { padding: 18px 0 32px; }
 .sf-slider button:disabled { color: #cbd5e1; cursor: default; }
 .sf-status { color: var(--muted); font-size: .9rem; margin: 0 0 10px; }
 .sf-plots { display: grid; gap: 16px; grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--sf-w)), 1fr)); }
-.sf-plots.sf-single { grid-template-columns: minmax(0, calc(var(--sf-w) * 1.4)); }
+.sf-plots.sf-single { grid-template-columns: minmax(0, min(100%, calc(var(--sf-w) + 18px))); }
 .sf-plot { position: relative; margin: 0; padding: 8px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
 .sf-plot > svg, .sf-svg-stage > svg { display: block; width: 100%; height: auto; }
 .sf-actions { position: absolute; top: 8px; right: 8px; display: flex; gap: 4px; opacity: 0; transition: opacity .15s; z-index: 2; }
@@ -172,7 +172,7 @@ main { padding: 18px 0 32px; }
 .sf-view > .sf-sec-h1:first-child, .sf-view > .sf-sec-h2:first-child { margin-top: 4px; }
 .sf-sec-num { color: var(--accent); margin-right: .45em; font-variant-numeric: tabular-nums; }
 .sf-prose { width: 100%; max-width: 100%; line-height: 1.64; margin: 10px 0 14px; color: var(--fg); }
-.sf-prose p { margin: 0 0 10px; white-space: pre-line; }
+.sf-prose p { margin: 0 0 10px; max-width: min(100%, 90ch); white-space: pre-line; }
 .sf-prose p:last-child { margin: 0; }
 .sf-math-disp { display: block; text-align: center; margin: .65em 0; overflow-x: auto; overflow-y: hidden; }
 .sf-eq-block { width: 100%; max-width: 100%; margin: 16px 0 20px; padding: 12px 18px; background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
@@ -183,14 +183,14 @@ main { padding: 18px 0 32px; }
 .sf-eq-cap { margin: 8px 4px 0; font-size: .86rem; line-height: 1.45; color: var(--muted); text-align: center; }
 .sf-kpis {
   display: grid; gap: 14px; margin: 14px 0 20px;
-  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  grid-template-columns: repeat(var(--sf-kpi-cols, auto-fit), minmax(0, 1fr));
 }
 .sf-kpi {
   background: var(--card); border: 1px solid var(--line);
   border-top: 3px solid var(--sf-kpi-accent, var(--accent));
   border-radius: 10px; padding: 14px 18px;
   box-shadow: 0 1px 2px rgba(15, 23, 42, .04);
-  display: flex; flex-direction: column; justify-content: center; min-width: 0;
+  display: flex; flex-direction: column; justify-content: flex-start; min-width: 0;
 }
 .sf-kpi-val {
   font-size: 1.52rem; font-weight: 700; line-height: 1.18; color: var(--fg);
@@ -204,6 +204,9 @@ main { padding: 18px 0 32px; }
   margin-top: 4px; font-size: .78rem; line-height: 1.32;
   color: var(--sf-kpi-sub, var(--muted)); font-variant-numeric: tabular-nums;
 }
+@media (max-width: 960px) {
+  .sf-kpis:not([data-sf-kcols]) { grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)) !important; }
+}
 @media (max-width: 640px) {
   .sf-kpis { grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)) !important; }
 }
@@ -214,15 +217,15 @@ svg .sf-cite { cursor: pointer; fill: var(--accent); text-decoration: underline;
 .sf-bib { list-style: none; margin: 12px 0 22px; padding: 0; width: 100%; max-width: 100%; display: flex; flex-direction: column; gap: 10px; }
 .sf-bib-item { display: flex; align-items: baseline; gap: 12px; padding: 4px 8px; margin: 0 -8px; border-radius: 6px; line-height: 1.55; color: var(--fg); }
 .sf-bib-num { flex: 0 0 auto; min-width: 2.3rem; text-align: right; font-weight: 650; color: var(--accent); font-variant-numeric: tabular-nums; user-select: none; }
-.sf-bib-body { flex: 1; min-width: 0; word-break: break-word; }
+.sf-bib-body { flex: 1; min-width: 0; max-width: min(100%, 90ch); word-break: break-word; }
 .sf-bib-url { display: inline-flex; align-items: center; gap: 3px; margin-left: 8px; font-size: .86em; color: var(--accent); text-decoration: none; border-bottom: 1px solid rgba(37,99,235,.32); word-break: break-all; }
 .sf-bib-url:hover { border-bottom-color: var(--accent); }
-.sf-doc-fig { max-width: min(100%, calc(var(--sf-w, 640px) * 1.4)); margin: 14px auto 18px 0; }
+.sf-doc-fig { width: min(100%, calc(var(--sf-w, 640px) + 18px)); max-width: 100%; margin: 14px auto 18px 0; }
 .sf-doc-fig.sf-align-center { margin-left: auto; margin-right: auto; }
 .sf-doc-fig.sf-align-right { margin-left: auto; margin-right: 0; }
 .sf-svg-stage { position: relative; }
 .sf-fig-cap, .sf-tbl-cap { margin: 8px 4px 2px; font-size: .88rem; line-height: 1.45; color: var(--muted); text-align: center; }
-.sf-tbl-cap { margin: 0 4px 8px; text-align: left; }
+.sf-tbl-cap { margin: 0 4px 6px; text-align: left; }
 .sf-table-block .sf-tbl-cap:last-child { margin: 8px 4px 0; }
 .sf-cap-num { color: var(--fg); font-weight: 650; }
 .sf-df-block { --sf-df-w: 640px; margin: 14px 0 20px; }
@@ -232,18 +235,20 @@ svg .sf-cite { cursor: pointer; fill: var(--accent); text-decoration: underline;
 .sf-df-block.sf-align-right > .sf-status { text-align: right; }
 .sf-df-block.sf-align-center > .sf-plots.sf-single { justify-content: center; }
 .sf-df-block.sf-align-right > .sf-plots.sf-single { justify-content: end; }
-.sf-df-block > .sf-fig-cap { max-width: min(100%, calc(var(--sf-df-w, 640px) * 1.4)); }
+.sf-df-block > .sf-fig-cap { max-width: min(100%, calc(var(--sf-df-w, 640px) + 18px)); }
 .sf-df-block.sf-align-center > .sf-fig-cap { margin-left: auto; margin-right: auto; }
 .sf-df-block.sf-align-right > .sf-fig-cap { margin-left: auto; margin-right: 0; }
-.sf-table-block { margin: 14px 0 20px; max-width: 100%; display: flex; flex-direction: column; align-items: flex-start; }
-.sf-table-block.sf-align-center { align-items: center; }
+.sf-table-block { margin: 14px 0 20px; width: fit-content; max-width: 100%; display: flex; flex-direction: column; }
+.sf-table-block.sf-align-center { margin-left: auto; margin-right: auto; align-items: center; }
 .sf-table-block.sf-align-center > .sf-tbl-cap { text-align: center; }
-.sf-table-block.sf-align-right { align-items: flex-end; }
+.sf-table-block.sf-align-right { margin-left: auto; margin-right: 0; align-items: flex-end; }
 .sf-table-block.sf-align-right > .sf-tbl-cap { text-align: right; }
-.sf-tbl-box { display: inline-flex; flex-direction: column; max-width: 100%; }
+.sf-table-block > .sf-tbl-cap { width: 0; min-width: 100%; }
+.sf-tbl-box { position: relative; display: inline-flex; flex-direction: column; max-width: 100%; }
 .sf-tbl-tools { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-bottom: 5px; min-height: 25px; }
 .sf-tbl-tools-open { justify-content: space-between; }
-.sf-tbl-tools:not(.sf-tbl-tools-open) .sf-tbl-acts { opacity: 0; transition: opacity .15s; }
+.sf-tbl-tools:not(.sf-tbl-tools-open) { position: absolute; top: -13px; right: 6px; margin: 0; min-height: 0; z-index: 3; pointer-events: none; }
+.sf-tbl-tools:not(.sf-tbl-tools-open) .sf-tbl-acts { opacity: 0; pointer-events: auto; background: rgba(255,255,255,.96); padding: 2px; border-radius: 7px; box-shadow: 0 2px 6px rgba(15,23,42,.08); transition: opacity .15s; }
 .sf-table-block:hover .sf-tbl-acts, .sf-tbl-tools:focus-within .sf-tbl-acts { opacity: 1; }
 .sf-tbl-acts { display: inline-flex; gap: 4px; margin-left: auto; }
 .sf-tbl-search { font: inherit; font-size: .82rem; padding: 3px 9px; width: 12.5rem; max-width: 55vw; border: 1px solid #cbd5e1; border-radius: 6px; background: var(--card); color: var(--fg); }
@@ -1003,6 +1008,7 @@ _SHARED_JS = r"""
   function fitBoxes(root) {
     if (!root || !root.querySelectorAll || !isLaidOut(root)) return;
     var boxes = root.querySelectorAll("[data-sf-autofit]");
+    var groups = {};
     for (var j = 0; j < boxes.length; j++) {
       var box = boxes[j];
       var maxH = parseFloat(box.getAttribute("data-sf-maxh")) || 0;
@@ -1021,6 +1027,7 @@ _SHARED_JS = r"""
           box.style.transform = "scale(" + sc.toFixed(4) + ")";
         }
       } else if (baseSz > minSz) {
+        var chosenSz = baseSz;
         box.style.fontSize = baseSz.toFixed(2) + "px";
         if (box.scrollHeight > maxH + 1) {
           var lo = minSz, hi = baseSz;
@@ -1029,7 +1036,35 @@ _SHARED_JS = r"""
             box.style.fontSize = mid.toFixed(2) + "px";
             if (box.scrollHeight <= maxH + 1) lo = mid; else hi = mid;
           }
+          chosenSz = lo;
           box.style.fontSize = lo.toFixed(2) + "px";
+        }
+        var gKey = box.getAttribute("data-sf-fitgroup");
+        if (gKey) {
+          var hostSvg = box.closest ? box.closest("svg") : null;
+          var scopeIdx = hostSvg ? (hostSvg.getAttribute("data-sf-gscope") || "") : "";
+          if (hostSvg && !scopeIdx) {
+            scopeIdx = String(j + 1);
+            hostSvg.setAttribute("data-sf-gscope", scopeIdx);
+          }
+          var fullKey = scopeIdx + ":" + gKey;
+          if (!groups[fullKey]) groups[fullKey] = [];
+          groups[fullKey].push({ el: box, sz: chosenSz, base: baseSz });
+        }
+      }
+    }
+    var gNames = Object.keys(groups);
+    for (var gi = 0; gi < gNames.length; gi++) {
+      var list = groups[gNames[gi]];
+      if (list.length < 2) continue;
+      var minG = list[0].sz, maxB = list[0].base;
+      for (var k = 1; k < list.length; k++) {
+        if (list[k].sz < minG) minG = list[k].sz;
+        if (list[k].base > maxB) maxB = list[k].base;
+      }
+      if (minG >= 0.65 * maxB) {
+        for (var m = 0; m < list.length; m++) {
+          list[m].el.style.fontSize = minG.toFixed(2) + "px";
         }
       }
     }
@@ -2908,11 +2943,23 @@ class HtmlReport:
         tex_sink: list[str] | None = None,
     ) -> str:
         """Render a responsive ``.sf-kpis`` banner grid from normalized KPI card dictionaries."""
-        grid_style = (
-            f' style="grid-template-columns:repeat({int(columns)},minmax(0,1fr))"'
-            if columns is not None
-            else ""
-        )
+        if columns is not None:
+            grid_style = (
+                f' data-sf-kcols="{int(columns)}" style="grid-template-columns:repeat({int(columns)},minmax(0,1fr))"'
+            )
+        else:
+            n_k = len(cards)
+            if n_k <= 5:
+                auto_cols = max(1, n_k)
+            elif n_k in (6, 9):
+                auto_cols = 3
+            elif n_k % 4 == 0 or n_k in (7, 11):
+                auto_cols = 4
+            elif n_k % 5 == 0:
+                auto_cols = 5
+            else:
+                auto_cols = min((3, 4, 5), key=lambda c: ((c - (n_k % c)) % c, -c))
+            grid_style = f' style="--sf-kpi-cols:{auto_cols}"'
         parts: list[str] = [f'<div class="sf-kpis"{grid_style}>']
         for c in cards:
             accent_css, sub_css = self._resolveKpiTone(c.get("tone"))

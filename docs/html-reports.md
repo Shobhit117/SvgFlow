@@ -122,6 +122,9 @@ DataFramePlots(
 - Notice that each panel's title automatically defaults to the key values **not**
   shown in the menus (here, the `channel` name). Override with `title=""`, a
   format string like `title="{product} — {channel}"`, or `title=lambda k: ...`.
+- Plot margins and panel dimensions are harmonized automatically across every
+  group in a `DataFramePlots` explorer so multi-panel grids align cleanly and
+  axis frames stay steady while scrubbing sliders or switching drop-downs.
 - Pass `dropdowns=0` to hide menus completely and tile every group on the page
   at once, or pass `keys=()` when your table represents a single chart with no
   grouping columns.

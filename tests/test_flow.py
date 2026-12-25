@@ -635,6 +635,104 @@ class FlowAutomationTests(unittest.TestCase):
         tip_gap = (float(n2["y"]) - 0.5 * float(n2["h"])) - (float(n1["y"]) + 0.5 * float(n1["h"]))
         self.assertGreaterEqual(tip_gap, 52.0)
 
+    def test_explicit_gap_col_gap_and_row_gap_on_flow_layouts(self):
+        # 1) addRow: tight scalar gap on auto-sized Flow AND per-corridor wide gap list on explicit Flow
+        f_tight = Flow(background="white")
+        f_tight.addRow(["Step A", "Step B", "Step C"], gap=18)
+        na, nb, nc = f_tight.nodes["Step A"], f_tight.nodes["Step B"], f_tight.nodes["Step C"]
+        self.assertAlmostEqual((nb["x"] - nb["w"] / 2) - (na["x"] + na["w"] / 2), 18.0, places=2)
+        self.assertAlmostEqual((nc["x"] - nc["w"] / 2) - (nb["x"] + nb["w"] / 2), 18.0, places=2)
+
+        f_wide = Flow(220, 460, background="white")
+        f_wide.addRow(["N1", "N2", "N3"], gap=[26, 150])
+        w1, w2, w3 = f_wide.nodes["N1"], f_wide.nodes["N2"], f_wide.nodes["N3"]
+        self.assertAlmostEqual((w2["x"] - w2["w"] / 2) - (w1["x"] + w1["w"] / 2), 26.0, places=2)
+        self.assertAlmostEqual((w3["x"] - w3["w"] / 2) - (w2["x"] + w2["w"] / 2), 150.0, places=2)
+
+        # 2) addColumn: per-corridor vertical gap sequence
+        f_col = Flow(background="white")
+        f_col.addColumn(["Top", "Mid", "Bot"], gap=[20, 96])
+        ct, cm, cb = f_col.nodes["Top"], f_col.nodes["Mid"], f_col.nodes["Bot"]
+        self.assertAlmostEqual((cm["y"] - cm["h"] / 2) - (ct["y"] + ct["h"] / 2), 20.0, places=2)
+        self.assertAlmostEqual((cb["y"] - cb["h"] / 2) - (cm["y"] + cm["h"] / 2), 96.0, places=2)
+
+        # 3) addGrid: separate col_gap sequence + row_gap scalar, and uniform gap= shorthand
+        f_grid = Flow(background="white")
+        f_grid.addGrid([["A", "B", "C"], ["D", "E", "F"]], col_gap=[32, 118], row_gap=84)
+        ga, gb, gc, gd = f_grid.nodes["A"], f_grid.nodes["B"], f_grid.nodes["C"], f_grid.nodes["D"]
+        self.assertAlmostEqual((gb["x"] - gb["w"] / 2) - (ga["x"] + ga["w"] / 2), 32.0, places=2)
+        self.assertAlmostEqual((gc["x"] - gc["w"] / 2) - (gb["x"] + gb["w"] / 2), 118.0, places=2)
+        self.assertAlmostEqual((gd["y"] - gd["h"] / 2) - (ga["y"] + ga["h"] / 2), 84.0, places=2)
+
+        f_uni = Flow(background="white")
+        f_uni.addGrid([["U1", "U2"], ["U3", "U4"]], gap=74)
+        u1, u2, u3 = f_uni.nodes["U1"], f_uni.nodes["U2"], f_uni.nodes["U3"]
+        self.assertAlmostEqual((u2["x"] - u2["w"] / 2) - (u1["x"] + u1["w"] / 2), 74.0, places=2)
+        self.assertAlmostEqual((u3["y"] - u3["h"] / 2) - (u1["y"] + u1["h"] / 2), 74.0, places=2)
+
+        # 4) Validation errors for negative or mismatched gap sequences
+        with self.assertRaises(ValueError):
+            Flow().addRow(["X", "Y"], gap=-5)
+        with self.assertRaises(ValueError):
+            Flow().addGrid([["A", "B", "C"]], col_gap=[40])
+
+    def test_late_addNode_reroutes_earlier_elbows_and_batch_order_independence(self):
+        # 1) Adding an obstacle node AFTER addElbowEdge automatically re-routes the earlier edge around it
+        f = Flow(300, 620, style=FlowStyle.theme("ocean"), background="white")
+        f.addNode("a", 100, 150, label="Source A")
+        f.addNode("c", 520, 150, label="Target C")
+        pts = f.addElbowEdge("a", "c", label="skip route")
+        self.assertEqual(len(pts), 2)  # initially unobstructed straight horizontal segment
+
+        # Late obstacle placed directly on the straight path between "a" and "c"
+        f.addNode("b", 310, 150, label="Late Obstacle B")
+        self.assertGreaterEqual(len(pts), 4)  # returned list updated in-place to detour polyline
+        self.assertTrue(_orthogonal(pts))
+        b_box = f._nodeBBox("b", pad=2.0)
+        for p0, p1 in zip(pts[:-1], pts[1:]):
+            self.assertFalse(Flow._segHitsBox(p0, p1, b_box))
+        svg_late = f.toSvg()
+        ET.fromstring(svg_late)
+        self.assertEqual(svg_late.count(">skip route<"), 1)
+
+        # 2) with flow.batch(): supports arbitrary declaration order (edges before nodes)
+        #    and produces the exact same routes & SVG as standard nodes-first construction.
+        node_specs = [
+            ("n1", 110, 90, ("stadium", "auto", "auto"), "Ingest"),
+            ("n2", 320, 90, ("diamond", "auto", "auto"), "Valid?"),
+            ("n3", 530, 90, ("rectangle", "auto", "auto", 10), "Commit"),
+            ("n4", 320, 230, ("parallelogram", "auto", "auto", 65), "Dead Letter"),
+        ]
+        edge_specs = [
+            ("n1", "n2", {"label": "events"}),
+            ("n2", "n3", {"label": "Yes"}),
+            ("n2", "n4", {"label": "No", "dashed": True, "color": "#dc2626"}),
+            ("n3", "n1", {"label": "recalibrate", "dashed": True}),
+            ("n4", "n1", {"label": "replay"}),
+        ]
+
+        f_std = Flow(320, 660, style=FlowStyle.theme("slate"), background="white")
+        for nid, nx, ny, shp, lbl in node_specs:
+            f_std.addNode(nid, nx, ny, shape=shp, label=lbl)
+        std_pts = [f_std.addElbowEdge(u, v, **kw) for u, v, kw in edge_specs]
+
+        f_bat = Flow(320, 660, style=FlowStyle.theme("slate"), background="white")
+        with f_bat.batch():
+            # Declare all elbow edges BEFORE any nodes exist!
+            bat_pts = [f_bat.addElbowEdge(u, v, **kw) for u, v, kw in edge_specs]
+            for nid, nx, ny, shp, lbl in node_specs:
+                f_bat.addNode(nid, nx, ny, shape=shp, label=lbl)
+
+        self.assertEqual(bat_pts, std_pts)
+        self.assertEqual(f_bat.toSvg(), f_std.toSvg())
+
+        # 3) Missing node ID still raises KeyError when exiting with flow.batch():
+        f_bad = Flow(200, 400)
+        with self.assertRaises(KeyError):
+            with f_bad.batch():
+                f_bad.addElbowEdge("exists", "missing_target")
+                f_bad.addNode("exists", 100, 100, label="Exists")
+
 
 if __name__ == "__main__":
     unittest.main()

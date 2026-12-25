@@ -15,8 +15,8 @@ description: >-
 `svgflow` is a zero-CDN, NumPy-only Python library for SVG plots, routed flow diagrams, and self-contained single-file HTML reports and presentations.
 
 > **Do NOT read `site-packages/svgflow/*.py` source files to learn the API.** Those files contain thousands of lines of low-level SVG/JS/CSS runtime code. Everything needed for **`HtmlReport`**, **`DataFramePlots`**, **tables**, and **`Presentation` / `Slide` decks** is in this file. Read additional references **only when needed**:
-> - Custom `Plot` series (`xscale="log"`, `yscale="log"`, `addCandlestick`, `addContour`, `addHistogram`, `addEcdf`, `addViolinPlot`, `addBoxPlot`, `addGantt`, `addHeatmap`, `addBubblePlot`, `addFillBetween`, `addErrorBars`), `Figure` subplot grids, fonts & PNG/PDF/LaTeX export → [references/plots-and-figures.md](./references/plots-and-figures.md)
-> - `Flow` diagram layouts (`addRow`, `addColumn`, `addGrid`, `addElbowEdge`, node shape tuples) & advanced slide recipes → [references/flows-and-presentations.md](./references/flows-and-presentations.md)
+> - Custom `Plot` series (`xscale="log"`, `yscale="log"`, `addCandlestick`, `addContour`, `addHistogram`, `addEcdf`, `addViolinPlot`, `addBoxPlot`, `addGantt`, `addHeatmap`, `addBubblePlot`, `addFillBetween`, `addErrorBars`), `Figure` subplot grids, vector SVG `addTable`, fonts & PNG/PDF/LaTeX export → [references/plots-and-figures.md](./references/plots-and-figures.md)
+> - `Flow` diagram layouts (`Flow()`, `addRow`, `addColumn`, `addGrid`, `gap` / `col_gap` / `row_gap`, mixed-shape node dicts, `addElbowEdge`, `addSelfEdge(..., port=...)`) & advanced slide recipes → [references/flows-and-presentations.md](./references/flows-and-presentations.md)
 
 ---
 
@@ -32,7 +32,7 @@ description: >-
    4. `p.addAxisLabels(xlabel, ylabel)` — **must** be called *after* ticks so labels clear the measured tick widths (`""` or `None` omits an axis label cleanly).
    5. `p.addTitle(title)`.
    6. `p.addLegend(anchor="auto" | "right" | "bottom" | "top", columns=...)` — **must** be called *last* so `anchor="auto"` sees every plotted obstacle (or outside `"right"` / `"bottom"` / `"top"` recalculates canvas/figure dimensions).
-5. **Canvas pixels vs data units**: `x`, `y`, `_y`, and tick positions are in **data coordinates**, whereas explicit numeric `bar_width`, `bar_height`, `box_width` (all default to `"auto"`!), `cap_size`, `corner_radius`, `size_range`, `thickness`, and `extra_margins=(left, bottom, right, top)` are in **canvas pixels**. Never pass `bar_width=0.8`—omit `bar_width` to use `"auto"` or pass `20`–`48` pixels.
+5. **Canvas pixels vs data units**: `x`, `y`, `_y`, and tick positions on `Plot` are in **data coordinates**, whereas explicit numeric `bar_width`, `bar_height`, `box_width` (all default to `"auto"`!), `cap_size`, `corner_radius`, `size_range`, `thickness`, `extra_margins=(left, bottom, right, top)`, and `Flow` layout `pad` / `gap` / `col_gap` / `row_gap` are in **canvas pixels**. Never pass `bar_width=0.8`—omit `bar_width` to use `"auto"` or pass `20`–`48` pixels.
 6. **Missing values & clipping**: `DataFramePlots` handles `None`/`NaN`, dates, and category strings automatically. Raw `Plot.addPlot` neither splits on `NaN`/`inf` nor clips out-of-range data—filter finite arrays before plotting on raw `Plot`.
 7. **Opaque background for standalone exports**: `Canvas`/`Plot`/`Figure`/`Flow` default to transparent `background=None`. Pass `background="white"` (or a theme color) when saving `.svg`/`.png`/`.pdf` or embedding custom figures in light reports.
 

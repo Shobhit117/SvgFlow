@@ -35,4 +35,4 @@ __all__ = [
     "wrap_text",
 ]
 
-__version__ = "1.5.2"
+__version__ = "1.5.3"

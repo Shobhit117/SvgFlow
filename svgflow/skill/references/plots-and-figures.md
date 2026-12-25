@@ -172,8 +172,14 @@ ax1.addAxisLabels("Tier", "Instock (%)")
 
 ## 3. Vector SVG Tables, Custom Fonts & Export
 
-- **SVG Table on any `Canvas` / `Figure`**:
-  `canvas.addTable(data, x=20, y=20, width=560, *, lines="booktabs", formats={...}, caption="...", bold_rows=[-1])`
+- **SVG Table on any `Canvas` / `Figure` (note: `(x, y)` is centered by default!)**:
+  ```python
+  # Default anchor="middle", baseline="middle" centers the table at (x, y):
+  canvas.addTable(data, x=canvas.width / 2, y=canvas.height / 2, width=560,
+                  lines="booktabs", formats={...}, caption="...", bold_rows=[-1])
+  # Or pass anchor="start", baseline="hanging" when (x, y) is the top-left corner:
+  canvas.addTable(data, x=20, y=20, width=560, anchor="start", baseline="hanging", lines="booktabs")
+  ```
 - **Embed a `.ttf` / `.otf` / `.woff` font** (measured accurately in Python and bundled inline as base64 WOFF):
   Pass `font="path/to/Inter-Regular.ttf"` or `font={"regular": "Inter-Regular.ttf", "bold": "Inter-Bold.ttf"}` directly to `HtmlReport`, `Presentation`, `DataFramePlots`, `Plot`, or `Figure` (or register globally via `register_font("Inter", regular=..., bold=...)`).
 - **Save & Export (and Offline KaTeX vs `pdflatex`)**:

@@ -13,11 +13,15 @@ from svgflow import Flow, FlowStyle
 
 # Themes: "default", "ocean", "forest", "sunset", "slate", "lavender", "minimal",
 #         "rose", "nord", "earth", "solarized", "midnight", "carbon", "dracula"
+# FlowStyle overrides: text_size=13, edge_text_size=11.5, edge_thickness=2, stub=20,
+#                      corner_radius=6, label_gap=0.4, arrow_style="stealth"|"triangle"|"open"|"curved",
+#                      arrow_size=1, self_loop_size=100, outer_pad=12, max_node_width="auto", edge_halo=True
 # Omit height/width (Flow()) for automatic tight sizing, or pass explicit (height, width)
 # — auto_bounds=True automatically expands/shifts bounds if loops or labels overflow!
 f = Flow(style=FlowStyle.theme("ocean"), background="white")
 
-# 1D horizontal pipeline (auto-sizes boxes uniformly & reserves arrow/edge-label gaps):
+# 1D horizontal pipeline (auto-sizes boxes uniformly & reserves arrow/edge-label gaps;
+# pass gap=60 or gap=[40, 80, 40] in px to override inter-node spacing manually; same on addColumn):
 ids = f.addRow(
     [
         "Ingest ERP",
@@ -27,30 +31,35 @@ ids = f.addRow(
     ],
     edge_labels=["raw", "PMF", "s, S"],
     pad=24,
+    gap=None,  # None = auto spacing; float (px) or list[float] (len - 1) overrides corridor gaps
 )
 # Obstacle-aware feedback loop (auto-detours below intermediate boxes with zero waypoints!):
 f.addElbowEdge("Publish", "Ingest ERP", label="nightly recalibration")
 ```
 
-### Branching DAGs with `addGrid` (Zero Pixel Math)
-Use `None` for empty grid cells and connect nodes via `(u, v[, label])` tuples:
+### Branching & Mixed-Shape DAGs with `addGrid` (Zero Pixel Math)
+Use `None` for empty grid cells, dict node specs (`{"id": ..., "label": ..., "shape": ..., "color": ..., "border": ...}`) to mix shapes/colors per cell, `uniform_size=False` when mixing compact circles/diamonds with large boxes, and `connect=False` + `addElbowEdge(...)` when styling individual branches (`dashed`, `color`, loops). Pass `gap=70` or `col_gap=80, row_gap=55` (or per-corridor lists like `col_gap=[50, 110]`) to tune grid spacing manually:
 ```python
-dag = Flow(300, 780, style=FlowStyle.theme("slate"), background="white")
+dag = Flow(style=FlowStyle.theme("slate"), background="white")
 dag.addGrid(
     [
-        [None,                 ("dem", "Fit Demand"),    None],
-        [("ing", "Ingest"),    None,                     ("pol", "Compute Policy")],
-        [None,                 ("lt", "Fit Lead Time"),  None],
+        [None,                                                   ("dem", "Fit Demand"),                               None],
+        [{"id": "ing", "label": "Ingest", "shape": "stadium"},   {"id": "ok", "label": "Drift OK?", "shape": "diamond"}, ("pol", "Compute Policy")],
+        [None,                                                   {"id": "lt", "label": "Lead Time", "shape": "parallelogram"}, None],
     ],
-    connect=[
-        ("ing", "dem"),
-        ("ing", "lt"),
-        ("dem", "pol", "PMF"),
-        ("lt", "pol", "LT dist"),
-    ],
-    elbow=False,  # True routes orthogonal right-angle edges
+    uniform_size=False,
+    col_gap=None,  # None = auto; float (px) or [g0, g1, ...] overrides horizontal column gaps
+    row_gap=None,  # None = auto; float (px) or [g0, g1, ...] overrides vertical row gaps
+    connect=False,
 )
+dag.addElbowEdge("ing", "dem", label="orders")
+dag.addElbowEdge("ing", "lt", label="ASN")
+dag.addElbowEdge("dem", "ok", label="PMF")
+dag.addElbowEdge("ok", "pol", label="Yes")
+dag.addElbowEdge("ok", "dem", label="No: refit", color="#dc2626", dashed=True)
+dag.addElbowEdge("lt", "pol", label="LT dist")
 ```
+*(Sub-region composition note: `addRow(..., y=..., x_range=(x0, x1))`, `addColumn(..., x=..., y_range=(y0, y1))`, and `addGrid(..., x_range=..., y_range=...)` also accept pixel sub-region bounds when placing multiple separate sub-layouts onto one shared `Flow` canvas; for normal single-layout spacing control, use `gap` / `col_gap` / `row_gap` instead.)*
 
 ### Manual Node Placement & Orthogonal / Loop Edges
 When custom geometry is needed (remember: `Flow(height, width)`, node `(x, y)` is the **center**):
@@ -63,12 +72,13 @@ When custom geometry is needed (remember: `Flow(height, width)`, node `(x, y)` i
     - `("ellipse", "auto", "auto")` or `("ellipse", rx, ry)`
     - `("parallelogram", "auto", "auto", 60)` or `("parallelogram", diag1, diag2, angle_deg)`
 - **Inline KaTeX math in `Flow`**: Write `$...$` (or `\(...\)`) directly inside node labels and edge labels (e.g. `"Posterior Update\n$p(\\theta \\mid D) \\propto L(D \\mid \\theta)\\pi(\\theta)$"`). Python uses exact vendored KaTeX glyph & relation/operator metrics to size boxes and wrap lines tightly; `HtmlReport` and `Presentation` (`math=True`) upgrade them to crisp offline KaTeX automatically while standalone `.toSvg()` / `.save()` / `.export()` remain pure vector `<text>`.
-- `f.addEdge(u, v, label=None, curvature=0, dashed=False, directed=True, *, tooltip=None)`
-  - `curvature > 0` bends horizontal edges upward / vertical edges right (`0` = straight). Bidirectional/parallel edges between `{u, v}` automatically flip/offset colliding curvatures into symmetric lenses and slide labels collision-free.
-- `f.addElbowEdge(u, v, from_port=None, to_port=None, waypoints=None, label=None, stub=None, directed=True, *, tooltip=None)`
+- `f.addEdge(u, v, label=None, curvature=0, dashed=False, directed=True, *, arrow_style=None, tooltip=None)`
+  - `curvature > 0` bends horizontal edges upward / vertical edges right (`0` = straight). `directed`: `False` | `True` (`"end"`) | `"start"` | `"both"`. Bidirectional/parallel edges between `{u, v}` automatically flip/offset colliding curvatures into symmetric lenses and slide labels collision-free.
+- `f.addElbowEdge(u, v, from_port=None, to_port=None, waypoints=None, label=None, label_segment="longest", stub=None, corner_radius=None, directed=True, *, arrow_style=None, tooltip=None)`
   - `from_port` / `to_port`: `None` (automatic obstacle-aware selection) or `"N"` | `"S"` | `"E"` | `"W"` (note: `directed` defaults to `True` on `addElbowEdge`, `False` on `addEdge`!).
-  - Automatically aligns attachment coordinates across overlapping opposing faces for straight 2-point arrows, spreads multiple edges sharing semicircular/circular/flat faces without trunk overlap, detours around intervening obstacles on a Hanan grid, and places/wraps edge labels collision-free.
+  - Automatically aligns attachment coordinates across overlapping opposing faces for straight 2-point arrows, spreads multiple edges sharing semicircular/circular/slanted/flat faces without trunk overlap, detours around intervening obstacles on a Hanan grid, and places/wraps edge labels collision-free. Pass `label_segment=0` (or segment index) or `waypoints=[(x1, y1), ...]` to override manually.
 - `f.addSelfEdge(node, theta1=60, theta2=120, curvature=None, label="retry", directed=True, *, port=None)` (`port="N" | "S" | "E" | "W"` centers the self-loop automatically on that cardinal face, including skewed parallelograms and wide boxes)
+- `with f.batch():` — optional single-pass routing context for large custom graphs or arbitrary declaration order (inside `batch()`, `addElbowEdge` may even be called before `addNode`; outside `batch()`, adding a late `addNode` also automatically re-routes earlier elbow edges around it).
 
 ---
 

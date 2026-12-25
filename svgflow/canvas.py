@@ -7,6 +7,8 @@
 from __future__ import annotations
 
 import base64
+from bisect import bisect_left, bisect_right
+import contextlib
 import heapq
 import math
 import os
@@ -43,7 +45,7 @@ from .tables import (
     render_svg_table,
     resolve_table_style,
 )
-from typing import Any, Iterable, Literal, Mapping, Sequence, TypeAlias
+from typing import Any, Iterable, Iterator, Literal, Mapping, Sequence, TypeAlias
 from .text_metrics import (
     BOLD,
     BOLD_ITALIC,
@@ -8453,6 +8455,25 @@ class Flow(Canvas):
         self._static_label_boxes: list[tuple[float, float, float, float]] = []
         self._pair_edge_curvatures: dict[tuple[str, str], list[tuple[str, str, float]]] = {}
         self._elbow_records: list[dict[str, Any]] = []
+        self._batch_depth: int = 0
+
+    @contextlib.contextmanager
+    def batch(self) -> Iterator["Flow"]:
+        """Defer elbow routing and label placement until the ``with flow.batch():`` block exits.
+
+        Inside a batch block, nodes and edges may be added in any order (including
+        calling :meth:`addElbowEdge` before :meth:`addNode`), and routing + label
+        placement execute in a single pass when the outermost batch exits.
+        """
+        self._batch_depth += 1
+        try:
+            yield self
+        except BaseException:
+            self._batch_depth = max(0, self._batch_depth - 1)
+            raise
+        self._batch_depth = max(0, self._batch_depth - 1)
+        if self._batch_depth == 0 and self._elbow_records:
+            self._rebuildAllElbows()
 
     def _defaultEdgeTextSize(self) -> float:
         """Return the effective default edge-label font size from :attr:`style`."""
@@ -9057,6 +9078,8 @@ class Flow(Canvas):
         accent = border if (border and border != 'none') else color
         self._wrapFlowTooltip(start_idx, tooltip, default_header=label, latex_header=latex, accent_color=accent)
         self._recordStaticBounds(bx0, by0, bx1, by1)
+        if self._elbow_records and self._batch_depth == 0:
+            self._rebuildAllElbows()
 
     def _nodeBBox(self, node_id: str, pad: float = 0.0) -> tuple[float, float, float, float]:
         """Return ``(x0, y0, x1, y1)`` bounding box of ``node_id`` expanded by ``pad``."""
@@ -9285,6 +9308,8 @@ class Flow(Canvas):
             hit_el = f'<path d="M{a1:.2f} {b1:.2f} Q{cx:.2f} {cy:.2f} {a2:.2f} {b2:.2f}" stroke="#000000" stroke-opacity="0" stroke-width="{hit_w:.1f}" fill="none"/>'
         self._wrapFlowTooltip(start_idx, tooltip, default_header=label, latex_header=latex, accent_color=color, hit_element=hit_el)
         self._recordStaticBounds(bx0, by0, bx1, by1)
+        if self._elbow_records and self._batch_depth == 0:
+            self._syncElbowMarkupAndLabels()
 
     def addSelfEdge(self, node: str, theta1: Number = 60, theta2: Number = 120, curvature: Number | None = None, label: Any | None = None, color: Color | None = None, thickness: Number | None = None, dashed: bool = False, directed: Directed | None = None, opacity: Number = 1, text_color: Color | None = None, text_size: Number | None = None, text_style: str | None = None, arrow_size: Number | None = None, latex: bool = False, *, port: Port | None = None, arrow_style: ArrowStyle | None = None, tooltip: str | tuple[str | None, str] | None = None) -> None:
         """Add a self-loop leaving ``node`` at angle ``theta1`` and returning at ``theta2`` (or centered on ``port='N'|'S'|'E'|'W'``)."""
@@ -9405,8 +9430,8 @@ class Flow(Canvas):
         hit_el = f'<path d="M{p1[0]:.2f} {p1[1]:.2f} C{c1[0]:.2f} {c1[1]:.2f} {c2[0]:.2f} {c2[1]:.2f} {p2[0]:.2f} {p2[1]:.2f}" stroke="#000000" stroke-opacity="0" stroke-width="{hit_w:.1f}" fill="none"/>'
         self._wrapFlowTooltip(start_idx, tooltip, default_header=label, latex_header=latex, accent_color=color, hit_element=hit_el)
         self._recordStaticBounds(bx0, by0, bx1, by1)
-        if self._elbow_records:
-            self._refreshElbowLabelsAndBounds()
+        if self._elbow_records and self._batch_depth == 0:
+            self._syncElbowMarkupAndLabels()
 
     # ------------------------------------------------------------------ #
     # Elbow (orthogonal) edges — obstacle-aware routing & port spreading
@@ -9806,14 +9831,20 @@ class Flow(Canvas):
         best_cost = float("inf")
         for idx_c, (fp, tp) in enumerate(dedup_cands):
             pa, pb = self.getPort(node1, fp), self.getPort(node2, tp)  # type: ignore[arg-type]
+            min_len = abs(float(pb[0]) - float(pa[0])) + abs(float(pb[1]) - float(pa[1]))
+            tight_pen = 350.0 if (same_row_backward_tight and (fp, tp) == (f0, t0)) else 0.0
+            base_lb = tight_pen + 0.35 * min_len + 22.0 * idx_c
+            if base_lb >= best_cost:
+                continue
             prior_trunks, shared_faces = self._priorSegmentsForPortPair(node1, fp, node2, tp, exclude_idx)
+            if base_lb + 55.0 * shared_faces >= best_cost:
+                continue
             pts = self._routeWithObstacles(node1, pa, fp, node2, pb, tp, stub, prior_trunks)
             hits_node = self._routeHitsObstacles(pts, node1, node2, clearance * 0.7, ())
             hits_prior = self._routeHitsObstacles(pts, node1, node2, clearance * 0.4, prior_trunks)
             crossings = self._countRouteCrossings(pts, prior_trunks)
             plen = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts[:-1], pts[1:]))
             bends = max(0, len(pts) - 2)
-            tight_pen = 350.0 if (same_row_backward_tight and (fp, tp) == (f0, t0)) else 0.0
             cost = (
                 (1e6 if hits_node else 0.0)
                 + (800.0 if hits_prior else 0.0)
@@ -9951,94 +9982,207 @@ class Flow(Canvas):
             goal_dir = 0 if d2[0] != 0 else 1
             soft_tol = max(10.0, 0.7 * chan_step)
             hard_tol = 4.8
-            prior_h: list[tuple[float, float, float]] = []
-            prior_v: list[tuple[float, float, float]] = []
+            nx = len(xs)
+            ny = len(ys)
+
+            # Precompute elementary Hanan-grid edge costs (-1.0 = blocked, >= 0 = step_len + ov_pen)
+            # in O(|obstacles| + |prior_segs|) via binary search instead of O(|V| * |obstacles|) inner-loop tests.
+            dx_steps = [xs[i + 1] - xs[i] for i in range(nx - 1)]
+            dy_steps = [ys[j + 1] - ys[j] for j in range(ny - 1)]
+            h_cost = [list(dx_steps) for _ in range(ny)]
+            v_cost = [list(dy_steps) for _ in range(nx)]
+
+            all_obs = [box for _, box in obs_boxes]
+            if stub1_guard is not None:
+                all_obs.append(stub1_guard)
+            if stub2_guard is not None:
+                all_obs.append(stub2_guard)
+
+            for rx0, ry0, rx1, ry1 in all_obs:
+                bx0, by0, bx1, by1 = rx0 + 1e-5, ry0 + 1e-5, rx1 - 1e-5, ry1 - 1e-5
+                if bx0 >= bx1 or by0 >= by1:
+                    continue
+                if nx > 1:
+                    jh_lo = bisect_right(ys, by0)
+                    jh_hi = bisect_left(ys, by1)
+                    if jh_lo < jh_hi:
+                        ih_lo = max(0, bisect_right(xs, bx0) - 1)
+                        ih_hi = min(nx - 1, bisect_left(xs, bx1))
+                        if ih_lo < ih_hi:
+                            for j_idx in range(jh_lo, jh_hi):
+                                row_h = h_cost[j_idx]
+                                for i_idx in range(ih_lo, ih_hi):
+                                    row_h[i_idx] = -1.0
+                if ny > 1:
+                    iv_lo = bisect_right(xs, bx0)
+                    iv_hi = bisect_left(xs, bx1)
+                    if iv_lo < iv_hi:
+                        jv_lo = max(0, bisect_right(ys, by0) - 1)
+                        jv_hi = min(ny - 1, bisect_left(ys, by1))
+                        if jv_lo < jv_hi:
+                            for i_idx in range(iv_lo, iv_hi):
+                                col_v = v_cost[i_idx]
+                                for j_idx in range(jv_lo, jv_hi):
+                                    col_v[j_idx] = -1.0
+
             for qa, qb in prior_segs:
                 qax, qay = float(qa[0]), float(qa[1])
                 qbx, qby = float(qb[0]), float(qb[1])
                 if abs(qay - qby) < 1e-5:
-                    prior_h.append((0.5 * (qay + qby), min(qax, qbx), max(qax, qbx)))
+                    if nx <= 1:
+                        continue
+                    qy = 0.5 * (qay + qby)
+                    qx0, qx1 = (qax, qbx) if qax <= qbx else (qbx, qax)
+                    if qx1 - qx0 <= 1.0:
+                        continue
+                    jh_lo = bisect_right(ys, qy - soft_tol)
+                    jh_hi = bisect_left(ys, qy + soft_tol)
+                    if jh_lo >= jh_hi:
+                        continue
+                    ih_lo = max(0, bisect_right(xs, qx0 + 1.0) - 1)
+                    ih_hi = min(nx - 1, bisect_left(xs, qx1 - 1.0))
+                    if ih_lo >= ih_hi:
+                        continue
+                    for j_idx in range(jh_lo, jh_hi):
+                        sep = abs(ys[j_idx] - qy)
+                        if sep >= soft_tol:
+                            continue
+                        is_hard = sep < hard_tol
+                        row_h = h_cost[j_idx]
+                        for i_idx in range(ih_lo, ih_hi):
+                            if row_h[i_idx] < 0.0:
+                                continue
+                            x_a = xs[i_idx]
+                            x_b = xs[i_idx + 1]
+                            ov = (x_b if x_b < qx1 else qx1) - (x_a if x_a > qx0 else qx0)
+                            if ov > 1.0:
+                                row_h[i_idx] += (4500.0 + 4.0 * ov) if is_hard else (75.0 + 1.5 * ov)
                 elif abs(qax - qbx) < 1e-5:
-                    prior_v.append((0.5 * (qax + qbx), min(qay, qby), max(qay, qby)))
+                    if ny <= 1:
+                        continue
+                    qx = 0.5 * (qax + qbx)
+                    qy0, qy1 = (qay, qby) if qay <= qby else (qby, qay)
+                    if qy1 - qy0 <= 1.0:
+                        continue
+                    iv_lo = bisect_right(xs, qx - soft_tol)
+                    iv_hi = bisect_left(xs, qx + soft_tol)
+                    if iv_lo >= iv_hi:
+                        continue
+                    jv_lo = max(0, bisect_right(ys, qy0 + 1.0) - 1)
+                    jv_hi = min(ny - 1, bisect_left(ys, qy1 - 1.0))
+                    if jv_lo >= jv_hi:
+                        continue
+                    for i_idx in range(iv_lo, iv_hi):
+                        sep = abs(xs[i_idx] - qx)
+                        if sep >= soft_tol:
+                            continue
+                        is_hard = sep < hard_tol
+                        col_v = v_cost[i_idx]
+                        for j_idx in range(jv_lo, jv_hi):
+                            if col_v[j_idx] < 0.0:
+                                continue
+                            y_a = ys[j_idx]
+                            y_b = ys[j_idx + 1]
+                            ov = (y_b if y_b < qy1 else qy1) - (y_a if y_a > qy0 else qy0)
+                            if ov > 1.0:
+                                col_v[j_idx] += (4500.0 + 4.0 * ov) if is_hard else (75.0 + 1.5 * ov)
 
-            # Dijkstra over (ix, iy, dir) where dir in {0: horiz, 1: vert}.
-            dist: dict[tuple[int, int, int], float] = {}
-            parent: dict[tuple[int, int, int], tuple[int, int, int] | None] = {}
-            pq: list[tuple[float, int, int, int]] = []
-            start_state = (ix_start, iy_start, init_dir)
-            dist[start_state] = 0.0
-            parent[start_state] = None
-            heapq.heappush(pq, (0.0, ix_start, iy_start, init_dir))
-            goal_state: tuple[int, int, int] | None = None
+            # Flat-state Dijkstra over state = (ix * ny + iy) * 2 + dir (0 = horiz, 1 = vert).
+            ny2 = ny * 2
+            n_states = nx * ny2
+            inf_v = float("inf")
+            dist_arr = [inf_v] * n_states
+            parent_arr = [-1] * n_states
+            start_state = ix_start * ny2 + iy_start * 2 + init_dir
+            goal_base = ix_goal * ny2 + iy_goal * 2
+            dist_arr[start_state] = 0.0
+            pq_f: list[tuple[float, int]] = [(0.0, start_state)]
+            goal_state_id = -1
+            d1x, d1y = d1[0], d1[1]
+            d2x, d2y = d2[0], d2[1]
+            heappop = heapq.heappop
+            heappush = heapq.heappush
 
-            while pq:
-                cost, cx_i, cy_i, c_dir = heapq.heappop(pq)
-                state = (cx_i, cy_i, c_dir)
-                if cost > dist.get(state, float("inf")) + 1e-6:
+            while pq_f:
+                cost, state = heappop(pq_f)
+                if cost > dist_arr[state] + 1e-6:
                     continue
-                if cx_i == ix_goal and cy_i == iy_goal:
-                    goal_state = state
+                if state == goal_base or state == goal_base + 1:
+                    goal_state_id = state
                     break
-                cur_pt = (xs[cx_i], ys[cy_i])
-                for nx_i, ny_i, n_dir in (
-                    (cx_i - 1, cy_i, 0),
-                    (cx_i + 1, cy_i, 0),
-                    (cx_i, cy_i - 1, 1),
-                    (cx_i, cy_i + 1, 1),
-                ):
-                    if not (0 <= nx_i < len(xs) and 0 <= ny_i < len(ys)):
-                        continue
-                    nxt_pt = (xs[nx_i], ys[ny_i])
-                    if (
-                        cx_i == ix_start
-                        and cy_i == iy_start
-                        and ((nxt_pt[0] - cur_pt[0]) * d1[0] + (nxt_pt[1] - cur_pt[1]) * d1[1]) < -1e-6
-                    ):
-                        continue
-                    if (
-                        nx_i == ix_goal
-                        and ny_i == iy_goal
-                        and ((nxt_pt[0] - cur_pt[0]) * d2[0] + (nxt_pt[1] - cur_pt[1]) * d2[1]) > 1e-6
-                    ):
-                        continue
-                    if _seg_blocked(cur_pt, nxt_pt, check_stubs=True):
-                        continue
-                    step_len = abs(nxt_pt[0] - cur_pt[0]) + abs(nxt_pt[1] - cur_pt[1])
-                    bend_pen = 60.0 if n_dir != c_dir else 0.0
-                    if nx_i == ix_goal and ny_i == iy_goal and n_dir != goal_dir:
-                        bend_pen += 60.0
-                    ov_pen = 0.0
-                    if n_dir == 0:
-                        sy_c = cur_pt[1]
-                        sx0, sx1 = (cur_pt[0], nxt_pt[0]) if cur_pt[0] <= nxt_pt[0] else (nxt_pt[0], cur_pt[0])
-                        for qy, qx0, qx1 in prior_h:
-                            sep = abs(sy_c - qy)
-                            if sep < soft_tol:
-                                ov = min(sx1, qx1) - max(sx0, qx0)
-                                if ov > 1.0:
-                                    ov_pen += (4500.0 + 4.0 * ov) if sep < hard_tol else (75.0 + 1.5 * ov)
-                    else:
-                        sx_c = cur_pt[0]
-                        sy0, sy1 = (cur_pt[1], nxt_pt[1]) if cur_pt[1] <= nxt_pt[1] else (nxt_pt[1], cur_pt[1])
-                        for qx, qy0, qy1 in prior_v:
-                            sep = abs(sx_c - qx)
-                            if sep < soft_tol:
-                                ov = min(sy1, qy1) - max(sy0, qy0)
-                                if ov > 1.0:
-                                    ov_pen += (4500.0 + 4.0 * ov) if sep < hard_tol else (75.0 + 1.5 * ov)
-                    ncost = cost + step_len + bend_pen + ov_pen
-                    nstate = (nx_i, ny_i, n_dir)
-                    if ncost + 1e-6 < dist.get(nstate, float("inf")):
-                        dist[nstate] = ncost
-                        parent[nstate] = state
-                        heapq.heappush(pq, (ncost, nx_i, ny_i, n_dir))
+                c_dir = state & 1
+                rem = state >> 1
+                cx_i = rem // ny
+                cy_i = rem - cx_i * ny
+                is_start = (cx_i == ix_start) and (cy_i == iy_start)
+                row_hc = h_cost[cy_i]
+                col_vc = v_cost[cx_i]
 
-            if goal_state is not None:
+                # 1) Step West: (cx_i - 1, cy_i, dir=0)
+                if cx_i > 0:
+                    ec = row_hc[cx_i - 1]
+                    if ec >= 0.0 and not (is_start and d1x > 0):
+                        nx_i = cx_i - 1
+                        is_goal = (nx_i == ix_goal) and (cy_i == iy_goal)
+                        if not (is_goal and d2x < 0):
+                            ncost = cost + ec + (60.0 if c_dir != 0 else 0.0) + (60.0 if (is_goal and goal_dir != 0) else 0.0)
+                            nstate = state - ny2 - c_dir
+                            if ncost + 1e-6 < dist_arr[nstate]:
+                                dist_arr[nstate] = ncost
+                                parent_arr[nstate] = state
+                                heappush(pq_f, (ncost, nstate))
+
+                # 2) Step East: (cx_i + 1, cy_i, dir=0)
+                if cx_i + 1 < nx:
+                    ec = row_hc[cx_i]
+                    if ec >= 0.0 and not (is_start and d1x < 0):
+                        nx_i = cx_i + 1
+                        is_goal = (nx_i == ix_goal) and (cy_i == iy_goal)
+                        if not (is_goal and d2x > 0):
+                            ncost = cost + ec + (60.0 if c_dir != 0 else 0.0) + (60.0 if (is_goal and goal_dir != 0) else 0.0)
+                            nstate = state + ny2 - c_dir
+                            if ncost + 1e-6 < dist_arr[nstate]:
+                                dist_arr[nstate] = ncost
+                                parent_arr[nstate] = state
+                                heappush(pq_f, (ncost, nstate))
+
+                # 3) Step North: (cx_i, cy_i - 1, dir=1)
+                if cy_i > 0:
+                    ec = col_vc[cy_i - 1]
+                    if ec >= 0.0 and not (is_start and d1y > 0):
+                        ny_i = cy_i - 1
+                        is_goal = (cx_i == ix_goal) and (ny_i == iy_goal)
+                        if not (is_goal and d2y < 0):
+                            ncost = cost + ec + (60.0 if c_dir != 1 else 0.0) + (60.0 if (is_goal and goal_dir != 1) else 0.0)
+                            nstate = state - 2 + (1 - c_dir)
+                            if ncost + 1e-6 < dist_arr[nstate]:
+                                dist_arr[nstate] = ncost
+                                parent_arr[nstate] = state
+                                heappush(pq_f, (ncost, nstate))
+
+                # 4) Step South: (cx_i, cy_i + 1, dir=1)
+                if cy_i + 1 < ny:
+                    ec = col_vc[cy_i]
+                    if ec >= 0.0 and not (is_start and d1y < 0):
+                        ny_i = cy_i + 1
+                        is_goal = (cx_i == ix_goal) and (ny_i == iy_goal)
+                        if not (is_goal and d2y > 0):
+                            ncost = cost + ec + (60.0 if c_dir != 1 else 0.0) + (60.0 if (is_goal and goal_dir != 1) else 0.0)
+                            nstate = state + 2 + (1 - c_dir)
+                            if ncost + 1e-6 < dist_arr[nstate]:
+                                dist_arr[nstate] = ncost
+                                parent_arr[nstate] = state
+                                heappush(pq_f, (ncost, nstate))
+
+            if goal_state_id >= 0:
                 chain: list[Point] = []
-                cur_s: tuple[int, int, int] | None = goal_state
-                while cur_s is not None:
-                    chain.append((xs[cur_s[0]], ys[cur_s[1]]))
-                    cur_s = parent[cur_s]
+                cur_sid = goal_state_id
+                while cur_sid >= 0:
+                    rem_s = cur_sid >> 1
+                    sx_i = rem_s // ny
+                    sy_i = rem_s - sx_i * ny
+                    chain.append((xs[sx_i], ys[sy_i]))
+                    cur_sid = parent_arr[cur_sid]
                 chain.reverse()
                 return self._erasePolylineLoops(self._simplifyPath([p1, *chain, p2]))
 
@@ -10653,28 +10797,29 @@ class Flow(Canvas):
         labels on the outward side of loops and bends. Waypoints (when non-empty)
         override automatic routing and are followed literally.
         """
-        self._requireNode(node1, node2)
         if node1 == node2:
             raise KeyError('can not add self edge using addElbowEdge - use addSelfEdge instead')
+        if from_port is not None and from_port.upper() not in self._PORT_ANGLES:
+            raise ValueError(f"invalid port {from_port!r}: supported ports are N, S, E, W")
+        if to_port is not None and to_port.upper() not in self._PORT_ANGLES:
+            raise ValueError(f"invalid port {to_port!r}: supported ports are N, S, E, W")
+        if self._batch_depth == 0:
+            self._requireNode(node1, node2)
+
         eff_directed: Directed = (True if self.style.directed is None else self.style.directed) if directed is None else directed
         color, thickness, text_color, text_size, arrow_size, arrow_style = self._edgeDefaults(color, thickness, text_color, text_size, arrow_size, arrow_style)
         stub = self.style.stub if stub is None else stub
         corner_radius = self.style.corner_radius if corner_radius is None else corner_radius
 
         wp_list = [(float(a), float(b)) for (a, b) in waypoints] if waypoints else []
-        if wp_list:
+        if self._batch_depth > 0:
+            f_port = (from_port or "E").upper()
+            t_port = (to_port or "W").upper()
+        elif wp_list:
             n1, n2 = self.nodes[node1], self.nodes[node2]
             f_port = (from_port or self._portFacing(n1['x'], n1['y'], *wp_list[0])).upper()
             t_port = (to_port or self._portFacing(n2['x'], n2['y'], *wp_list[-1])).upper()
-            if f_port not in self._PORT_ANGLES:
-                raise ValueError(f"invalid port {f_port!r}: supported ports are N, S, E, W")
-            if t_port not in self._PORT_ANGLES:
-                raise ValueError(f"invalid port {t_port!r}: supported ports are N, S, E, W")
         else:
-            if from_port is not None and from_port.upper() not in self._PORT_ANGLES:
-                raise ValueError(f"invalid port {from_port!r}: supported ports are N, S, E, W")
-            if to_port is not None and to_port.upper() not in self._PORT_ANGLES:
-                raise ValueError(f"invalid port {to_port!r}: supported ports are N, S, E, W")
             f_port, t_port = self._chooseElbowPorts(node1, node2, from_port, to_port, stub, label=label, text_size=text_size)
 
         rec_idx = len(self._elbow_records)
@@ -10682,6 +10827,8 @@ class Flow(Canvas):
             "idx": rec_idx,
             "node1": node1,
             "node2": node2,
+            "orig_from_port": from_port,
+            "orig_to_port": to_port,
             "from_port": f_port,
             "to_port": t_port,
             "auto_ports": not bool(wp_list),
@@ -10712,6 +10859,8 @@ class Flow(Canvas):
             },
         }
         self._elbow_records.append(rec)
+        if self._batch_depth > 0:
+            return rec["points"]
 
         slot_map = self._computePortSlots()
         # Pass 1: route polylines in sequential order (preserving shared-face port spreading and channel offsets).
@@ -10727,7 +10876,7 @@ class Flow(Canvas):
             cur_rec["to_slot"] = new_ts
             if need_reroute:
                 pts_r = self._computeElbowPoints(cur_rec, new_fs, new_ts, running_segs)
-                cur_rec["points"] = pts_r
+                cur_rec["points"][:] = pts_r
                 cur_rec["segments"] = list(zip(pts_r[:-1], pts_r[1:])) if len(pts_r) >= 2 else []
             running_segs.extend(cur_rec["segments"])
 
@@ -10735,7 +10884,14 @@ class Flow(Canvas):
             self._elbow_records.pop()
             return rec["points"]
 
-        # Pass 2: emit markup & place edge labels with full visibility of ALL routed segments & earlier labels.
+        self._syncElbowMarkupAndLabels()
+        return rec["points"]
+
+    def _syncElbowMarkupAndLabels(self) -> None:
+        """Emit or update SVG markup and collision-free labels for all elbow records, reusing unchanged entries."""
+        if not self._elbow_records:
+            self._syncFlowBounds()
+            return
         all_edge_segs: list[tuple[int, int, Point, Point]] = [
             (-1, s_i, sa, sb) for s_i, (sa, sb) in enumerate(self._static_edge_segs)
         ]
@@ -10744,67 +10900,133 @@ class Flow(Canvas):
             for s_i, (sa, sb) in enumerate(cur_rec["segments"]):
                 all_edge_segs.append((e_i, s_i, sa, sb))
 
+        n_nodes_now = len(self.nodes)
+        n_segs_now = len(all_edge_segs)
         running_label_boxes: list[tuple[float, float, float, float]] = list(self._static_label_boxes)
+        shift_delta = 0
+
         for cur_rec in self._elbow_records:
-            r_idx = int(cur_rec["idx"])
-            emitted_r, bounds_r, lbl_tb = self._emitElbowRecordMarkup(
-                cur_rec,
-                cur_rec["points"],
-                all_edge_segs=all_edge_segs,
-                prior_label_boxes=running_label_boxes,
-            )
+            if shift_delta != 0:
+                cur_rec["content_start"] = int(cur_rec["content_start"]) + shift_delta
+                cur_rec["content_end"] = int(cur_rec["content_end"]) + shift_delta
+
+            pts_cur = cur_rec["points"]
+            has_lbl = cur_rec["params"]["label"] is not None
+            can_reuse = False
+            if "cached_emitted" in cur_rec and cur_rec.get("cached_pts") == pts_cur:
+                if not has_lbl:
+                    can_reuse = True
+                elif (
+                    cur_rec.get("cached_n_nodes") == n_nodes_now
+                    and cur_rec.get("cached_prior_lbls") == running_label_boxes
+                ):
+                    prev_n_segs = int(cur_rec.get("cached_n_segs", 0))
+                    prev_tb = cur_rec.get("cached_lbl_tb")
+                    if (
+                        prev_tb is not None
+                        and n_segs_now >= prev_n_segs
+                        and cur_rec.get("cached_seg_head") == all_edge_segs[:prev_n_segs]
+                    ):
+                        e_idx = int(cur_rec["idx"])
+                        hit_new = any(
+                            (e_i != e_idx) and self._segHitsBox(qa, qb, prev_tb)
+                            for e_i, _, qa, qb in all_edge_segs[prev_n_segs:]
+                        )
+                        if not hit_new:
+                            can_reuse = True
+
+            if can_reuse:
+                emitted_r = cur_rec["cached_emitted"]
+                bounds_r = cur_rec["bounds"]
+                lbl_tb = cur_rec.get("cached_lbl_tb")
+            else:
+                prior_snap = list(running_label_boxes) if has_lbl else []
+                emitted_r, bounds_r, lbl_tb = self._emitElbowRecordMarkup(
+                    cur_rec,
+                    pts_cur,
+                    all_edge_segs=all_edge_segs,
+                    prior_label_boxes=running_label_boxes,
+                )
+                cur_rec["cached_emitted"] = emitted_r
+                cur_rec["cached_pts"] = list(pts_cur)
+                cur_rec["cached_lbl_tb"] = lbl_tb
+                if has_lbl:
+                    cur_rec["cached_n_nodes"] = n_nodes_now
+                    cur_rec["cached_prior_lbls"] = prior_snap
+                    cur_rec["cached_n_segs"] = n_segs_now
+                    cur_rec["cached_seg_head"] = list(all_edge_segs)
+
             if lbl_tb is not None:
                 running_label_boxes.append(lbl_tb)
             cur_rec["bounds"] = bounds_r
-            if r_idx == rec_idx:
-                cur_rec["content_start"] = len(self.contents)
-                self.contents.extend(emitted_r)
-                cur_rec["content_end"] = len(self.contents)
-            else:
-                c0, c1 = int(cur_rec["content_start"]), int(cur_rec["content_end"])
+
+            c0, c1 = int(cur_rec["content_start"]), int(cur_rec["content_end"])
+            if not can_reuse or (c1 - c0) != len(emitted_r):
                 delta = len(emitted_r) - (c1 - c0)
                 self.contents[c0:c1] = emitted_r
                 cur_rec["content_end"] = c0 + len(emitted_r)
-                if delta != 0:
-                    for later in self._elbow_records[r_idx + 1:]:
-                        if int(later["idx"]) != rec_idx:
-                            later["content_start"] += delta
-                            later["content_end"] += delta
+                shift_delta += delta
 
         self._syncFlowBounds()
-        return rec["points"]
 
-    def _refreshElbowLabelsAndBounds(self) -> None:
-        """Re-place elbow edge labels when later static/self edges add new label or curve obstacles."""
-        all_edge_segs: list[tuple[int, int, Point, Point]] = [
-            (-1, s_i, sa, sb) for s_i, (sa, sb) in enumerate(self._static_edge_segs)
-        ]
-        for cur_rec in self._elbow_records:
-            e_i = int(cur_rec["idx"])
-            for s_i, (sa, sb) in enumerate(cur_rec["segments"]):
-                all_edge_segs.append((e_i, s_i, sa, sb))
+    def _rebuildAllElbows(self) -> None:
+        """Recompute ports, shared slots, obstacle routes, and labels across all elbow edges."""
+        if not self._elbow_records:
+            self._syncFlowBounds()
+            return
+        all_records = list(self._elbow_records)
+        for r in all_records:
+            self._requireNode(r["node1"], r["node2"])
+        end_pos = len(self.contents)
+        for r in all_records:
+            r["points"].clear()
+            r["segments"] = []
+            r["from_slot"] = (0, 1)
+            r["to_slot"] = (0, 1)
+            if int(r["content_end"]) == int(r["content_start"]):
+                r["content_start"] = end_pos
+                r["content_end"] = end_pos
+            r.pop("cached_emitted", None)
 
-        running_label_boxes: list[tuple[float, float, float, float]] = list(self._static_label_boxes)
-        for cur_rec in self._elbow_records:
-            r_idx = int(cur_rec["idx"])
-            emitted_r, bounds_r, lbl_tb = self._emitElbowRecordMarkup(
-                cur_rec,
-                cur_rec["points"],
-                all_edge_segs=all_edge_segs,
-                prior_label_boxes=running_label_boxes,
-            )
-            if lbl_tb is not None:
-                running_label_boxes.append(lbl_tb)
-            cur_rec["bounds"] = bounds_r
-            c0, c1 = int(cur_rec["content_start"]), int(cur_rec["content_end"])
-            delta = len(emitted_r) - (c1 - c0)
-            self.contents[c0:c1] = emitted_r
-            cur_rec["content_end"] = c0 + len(emitted_r)
-            if delta != 0:
-                for later in self._elbow_records[r_idx + 1:]:
-                    later["content_start"] += delta
-                    later["content_end"] += delta
-        self._syncFlowBounds()
+        self._elbow_records = []
+        for idx_e, r in enumerate(all_records):
+            r["idx"] = idx_e
+            p = r["params"]
+            wp_list = p["waypoints"]
+            orig_fp, orig_tp = r.get("orig_from_port"), r.get("orig_to_port")
+            if wp_list:
+                n1, n2 = self.nodes[r["node1"]], self.nodes[r["node2"]]
+                r["from_port"] = (orig_fp or self._portFacing(n1["x"], n1["y"], *wp_list[0])).upper()
+                r["to_port"] = (orig_tp or self._portFacing(n2["x"], n2["y"], *wp_list[-1])).upper()
+            else:
+                r["from_port"], r["to_port"] = self._chooseElbowPorts(
+                    r["node1"],
+                    r["node2"],
+                    orig_fp,
+                    orig_tp,
+                    p["stub"],
+                    label=p["label"],
+                    text_size=p["text_size"],
+                )
+            self._elbow_records.append(r)
+            slot_map = self._computePortSlots()
+            running_segs: list[tuple[Point, Point]] = list(self._static_edge_segs)
+            for cur_rec in self._elbow_records:
+                c_idx = int(cur_rec["idx"])
+                new_fs = slot_map.get((c_idx, "from"), (0, 1))
+                new_ts = slot_map.get((c_idx, "to"), (0, 1))
+                need_reroute = (not cur_rec["points"]) or (
+                    cur_rec["auto_ports"] and (new_fs != cur_rec["from_slot"] or new_ts != cur_rec["to_slot"])
+                )
+                cur_rec["from_slot"] = new_fs
+                cur_rec["to_slot"] = new_ts
+                if need_reroute:
+                    pts_r = self._computeElbowPoints(cur_rec, new_fs, new_ts, running_segs)
+                    cur_rec["points"][:] = pts_r
+                    cur_rec["segments"] = list(zip(pts_r[:-1], pts_r[1:])) if len(pts_r) >= 2 else []
+                running_segs.extend(cur_rec["segments"])
+
+        self._syncElbowMarkupAndLabels()
 
     # ------------------------------------------------------------------ #
     # Automatic layout helpers (row, column, grid)
@@ -11098,6 +11320,34 @@ class Flow(Canvas):
         )
         return nid
 
+    @staticmethod
+    def _resolveFlowGaps(
+        spec: Number | Sequence[Number] | None,
+        count: int,
+        param_name: str,
+    ) -> list[float] | None:
+        """Normalize an optional scalar or per-corridor ``gap`` / ``col_gap`` / ``row_gap`` into ``count`` pixel values."""
+        if spec is None:
+            return None
+        if isinstance(spec, (int, float, np.number)) and not isinstance(spec, bool):
+            val = float(spec)
+            if not math.isfinite(val) or val < 0.0:
+                raise ValueError(f"{param_name} must be a non-negative finite number")
+            return [val] * count
+        if isinstance(spec, Sequence) and not isinstance(spec, (str, bytes)):
+            if len(spec) != count:
+                raise ValueError(f"{param_name} sequence must have {count} entries, got {len(spec)}")
+            out: list[float] = []
+            for item in spec:
+                if isinstance(item, bool) or not isinstance(item, (int, float, np.number)):
+                    raise TypeError(f"{param_name} entries must be finite non-negative numbers")
+                val = float(item)
+                if not math.isfinite(val) or val < 0.0:
+                    raise ValueError(f"{param_name} entries must be non-negative finite numbers")
+                out.append(val)
+            return out
+        raise TypeError(f"{param_name} must be a non-negative number, a sequence of {count} numbers, or None")
+
     def addRow(
         self,
         nodes: Sequence[Any],
@@ -11105,6 +11355,7 @@ class Flow(Canvas):
         y: Number | None = None,
         x_range: Point | None = None,
         pad: Number = 24,
+        gap: Number | Sequence[Number] | None = None,
         connect: bool = True,
         directed: Directed = True,
         elbow: bool = False,
@@ -11118,12 +11369,14 @@ class Flow(Canvas):
         text_size: Number | None = None,
         latex: bool = False,
     ) -> list[str]:
-        """Auto-size and place ``nodes`` horizontally with label- and arrow-aware gaps, returning node IDs."""
+        """Auto-size and place ``nodes`` horizontally with label- and arrow-aware gaps (or explicit ``gap`` px), returning node IDs."""
         items = list(nodes)
         if not items:
             return []
-        if edge_labels is not None and len(edge_labels) != max(len(items) - 1, 0):
+        n_gaps = max(len(items) - 1, 0)
+        if edge_labels is not None and len(edge_labels) != n_gaps:
             raise ValueError("edge_labels must have len(nodes) - 1 entries")
+        user_gaps = self._resolveFlowGaps(gap, n_gaps, "gap")
         shared = {
             k: v
             for k, v in {
@@ -11170,18 +11423,21 @@ class Flow(Canvas):
 
         final = _measure_with_wrap(None, False)
         p = float(pad)
-        for idx_g in range(len(min_gaps)):
-            sh_a, sh_b = final[idx_g][0].get("shape"), final[idx_g + 1][0].get("shape")
-            d_cnt = (1 if isinstance(sh_a, tuple) and sh_a and sh_a[0] == "diamond" else 0) + (
-                1 if isinstance(sh_b, tuple) and sh_b and sh_b[0] == "diamond" else 0
-            )
-            if d_cnt >= 2:
-                min_gaps[idx_g] = max(min_gaps[idx_g], 5.4 * eff_tsize)
-            elif d_cnt == 1:
-                min_gaps[idx_g] = max(min_gaps[idx_g], 4.2 * eff_tsize)
+        if user_gaps is not None:
+            min_gaps = list(user_gaps)
+        else:
+            for idx_g in range(len(min_gaps)):
+                sh_a, sh_b = final[idx_g][0].get("shape"), final[idx_g + 1][0].get("shape")
+                d_cnt = (1 if isinstance(sh_a, tuple) and sh_a and sh_a[0] == "diamond" else 0) + (
+                    1 if isinstance(sh_b, tuple) and sh_b and sh_b[0] == "diamond" else 0
+                )
+                if d_cnt >= 2:
+                    min_gaps[idx_g] = max(min_gaps[idx_g], 5.4 * eff_tsize)
+                elif d_cnt == 1:
+                    min_gaps[idx_g] = max(min_gaps[idx_g], 4.2 * eff_tsize)
 
         if x_range is None and self._auto_width:
-            nat_gaps = [max(mg, 3.5 * eff_tsize) for mg in min_gaps]
+            nat_gaps = list(min_gaps) if user_gaps is not None else [max(mg, 3.5 * eff_tsize) for mg in min_gaps]
             nat_w = round(sum(w for _, w, _ in final) + sum(nat_gaps) + 2.0 * p, 2)
             self._base_width = nat_w
             self.width = nat_w
@@ -11192,12 +11448,13 @@ class Flow(Canvas):
         req_span = sum(w for _, w, _ in final) + sum(min_gaps)
 
         if req_span > avail_span + 0.5 and len(items) >= 1:
-            # Try wrapping long node labels more compactly first before expanding canvas width.
-            per_node_budget = max(68.0, (avail_span - sum(min_gaps)) / len(items) - 2.2 * eff_tsize)
-            wrapped_try = _measure_with_wrap(per_node_budget, True)
-            if sum(w for _, w, _ in wrapped_try) < sum(w for _, w, _ in final) - 1.0:
-                final = wrapped_try
-                req_span = sum(w for _, w, _ in final) + sum(min_gaps)
+            if user_gaps is None:
+                # Try wrapping long node labels more compactly first before expanding canvas width.
+                per_node_budget = max(68.0, (avail_span - sum(min_gaps)) / len(items) - 2.2 * eff_tsize)
+                wrapped_try = _measure_with_wrap(per_node_budget, True)
+                if sum(w for _, w, _ in wrapped_try) < sum(w for _, w, _ in final) - 1.0:
+                    final = wrapped_try
+                    req_span = sum(w for _, w, _ in final) + sum(min_gaps)
             if req_span > avail_span + 0.5 and x_range is None and self.auto_bounds:
                 new_w = round(req_span + 2.0 * p, 2)
                 self._base_width = new_w
@@ -11216,20 +11473,21 @@ class Flow(Canvas):
         self._used_auto_layout = True
         cy = float((float(self.height) + lbl_headroom * 0.4) / 2.0 if y is None else y)
         if x_range is None and len(final) >= 2:
-            max_r_span = sum(w for _, w, _ in final) + sum(max(mg, 7.2 * eff_tsize) for mg in min_gaps)
+            cap_gaps = list(min_gaps) if user_gaps is not None else [max(mg, 7.2 * eff_tsize) for mg in min_gaps]
+            max_r_span = sum(w for _, w, _ in final) + sum(cap_gaps)
             if (x_hi - x_lo) > max_r_span + 1.0:
                 mid_x = 0.5 * (x_lo + x_hi)
                 x_lo, x_hi = mid_x - 0.5 * max_r_span, mid_x + 0.5 * max_r_span
         xs = self._distributeExtents([w for _, w, _ in final], x_lo, x_hi, min_gaps=min_gaps)
-        ids = [self._emitNodeFromDict(cfg, cx, cy) for (cfg, _, _), cx in zip(final, xs)]
-
-        if connect and len(ids) >= 2:
-            for idx, (u, v) in enumerate(zip(ids, ids[1:])):
-                elbl = edge_labels[idx] if edge_labels is not None else None
-                if elbow:
-                    self.addElbowEdge(u, v, label=elbl, directed=directed)
-                else:
-                    self.addEdge(u, v, label=elbl, directed=directed)
+        with self.batch():
+            ids = [self._emitNodeFromDict(cfg, cx, cy) for (cfg, _, _), cx in zip(final, xs)]
+            if connect and len(ids) >= 2:
+                for idx, (u, v) in enumerate(zip(ids, ids[1:])):
+                    elbl = edge_labels[idx] if edge_labels is not None else None
+                    if elbow:
+                        self.addElbowEdge(u, v, label=elbl, directed=directed)
+                    else:
+                        self.addEdge(u, v, label=elbl, directed=directed)
         return ids
 
     def addColumn(
@@ -11239,6 +11497,7 @@ class Flow(Canvas):
         x: Number | None = None,
         y_range: Point | None = None,
         pad: Number = 24,
+        gap: Number | Sequence[Number] | None = None,
         connect: bool = True,
         directed: Directed = True,
         elbow: bool = False,
@@ -11252,12 +11511,14 @@ class Flow(Canvas):
         text_size: Number | None = None,
         latex: bool = False,
     ) -> list[str]:
-        """Auto-size and place ``nodes`` vertically top-to-bottom with label- and arrow-aware gaps."""
+        """Auto-size and place ``nodes`` vertically top-to-bottom with label- and arrow-aware gaps (or explicit ``gap`` px)."""
         items = list(nodes)
         if not items:
             return []
-        if edge_labels is not None and len(edge_labels) != max(len(items) - 1, 0):
+        n_gaps = max(len(items) - 1, 0)
+        if edge_labels is not None and len(edge_labels) != n_gaps:
             raise ValueError("edge_labels must have len(nodes) - 1 entries")
+        user_gaps = self._resolveFlowGaps(gap, n_gaps, "gap")
         shared = {
             k: v
             for k, v in {
@@ -11302,15 +11563,18 @@ class Flow(Canvas):
                 cfg["shape"] = sh
             final = [(cfg, w, h) for cfg, _, w, h, _ in measured]
 
-        for idx_g in range(len(min_gaps)):
-            sh_a, sh_b = final[idx_g][0].get("shape"), final[idx_g + 1][0].get("shape")
-            d_cnt = (1 if isinstance(sh_a, tuple) and sh_a and sh_a[0] == "diamond" else 0) + (
-                1 if isinstance(sh_b, tuple) and sh_b and sh_b[0] == "diamond" else 0
-            )
-            if d_cnt >= 2:
-                min_gaps[idx_g] = max(min_gaps[idx_g], 4.4 * eff_tsize)
-            elif d_cnt == 1:
-                min_gaps[idx_g] = max(min_gaps[idx_g], 3.2 * eff_tsize)
+        if user_gaps is not None:
+            min_gaps = list(user_gaps)
+        else:
+            for idx_g in range(len(min_gaps)):
+                sh_a, sh_b = final[idx_g][0].get("shape"), final[idx_g + 1][0].get("shape")
+                d_cnt = (1 if isinstance(sh_a, tuple) and sh_a and sh_a[0] == "diamond" else 0) + (
+                    1 if isinstance(sh_b, tuple) and sh_b and sh_b[0] == "diamond" else 0
+                )
+                if d_cnt >= 2:
+                    min_gaps[idx_g] = max(min_gaps[idx_g], 4.4 * eff_tsize)
+                elif d_cnt == 1:
+                    min_gaps[idx_g] = max(min_gaps[idx_g], 3.2 * eff_tsize)
 
         p = float(pad)
         max_node_w = max((w for _, w, _ in final), default=80.0)
@@ -11322,7 +11586,7 @@ class Flow(Canvas):
             self._auto_width = False
 
         if y_range is None and self._auto_height:
-            nat_gaps = [max(mg, 2.2 * eff_tsize) for mg in min_gaps]
+            nat_gaps = list(min_gaps) if user_gaps is not None else [max(mg, 2.2 * eff_tsize) for mg in min_gaps]
             nat_h = round(sum(h for _, _, h in final) + sum(nat_gaps) + 2.0 * p, 2)
             self._base_height = nat_h
             self.height = nat_h
@@ -11339,20 +11603,21 @@ class Flow(Canvas):
         self._used_auto_layout = True
         cx = float(self.width / 2.0 if x is None else x)
         if y_range is None and len(final) >= 2:
-            max_c_span = sum(h for _, _, h in final) + sum(max(mg, 5.0 * eff_tsize) for mg in min_gaps)
+            cap_cgaps = list(min_gaps) if user_gaps is not None else [max(mg, 5.0 * eff_tsize) for mg in min_gaps]
+            max_c_span = sum(h for _, _, h in final) + sum(cap_cgaps)
             if (y_hi - y_lo) > max_c_span + 1.0:
                 mid_y = 0.5 * (y_lo + y_hi)
                 y_lo, y_hi = mid_y - 0.5 * max_c_span, mid_y + 0.5 * max_c_span
         ys = self._distributeExtents([h for _, _, h in final], y_lo, y_hi, min_gaps=min_gaps)
-        ids = [self._emitNodeFromDict(cfg, cx, cy) for (cfg, _, _), cy in zip(final, ys)]
-
-        if connect and len(ids) >= 2:
-            for idx, (u, v) in enumerate(zip(ids, ids[1:])):
-                elbl = edge_labels[idx] if edge_labels is not None else None
-                if elbow:
-                    self.addElbowEdge(u, v, label=elbl, directed=directed)
-                else:
-                    self.addEdge(u, v, label=elbl, directed=directed)
+        with self.batch():
+            ids = [self._emitNodeFromDict(cfg, cx, cy) for (cfg, _, _), cy in zip(final, ys)]
+            if connect and len(ids) >= 2:
+                for idx, (u, v) in enumerate(zip(ids, ids[1:])):
+                    elbl = edge_labels[idx] if edge_labels is not None else None
+                    if elbow:
+                        self.addElbowEdge(u, v, label=elbl, directed=directed)
+                    else:
+                        self.addEdge(u, v, label=elbl, directed=directed)
         return ids
 
     def addGrid(
@@ -11360,6 +11625,9 @@ class Flow(Canvas):
         grid: Sequence[Sequence[Any]],
         *,
         pad: Number = 24,
+        gap: Number | None = None,
+        col_gap: Number | Sequence[Number] | None = None,
+        row_gap: Number | Sequence[Number] | None = None,
         x_range: Point | None = None,
         y_range: Point | None = None,
         connect: Literal["rows", "cols"] | Sequence[tuple[Any, ...]] | bool | None = None,
@@ -11383,6 +11651,16 @@ class Flow(Canvas):
         for r in rows_list:
             if len(r) < ncols:
                 r.extend([None] * (ncols - len(r)))
+        user_cgaps = self._resolveFlowGaps(
+            gap if col_gap is None else col_gap,
+            max(ncols - 1, 0),
+            "col_gap" if col_gap is not None else "gap",
+        )
+        user_rgaps = self._resolveFlowGaps(
+            gap if row_gap is None else row_gap,
+            max(nrows - 1, 0),
+            "row_gap" if row_gap is not None else "gap",
+        )
 
         if connect not in (None, False, True, "rows", "cols") and not (
             isinstance(connect, Sequence) and not isinstance(connect, (str, bytes))
@@ -11521,15 +11799,20 @@ class Flow(Canvas):
             elif max_d_pair == 1:
                 col_min_gaps[cg] = max(col_min_gaps[cg], 5.5 * eff_tsize)
 
+        if user_cgaps is not None:
+            col_min_gaps = list(user_cgaps)
+        if user_rgaps is not None:
+            row_min_gaps = list(user_rgaps)
+
         if x_range is None and self._auto_width:
-            nat_cgaps = [max(g, 5.2 * eff_tsize) for g in col_min_gaps]
+            nat_cgaps = list(col_min_gaps) if user_cgaps is not None else [max(g, 5.2 * eff_tsize) for g in col_min_gaps]
             nat_w = round(sum(col_ws) + sum(nat_cgaps) + 2.0 * p, 2)
             self._base_width = nat_w
             self.width = nat_w
             self._auto_width = False
 
         if y_range is None and self._auto_height:
-            nat_rgaps = [max(g, 3.5 * eff_tsize) for g in row_min_gaps]
+            nat_rgaps = list(row_min_gaps) if user_rgaps is not None else [max(g, 3.5 * eff_tsize) for g in row_min_gaps]
             nat_h = round(sum(row_hs) + sum(nat_rgaps) + 2.0 * p, 2)
             self._base_height = nat_h
             self.height = nat_h
@@ -11540,11 +11823,12 @@ class Flow(Canvas):
 
         req_w_span = sum(col_ws) + sum(col_min_gaps)
         if req_w_span > (x_hi - x_lo) + 0.5 and ncols >= 1:
-            budget_w = max(68.0, ((x_hi - x_lo) - sum(col_min_gaps)) / ncols - 2.2 * eff_tsize)
-            fin_try, cw_try, rh_try = _measure_grid(budget_w, True)
-            if sum(cw_try) < sum(col_ws) - 1.0:
-                final, col_ws, row_hs = fin_try, cw_try, rh_try
-                req_w_span = sum(col_ws) + sum(col_min_gaps)
+            if user_cgaps is None:
+                budget_w = max(68.0, ((x_hi - x_lo) - sum(col_min_gaps)) / ncols - 2.2 * eff_tsize)
+                fin_try, cw_try, rh_try = _measure_grid(budget_w, True)
+                if sum(cw_try) < sum(col_ws) - 1.0:
+                    final, col_ws, row_hs = fin_try, cw_try, rh_try
+                    req_w_span = sum(col_ws) + sum(col_min_gaps)
             if req_w_span > (x_hi - x_lo) + 0.5 and x_range is None and self.auto_bounds:
                 new_w = round(req_w_span + 2.0 * p, 2)
                 self._base_width = new_w
@@ -11560,12 +11844,14 @@ class Flow(Canvas):
 
         self._used_auto_layout = True
         if x_range is None and ncols >= 2:
-            max_gx_span = sum(col_ws) + sum(max(g, 7.2 * eff_tsize) for g in col_min_gaps)
+            cap_gx = list(col_min_gaps) if user_cgaps is not None else [max(g, 7.2 * eff_tsize) for g in col_min_gaps]
+            max_gx_span = sum(col_ws) + sum(cap_gx)
             if (x_hi - x_lo) > max_gx_span + 1.0:
                 mid_gx = 0.5 * (x_lo + x_hi)
                 x_lo, x_hi = mid_gx - 0.5 * max_gx_span, mid_gx + 0.5 * max_gx_span
         if y_range is None and nrows >= 2:
-            max_gy_span = sum(row_hs) + sum(max(g, 5.4 * eff_tsize) for g in row_min_gaps)
+            cap_gy = list(row_min_gaps) if user_rgaps is not None else [max(g, 5.4 * eff_tsize) for g in row_min_gaps]
+            max_gy_span = sum(row_hs) + sum(cap_gy)
             if (y_hi - y_lo) > max_gy_span + 1.0:
                 mid_gy = 0.5 * (y_lo + y_hi)
                 y_lo, y_hi = mid_gy - 0.5 * max_gy_span, mid_gy + 0.5 * max_gy_span
@@ -11574,27 +11860,28 @@ class Flow(Canvas):
         row_ys = self._distributeExtents(row_hs, y_lo, y_hi, min_gaps=row_min_gaps)
 
         id_grid: list[list[str | None]] = [[None] * ncols for _ in range(nrows)]
-        for (r_idx, c_idx), (cfg, _, _) in zip(coords, final):
-            id_grid[r_idx][c_idx] = self._emitNodeFromDict(cfg, col_xs[c_idx], row_ys[r_idx])
+        with self.batch():
+            for (r_idx, c_idx), (cfg, _, _) in zip(coords, final):
+                id_grid[r_idx][c_idx] = self._emitNodeFromDict(cfg, col_xs[c_idx], row_ys[r_idx])
 
-        def link_pair(u: str, v: str, lbl: Any = None) -> None:
-            """Connect two grid nodes with either an elbow or straight edge."""
-            if elbow:
-                self.addElbowEdge(u, v, label=lbl, directed=directed)
-            else:
-                self.addEdge(u, v, label=lbl, directed=directed)
+            def link_pair(u: str, v: str, lbl: Any = None) -> None:
+                """Connect two grid nodes with either an elbow or straight edge."""
+                if elbow:
+                    self.addElbowEdge(u, v, label=lbl, directed=directed)
+                else:
+                    self.addEdge(u, v, label=lbl, directed=directed)
 
-        if connect == "rows" or connect is True:
-            for r_idx in range(nrows):
-                present = [nid for nid in id_grid[r_idx] if nid is not None]
-                for u, v in zip(present, present[1:]):
-                    link_pair(u, v)
-        elif connect == "cols":
-            for c_idx in range(ncols):
-                present = [id_grid[r_idx][c_idx] for r_idx in range(nrows) if id_grid[r_idx][c_idx] is not None]
-                for u, v in zip(present, present[1:]):
-                    link_pair(u, v)
-        elif explicit_edges:
-            for u_id, v_id, elbl in explicit_edges:
-                link_pair(u_id, v_id, elbl)
+            if connect == "rows" or connect is True:
+                for r_idx in range(nrows):
+                    present = [nid for nid in id_grid[r_idx] if nid is not None]
+                    for u, v in zip(present, present[1:]):
+                        link_pair(u, v)
+            elif connect == "cols":
+                for c_idx in range(ncols):
+                    present = [id_grid[r_idx][c_idx] for r_idx in range(nrows) if id_grid[r_idx][c_idx] is not None]
+                    for u, v in zip(present, present[1:]):
+                        link_pair(u, v)
+            elif explicit_edges:
+                for u_id, v_id, elbl in explicit_edges:
+                    link_pair(u_id, v_id, elbl)
         return id_grid

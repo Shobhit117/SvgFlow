@@ -333,6 +333,61 @@ class HtmlReportKatexTests(unittest.TestCase):
         self.assertNotIn('id="sf-katex-css"', html)
         self.assertNotIn('<span class="sf-math', json.dumps(_extract_payload(html)))
 
+    def test_katex_in_toc_tooltips_headers_tabs_and_dfp_controls(self):
+        from svgflow import DataFramePlots, Flow, Plot
+
+        # 1) Tooltip-only report: math appears ONLY inside a Plot/Flow tooltip, yet KaTeX + needed font subset bundle!
+        p_tip = Plot(240, 420, background="white")
+        p_tip.easyAxes(directed=False, grid=True)
+        p_tip.addScatterPlot([1.0, 2.0], [3.0, 5.0], tooltip=[r"Bound $\mathcal{O}(n^{-1/2})$", r"Budget $140K cap"])
+        rep_tip = HtmlReport("Tooltip Math Only")
+        rep_tip.addFigure(p_tip)
+        html_tip = rep_tip.toHtml(compress=False)
+        self.assertIn('id="sf-katex-css"', html_tip)
+        self.assertIn("KaTeX_Caligraphic", html_tip)
+
+        # When math=False, tooltip math does NOT bundle KaTeX:
+        rep_no = HtmlReport("Tooltip Math Disabled", math=False)
+        rep_no.addFigure(p_tip)
+        self.assertNotIn('id="sf-katex-css"', rep_no.toHtml(compress=False))
+
+        # 2) TOC, report title, footer, tab names, citation tooltips, and DataFramePlots control labels:
+        rep = HtmlReport(
+            r"$\mathcal{H}_\infty$ Robustness Report",
+            footer=r"Verified at $\alpha = 0.01$",
+            toc=True,
+            toc_title=r"Index ($\S$)",
+            numbering="section",
+        )
+        rep.addReference("k1", r"pac-Bayes bound $\mathbb{E}[\mathcal{R}(\theta)] \le \epsilon$.")
+        rep.addTab(name=r"1. Spectral ($\lambda_{\max}$)")
+        rep.addSection(r"Eigenvalue Decay ($\lambda_k \to 0$) {cite:k1}", label="sec:eig")
+        rep.addSubsection(r"Tail Quantile ($\mathrm{CVaR}_{0.99}$)")
+        dfp = DataFramePlots(
+            {"alpha": ["$10^{-3}$", "$10^{-2}$"], "x": [1, 1], "y": [2.0, 4.0]},
+            keys=["alpha"],
+            sliders=["alpha"],
+            x="x",
+            y="y",
+            labels={"alpha": r"Penalty $\alpha$"},
+        )
+        rep.addFigure(dfp, caption="Interactive slider with math.")
+        html = rep.toHtml(compress=False)
+        self.assertIn('id="sf-katex-css"', html)
+        self.assertIn("KaTeX_AMS", html)  # from \mathbb in citation tooltip!
+        self.assertRegex(html, r'<h1><span class="sf-math" data-sf-tex="\\mathcal\{H\}_\\infty">')
+        self.assertRegex(html, r'<footer>[^<]*<span class="sf-math" data-sf-tex="\\alpha = 0\.01">')
+        data = _extract_payload(html)
+        sec_blk = data["tabs"][0]["blocks"][0]
+        self.assertIn("toc_html", sec_blk)
+        self.assertIn('class="sf-math"', sec_blk["toc_html"])
+        self.assertNotIn("<a ", sec_blk["toc_html"])  # no nested <a> inside <a class="sf-toc-a">!
+        self.assertIn("plain_name", data["tabs"][0])
+        df_blk = next(b for b in data["tabs"][0]["blocks"] if b["type"] == "df_plots")
+        self.assertEqual(df_blk["keyLabels"], [r"Penalty $\alpha$"])
+        self.assertIn("keyPlainLabels", df_blk)
+        _ = Flow
+
 
 class PresentationKatexTests(unittest.TestCase):
     def test_presentation_without_math_stays_pure_svg_without_katex(self):
@@ -494,6 +549,33 @@ class PresentationKatexTests(unittest.TestCase):
         rep_html = HtmlReport("Sqrt Report").addEquation(r"\sqrt{x^2 + y^2}").toHtml(compress=False)
         self.assertNotIn(".sf-plot svg {", rep_html)
         self.assertIn(".sf-plot > svg, .sf-svg-stage > svg", rep_html)
+
+    def test_presentation_toc_slide_math_and_tooltip_only_katex(self):
+        from svgflow import Flow
+
+        # 1) Presentation TOC slide preserves KaTeX math in section titles without prematurely ellipsizing raw TeX:
+        deck = Presentation("Math TOC Deck", theme="ocean", numbering="section")
+        deck.addTocSlide("Outline")
+        deck.addSection(r"Minimax Convergence ($\mathbb{E}[\|\hat{\theta}_n - \theta^*\|_2^2]$)")
+        s = deck.addSlide(r"Rate ($\mathcal{O}(n^{-1})$)")
+        s.addBullets(["Plain bullet"])
+        html = deck.toHtml(compress=False)
+        self.assertIn("KaTeX_AMS", html)
+        data = _extract_payload(html)
+        toc_svg = data["slides"][0]["s"]
+        ET.fromstring(toc_svg)
+        self.assertIn("<foreignObject", toc_svg)
+        self.assertIn("theta", toc_svg)
+        self.assertIn("pt", data["slides"][1])
+
+        # 2) Tooltip-only Presentation still bundles KaTeX + required font family:
+        deck_tip = Presentation("Tooltip Deck")
+        f = Flow(180, 360)
+        f.addNode("a", 180, 90, label=" Plain Node", tooltip=r"Gain $\mathcal{G}(s) = 1 / (s + 1)$")
+        deck_tip.addSlide("Flow Tooltip", canvas=f)
+        html_tip = deck_tip.toHtml(compress=False)
+        self.assertIn('id="sf-katex-css"', html_tip)
+        self.assertIn("KaTeX_Caligraphic", html_tip)
 
 
 if __name__ == "__main__":

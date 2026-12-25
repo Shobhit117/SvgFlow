@@ -23,9 +23,13 @@ from .dataframe_plots import DataFramePlots
 from .external_figures import uniquify_svg_ids
 from .images import image_data_uri
 from .katex_bundle import (
+    approx_math_plain_text,
     build_katex_css,
+    collect_math_tex,
     format_html_segments,
+    has_math_tokens,
     load_katex_js,
+    scan_markup_math_and_tips,
     strip_outer_math_delimiters,
     upgrade_svg_math_text,
 )
@@ -193,6 +197,7 @@ main { padding: 18px 0 32px; }
 .sf-controls { display: flex; flex-wrap: wrap; gap: 15px 20px; align-items: flex-end; margin-bottom: 16px; }
 .sf-control { display: flex; flex-direction: column; gap: 5px; max-width: 100%; }
 .sf-control label { font-size: .8rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .03em; }
+.sf-toc-ttl .katex, .sf-toc-tab .katex, .sf-control label .katex { text-transform: none; letter-spacing: normal; }
 .sf-picker { display: flex; }
 .sf-picker select { font: inherit; padding: 6px 10px; min-width: 9rem; max-width: 22rem; border: 1px solid #cbd5e1; border-radius: 0; background: var(--card); color: var(--fg); }
 .sf-picker button { font: inherit; width: 2rem; border: 1px solid #cbd5e1; background: var(--card); color: var(--fg); cursor: pointer; }
@@ -343,8 +348,8 @@ _JS = r"""
   var tocOpen = document.getElementById("sf-toc-open");
   var views = [], tabButtons = [], active = 0, hashTimer = null;
   var tocCollapsed = false, tocLinks = [], spyRaf = 0;
-  if (tocTitleEl && DATA.tocTitle) tocTitleEl.textContent = DATA.tocTitle;
-  if (tocOpen && DATA.tocTitle) tocOpen.textContent = "\u2630 " + DATA.tocTitle;
+  if (tocTitleEl && DATA.tocTitle) SF.setRichText(tocTitleEl, DATA.tocTitle);
+  if (tocOpen && DATA.tocTitle) SF.setRichText(tocOpen, "\u2630 " + DATA.tocTitle);
 
   function el(tag, cls, text) {
     var e = document.createElement(tag);
@@ -413,10 +418,11 @@ _JS = r"""
     (spec.keys || []).slice(0, spec.dropdowns || 0).forEach(function (key, level) {
       var isSlider = sliderSet.has(key);
       var dispKey = (spec.keyLabels && spec.keyLabels[level]) || key;
+      var plainKey = (spec.keyPlainLabels && spec.keyPlainLabels[level]) || dispKey;
       var box = el("div", isSlider ? "sf-control sf-control-slider" : "sf-control"), id = idPrefix + "-" + level;
-      var label = el("label", null, dispKey); label.htmlFor = id;
+      var label = el("label"); label.htmlFor = id; SF.setRichText(label, dispKey);
       var prev = el("button", null, "\u2039"), next = el("button", null, "\u203a");
-      prev.type = next.type = "button"; prev.title = "Previous " + dispKey; next.title = "Next " + dispKey;
+      prev.type = next.type = "button"; prev.title = "Previous " + plainKey; next.title = "Next " + plainKey;
 
       if (isSlider) {
         var topRow = el("div", "sf-label-row"), valOut = el("output", "sf-val", "");
@@ -598,7 +604,7 @@ _JS = r"""
         w.input.max = String(Math.max(0, opts.length - 1));
         w.input.value = String(idx);
         w.input.disabled = opts.length <= 1;
-        w.val.textContent = opts.length ? view.sel[i] : "";
+        SF.setRichText(w.val, opts.length ? view.sel[i] : "");
         w.input.title = opts.length > 1 ? (opts[0] + " \u2026 " + opts[opts.length - 1] + " (" + opts.length + " values)") : (opts[0] || "");
       } else {
         w.input.replaceChildren.apply(w.input, opts.map(function (o) { return new Option(o, o); }));
@@ -607,7 +613,7 @@ _JS = r"""
     }
     view.sel.length = m;
     view.widgets.forEach(function (w, idx) {
-      if (w.kind === "slider") w.val.textContent = w.opts.length ? view.sel[idx] : "";
+      if (w.kind === "slider") SF.setRichText(w.val, w.opts.length ? view.sel[idx] : "");
       var curIdx = w.kind === "slider" ? (parseInt(w.input.value, 10) || 0) : w.input.selectedIndex;
       w.prev.disabled = curIdx <= 0;
       w.next.disabled = curIdx >= w.opts.length - 1;
@@ -680,7 +686,7 @@ _JS = r"""
     var out = [];
     (tab.blocks || []).forEach(function (blk) {
       if (blk.type === "section" && !blk.no_toc) {
-        out.push({ id: blk.id, level: blk.level || 1, num: blk.num || "", title: blk.title || "", tab: tIdx });
+        out.push({ id: blk.id, level: blk.level || 1, num: blk.num || "", title: blk.title || "", toc_html: blk.toc_html || "", tab: tIdx });
       }
     });
     return out;
@@ -715,13 +721,20 @@ _JS = r"""
     tocLinks = [];
     var showTabHdr = groups.length > 1;
     groups.forEach(function (g) {
-      if (showTabHdr && g.tabName) tocList.appendChild(el("div", "sf-toc-tab", g.tabName));
+      if (showTabHdr && g.tabName) {
+        var tHdr = el("div", "sf-toc-tab");
+        SF.setRichText(tHdr, g.tabName);
+        tocList.appendChild(tHdr);
+      }
       g.secs.forEach(function (s) {
         var a = el("a", "sf-toc-a sf-toc-l" + s.level);
         a.href = "#" + s.id;
         a.setAttribute("data-sf-tab", String(g.tabIdx));
         if (s.num) a.appendChild(el("span", "sf-toc-num", s.num));
-        a.appendChild(el("span", null, s.title));
+        var tSpan = document.createElement("span");
+        if (s.toc_html) tSpan.innerHTML = s.toc_html;
+        else tSpan.textContent = s.title;
+        a.appendChild(tSpan);
         a.addEventListener("click", function (e) {
           e.preventDefault();
           if (g.tabIdx !== active) activate(g.tabIdx);
@@ -733,6 +746,7 @@ _JS = r"""
         tocLinks.push({ id: s.id, tab: g.tabIdx, el: a });
       });
     });
+    SF.renderMath(tocList);
     tocAside.hidden = tocCollapsed;
     if (tocOpen) tocOpen.hidden = !tocCollapsed;
     updateScrollSpy();
@@ -805,7 +819,8 @@ _JS = r"""
   if (DATA.tabs.length > 1) {
     tabbar.hidden = false;
     DATA.tabs.forEach(function (tab, i) {
-      var b = el("button", null, tab.name);
+      var b = el("button");
+      SF.setRichText(b, tab.name);
       b.type = "button"; b.setAttribute("role", "tab"); b.setAttribute("aria-controls", "sf-view-" + i);
       b.addEventListener("click", function () { activate(i); });
       b.addEventListener("keydown", function (e) {
@@ -813,7 +828,7 @@ _JS = r"""
         if (d) { var j = (i + d + tabButtons.length) % tabButtons.length; activate(j); tabButtons[j].focus(); }
       });
       tabButtons.push(b); nav.appendChild(b);
-      tabJump.appendChild(new Option((i + 1) + ". " + tab.name, String(i)));
+      tabJump.appendChild(new Option((i + 1) + ". " + (tab.plain_name || tab.name), String(i)));
     });
     [[tabLeft, -1], [tabRight, 1]].forEach(function (pair) {
       pair[0].addEventListener("click", function () {
@@ -833,6 +848,8 @@ _JS = r"""
   // Restore a shared selection from the URL fragment (#tab=..&key=value..).
   var hdrEl = document.querySelector("header");
   if (hdrEl) SF.renderMath(hdrEl);
+  var ftrEl = document.querySelector("footer");
+  if (ftrEl) SF.renderMath(ftrEl);
   var params = new URLSearchParams(location.hash.slice(1)), start = 0;
   DATA.tabs.forEach(function (tab, i) { if (tab.name === params.get("tab")) start = i; });
   var startView = views[start];
@@ -1004,6 +1021,8 @@ svg [data-sf-leg-sw].sf-leg-off, svg [data-sf-fleg-sw].sf-leg-off { opacity: .25
 .sf-tip-inline { color: #f1f5f9; }
 .sf-tip-vi { font-weight: 600; color: #ffffff; }
 .sf-tip-line { color: #f1f5f9; }
+.sf-tooltip .katex { font-size: 1.05em; white-space: nowrap; }
+.sf-tooltip .sf-math-disp { display: block; text-align: center; margin: .25em 0; }
 
 /* Full-screen vector Lightbox with pan & zoom */
 .sf-lightbox {
@@ -1152,6 +1171,167 @@ _SHARED_JS = r"""
       }
     }
     fitBoxes(root);
+  }
+
+  // Currency-safe client-side math tokenizer & KaTeX DOM builder (for tooltips, TOC, tabs, controls & lightbox).
+  var DEF_CURR_RE = /^\$(?:\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?\s?(?:[KkMmBbTt]|[Bb]n|[Mm]n|[Tt]rn)\b)(?![\w$\\^_{])/;
+  var CURR_PROSE_RE = /^\d[\d,]*(?:\.\d+)?(?:[\/\-–—][A-Za-z]{2,}|[\s),.;:!?\/\-–—]+[A-Za-z]{2,})/;
+
+  function findUnescapedJs(s, sub, start) {
+    var pos = start, n = s.length;
+    while (pos < n) {
+      var idx = s.indexOf(sub, pos);
+      if (idx < 0) return -1;
+      var bs = 0, k = idx - 1;
+      while (k >= 0 && s.charAt(k) === "\\") { bs++; k--; }
+      if (bs % 2 === 0) return idx;
+      pos = idx + 1;
+    }
+    return -1;
+  }
+
+  function isValidDollarCloseJs(s, openIdx, closeIdx) {
+    var inner = s.slice(openIdx + 1, closeIdx);
+    if (!inner || /^\s/.test(inner) || /\s$/.test(inner)) return false;
+    var lastCh = inner.charAt(inner.length - 1);
+    if (lastCh === "(" || lastCh === "[" || lastCh === "{") return false;
+    if (inner.indexOf("\n\n") >= 0 || inner.indexOf("\r\n\r\n") >= 0) return false;
+    if (CURR_PROSE_RE.test(inner)) return false;
+    var afterIdx = closeIdx + 1;
+    if (afterIdx < s.length) {
+      var ac = s.charAt(afterIdx);
+      if (/[0-9A-Za-z$\\]/.test(ac)) return false;
+    }
+    return true;
+  }
+
+  function tokenizeMathJs(text) {
+    var s = text == null ? "" : String(text);
+    if (!s || (s.indexOf("$") < 0 && s.indexOf("\\(") < 0 && s.indexOf("\\[") < 0)) {
+      return { segs: [{ t: s, m: false, d: false }], hasMath: false };
+    }
+    var segs = [], buf = "", hasMath = false, i = 0, n = s.length;
+    function flush() { if (buf) { segs.push({ t: buf, m: false, d: false }); buf = ""; } }
+    while (i < n) {
+      var ch = s.charAt(i);
+      if (ch === "\\" && i + 1 < n) {
+        var nxt = s.charAt(i + 1);
+        if (nxt === "$") { buf += "$"; i += 2; continue; }
+        if (nxt === "(" || nxt === "[") {
+          var closeTok = nxt === "(" ? "\\)" : "\\]";
+          var endP = findUnescapedJs(s, closeTok, i + 2);
+          if (endP >= 0) {
+            var inP = s.slice(i + 2, endP).trim();
+            if (inP) {
+              flush();
+              segs.push({ t: inP, m: true, d: nxt === "[" });
+              hasMath = true;
+              i = endP + 2;
+              continue;
+            }
+          }
+        }
+      }
+      if (ch === "$") {
+        if (i + 1 < n && s.charAt(i + 1) === "$") {
+          var endD = findUnescapedJs(s, "$$", i + 2);
+          if (endD >= 0) {
+            var inD = s.slice(i + 2, endD).trim();
+            if (inD) {
+              flush();
+              segs.push({ t: inD, m: true, d: true });
+              hasMath = true;
+              i = endD + 2;
+              continue;
+            }
+          }
+          buf += "$$"; i += 2; continue;
+        }
+        var prevCh = i > 0 ? s.charAt(i - 1) : "";
+        if (!/[0-9A-Za-z]/.test(prevCh)) {
+          var mCurr = DEF_CURR_RE.exec(s.slice(i));
+          if (mCurr) { buf += mCurr[0]; i += mCurr[0].length; continue; }
+        }
+        var canOpen = i + 1 < n && !/\s/.test(s.charAt(i + 1)) && s.charAt(i + 1) !== "$" && !/[0-9A-Za-z]/.test(prevCh);
+        if (canOpen) {
+          var searchFrom = i + 2, matchedEnd = -1;
+          while (searchFrom < n) {
+            var cand = findUnescapedJs(s, "$", searchFrom);
+            if (cand < 0) break;
+            if (s.slice(i + 1, cand).indexOf("\n\n") >= 0) break;
+            if (isValidDollarCloseJs(s, i, cand)) { matchedEnd = cand; break; }
+            var bCand = cand > 0 ? s.charAt(cand - 1) : " ";
+            if (cand + 1 < n) {
+              var aCand = s.charAt(cand + 1);
+              if (/[0-9$]/.test(aCand) || ((/\s/.test(bCand) || "([{".indexOf(bCand) >= 0) && !/\s/.test(aCand))) break;
+            }
+            searchFrom = cand + 1;
+          }
+          if (matchedEnd >= 0) {
+            var inM = s.slice(i + 1, matchedEnd).trim();
+            if (inM) {
+              flush();
+              segs.push({ t: inM, m: true, d: false });
+              hasMath = true;
+              i = matchedEnd + 1;
+              continue;
+            }
+          }
+        }
+      }
+      buf += ch;
+      i++;
+    }
+    flush();
+    return { segs: segs, hasMath: hasMath };
+  }
+
+  function setRichText(node, text, targetDoc) {
+    if (!node) return;
+    var s = text == null ? "" : String(text);
+    var doc = targetDoc || node.ownerDocument || document;
+    if (!s || typeof window.katex === "undefined" || (s.indexOf("$") < 0 && s.indexOf("\\(") < 0 && s.indexOf("\\[") < 0)) {
+      node.textContent = s;
+      return;
+    }
+    var tok = tokenizeMathJs(s);
+    if (!tok.hasMath) {
+      node.textContent = tok.segs.map(function (g) { return g.t; }).join("");
+      return;
+    }
+    node.replaceChildren();
+    for (var i = 0; i < tok.segs.length; i++) {
+      var seg = tok.segs[i];
+      if (!seg.m) {
+        if (seg.t) node.appendChild(doc.createTextNode(seg.t));
+        continue;
+      }
+      var sp = doc.createElement("span");
+      sp.className = seg.d ? "sf-math sf-math-disp" : "sf-math";
+      try {
+        sp.innerHTML = window.katex.renderToString(seg.t, {
+          displayMode: seg.d,
+          output: "html",
+          throwOnError: false,
+          strict: "ignore"
+        });
+      } catch (err) {
+        sp.textContent = seg.d ? ("$$" + seg.t + "$$") : ("$" + seg.t + "$");
+      }
+      node.appendChild(sp);
+    }
+  }
+
+  function makeRichEl(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) setRichText(e, text);
+    return e;
+  }
+
+  function visualTipLen(s) {
+    if (!s) return 0;
+    return String(s).replace(/\\[A-Za-z]+/g, "M").replace(/[${}^_]/g, "").length;
   }
 
   // ---- Optional gzip+base64 SVG payloads (compress=True) -------------------
@@ -1455,7 +1635,7 @@ _SHARED_JS = r"""
     lbState.baseName = baseName || "figure";
     lbState.fullW = sz.w;
     lbState.fullH = sz.h;
-    lbTitle.textContent = title || "Figure";
+    setRichText(lbTitle, title || "Figure");
     lbCard.style.setProperty("--lb-w", String(sz.w));
     lbCard.style.setProperty("--lb-h", String(sz.h));
     lbCard.innerHTML = prefixLbIds(rawSvg);
@@ -1820,13 +2000,23 @@ _SHARED_JS = r"""
   }
 
   function splitTipKeyVal(line) {
-    var seps = [], depth = 0;
+    var seps = [], depth = 0, inDollar = false;
     for (var i = 0; i < line.length - 1; i++) {
       var ch = line.charAt(i);
-      if (ch === "(" || ch === "[") depth++;
-      else if ((ch === ")" || ch === "]") && depth > 0) depth--;
-      else if (depth === 0 && ch === ":" && line.charAt(i + 1) === " ") {
-        if (i > 0 && i + 2 < line.length) seps.push(i);
+      if (ch === "\\" && i + 1 < line.length) {
+        var nx = line.charAt(i + 1);
+        if (nx === "(" || nx === "[") { depth++; i++; continue; }
+        if ((nx === ")" || nx === "]") && depth > 0) { depth--; i++; continue; }
+        if (nx === "$") { i++; continue; }
+      }
+      if (ch === "$") {
+        inDollar = !inDollar;
+      } else if (!inDollar) {
+        if (ch === "(" || ch === "[" || ch === "{") depth++;
+        else if ((ch === ")" || ch === "]" || ch === "}") && depth > 0) depth--;
+        else if (depth === 0 && ch === ":" && line.charAt(i + 1) === " ") {
+          if (i > 0 && i + 2 < line.length) seps.push(i);
+        }
       }
     }
     if (!seps.length) return -1;
@@ -1839,17 +2029,18 @@ _SHARED_JS = r"""
     var sep = splitTipKeyVal(line);
     if (sep > 0) {
       var k = line.slice(0, sep), v = line.slice(sep + 2);
-      if (k.length <= 36 && v.length <= 28 && (k.length + v.length) <= 52) {
+      var kl = visualTipLen(k), vl = visualTipLen(v);
+      if (kl <= 36 && vl <= 28 && (kl + vl) <= 52) {
         var row = makeEl("div", cls || "sf-tip-row");
-        row.append(makeEl("span", "sf-tip-k", k), makeEl("span", "sf-tip-v", v));
+        row.append(makeRichEl("span", "sf-tip-k", k), makeRichEl("span", "sf-tip-v", v));
         parent.appendChild(row);
       } else {
         var inl = makeEl("div", cls || "sf-tip-inline");
-        inl.append(makeEl("span", "sf-tip-k", k + ": "), makeEl("span", "sf-tip-vi", v));
+        inl.append(makeRichEl("span", "sf-tip-k", k + ": "), makeRichEl("span", "sf-tip-vi", v));
         parent.appendChild(inl);
       }
     } else {
-      parent.appendChild(makeEl("div", cls || "sf-tip-line", line));
+      parent.appendChild(makeRichEl("div", cls || "sf-tip-line", line));
     }
   }
 
@@ -1864,7 +2055,8 @@ _SHARED_JS = r"""
       var sep0 = splitTipKeyVal(lines[0]);
       if (sep0 > 0) {
         var k0 = lines[0].slice(0, sep0), v0 = lines[0].slice(sep0 + 2);
-        if (k0.length <= 56 && (v0.length > 26 || (k0.length + v0.length) > 48 || (lines.length === 1 && v0.indexOf("=") >= 0))) {
+        var k0l = visualTipLen(k0), v0l = visualTipLen(v0);
+        if (k0l <= 56 && (v0l > 26 || (k0l + v0l) > 48 || (lines.length === 1 && v0.indexOf("=") >= 0))) {
           hdr = k0;
           lines = [v0].concat(lines.slice(1));
         }
@@ -1879,11 +2071,11 @@ _SHARED_JS = r"""
         dot.style.background = col;
         hRow.appendChild(dot);
       }
-      hRow.appendChild(makeEl("span", null, hdr));
+      hRow.appendChild(makeRichEl("span", null, hdr));
       tip.appendChild(hRow);
     }
     lines.forEach(function (line) {
-      if (isCite) tip.appendChild(makeEl("div", "sf-tip-line", line));
+      if (isCite) tip.appendChild(makeRichEl("div", "sf-tip-line", line));
       else appendKeyValOrLine(tip, line);
     });
     return true;
@@ -1905,7 +2097,7 @@ _SHARED_JS = r"""
     var first0 = parsed[0].lines[0];
     var sharedFirst = parsed.every(function (p) { return p.lines.length >= 2 && p.lines[0] === first0; });
     if (sharedFirst) {
-      tip.appendChild(makeEl("div", "sf-tip-hdr", first0));
+      tip.appendChild(makeRichEl("div", "sf-tip-hdr", first0));
       parsed.forEach(function (p) {
         var main = p.lines[1];
         var sep = splitTipKeyVal(main);
@@ -1915,11 +2107,11 @@ _SHARED_JS = r"""
         var left = makeEl("span", "sf-tip-sname");
         var dot = makeEl("span", "sf-tip-dot");
         dot.style.background = p.col;
-        left.append(dot, makeEl("span", null, sName));
-        row.append(left, makeEl("span", "sf-tip-v", sVal));
+        left.append(dot, makeRichEl("span", null, sName));
+        row.append(left, makeRichEl("span", "sf-tip-v", sVal));
         tip.appendChild(row);
         for (var r = 2; r < p.lines.length; r++) {
-          tip.appendChild(makeEl("div", "sf-tip-sub", p.lines[r]));
+          tip.appendChild(makeRichEl("div", "sf-tip-sub", p.lines[r]));
         }
       });
     } else {
@@ -1930,7 +2122,7 @@ _SHARED_JS = r"""
         dot.style.background = p.col;
         var rowText = p.lines.join(" \u00b7 ");
         if (p.hdr && rowText.indexOf(p.hdr) !== 0) rowText = p.hdr + ": " + rowText;
-        left.append(dot, makeEl("span", null, rowText));
+        left.append(dot, makeRichEl("span", null, rowText));
         row.appendChild(left);
         tip.appendChild(row);
       });
@@ -2158,6 +2350,7 @@ _SHARED_JS = r"""
     closeLightbox: closeLightbox,
     focusBoxFromEvent: focusBoxFromEvent,
     renderMath: renderMath,
+    setRichText: setRichText,
     fitBoxes: fitBoxes,
     isLightboxOpen: function () { return !lb.hidden; }
   };
@@ -3080,18 +3273,25 @@ class HtmlReport:
         id_prefix: str,
         compress: bool,
         fonts: set[str],
+        tex_sink: list[str] | None = None,
     ) -> dict[str, Any]:
         """Serialize pre-rendered :class:`DataFramePlots` panels with resolved references/citations."""
         panels = []
         max_w = float(plots.width)
         for p, (labels, raw_svg, used, pw) in enumerate(raw_panels):
             svg = self._resolveSvgTextRefs(raw_svg)
+            if self.math and tex_sink is not None:
+                for lbl_v in labels:
+                    collect_math_tex(lbl_v, tex_sink)
             fonts |= used
             if pw > max_w:
                 max_w = pw
             panels.append({"k": labels, **svg_field(uniquify_svg_ids(svg, f"{id_prefix}p{p}"), compress)})
         raw_keys = [str(k) for k in plots.keys]
         disp_keys = plots.keyDisplayLabels
+        if self.math and tex_sink is not None:
+            for dk in disp_keys:
+                collect_math_tex(dk, tex_sink)
         res: dict[str, Any] = {
             "keys": raw_keys,
             "dropdowns": plots.dropdowns,
@@ -3102,15 +3302,13 @@ class HtmlReport:
         }
         if disp_keys != raw_keys:
             res["keyLabels"] = disp_keys
+            if any(has_math_tokens(dk) for dk in disp_keys):
+                res["keyPlainLabels"] = [approx_math_plain_text(dk) if has_math_tokens(dk) else dk for dk in disp_keys]
         return res
 
-    @staticmethod
-    def _scanSvgMath(svg: str, tex_sink: list[str]) -> None:
-        """Record any ``data-sf-tex`` attributes embedded inside inline SVG ``<foreignObject>`` blocks."""
-        if "data-sf-tex=" not in svg:
-            return
-        for m in re.finditer(r'data-sf-tex="([^"]*)"', svg):
-            tex_sink.append(html.unescape(m.group(1)))
+    def _scanSvgMath(self, svg: str, tex_sink: list[str]) -> None:
+        """Record ``data-sf-tex`` attributes and (when ``self.math`` is True) math tokens inside tooltips."""
+        scan_markup_math_and_tips(svg, tex_sink, include_tips=bool(self.math and self.tooltips))
 
     def _payload(self, compress: bool = False, *, tex_sink: list[str] | None = None) -> tuple[dict[str, Any], set[str]]:
         """Render every tab and document block into the JSON structure consumed by the page script."""
@@ -3209,17 +3407,24 @@ class HtmlReport:
         for entry in ordered_bib:
             entry.anchor_id = f"sf-bib-{entry.number}" if bib_tab_idx is not None else None
             entry.tab_index = bib_tab_idx
+            if self.math and self.tooltips and tex_sink is not None:
+                collect_math_tex(entry.tooltip_text, tex_sink)
 
         # Pass 2: assemble tabs with resolved {ref:...} and {cite:...} markup.
         for t, tab in enumerate(self._tabs):
+            if self.math and tex_sink is not None:
+                collect_math_tex(tab.name, tex_sink)
+            tab_plain_name = approx_math_plain_text(tab.name) if (self.math and has_math_tokens(tab.name)) else None
             tab_desc = self._resolvePlainTextRefs(tab.description) if tab.description else tab.description
             tab_desc_html = self._formatHtmlWithRefs(tab.description, tex_sink=tex_sink) if tab.description else None
             if tab.plots is not None:
                 tab_obj: dict[str, Any] = {
                     "name": tab.name,
                     "description": tab_desc,
-                    **self._serializePrerenderedPlots(tab.plots, tab_primary_panels[t], f"t{t}", compress, fonts),
+                    **self._serializePrerenderedPlots(tab.plots, tab_primary_panels[t], f"t{t}", compress, fonts, tex_sink),
                 }
+                if tab_plain_name and tab_plain_name != tab.name:
+                    tab_obj["plain_name"] = tab_plain_name
                 if tab_desc_html and ("sf-math" in tab_desc_html or "sf-ref" in tab_desc_html):
                     tab_obj["description_html"] = tab_desc_html
                 cap_html = self._formatCaptionHtml(tab.caption_prefix, tab.caption_body, tex_sink=tex_sink)
@@ -3240,6 +3445,8 @@ class HtmlReport:
                     "plotWidth": 640,
                     "panels": [],
                 }
+                if tab_plain_name and tab_plain_name != tab.name:
+                    tab_obj["plain_name"] = tab_plain_name
                 if tab_desc_html and ("sf-math" in tab_desc_html or "sf-ref" in tab_desc_html):
                     tab_obj["description_html"] = tab_desc_html
 
@@ -3247,14 +3454,19 @@ class HtmlReport:
             for b, blk in enumerate(tab.blocks):
                 bkind = blk["kind"]
                 if bkind == "section":
-                    out_blocks.append({
+                    plain_sec = self._resolvePlainTextRefs(str(blk["title"]))
+                    toc_html = format_html_segments(plain_sec, html.escape, enable_math=self.math, tex_sink=tex_sink, xhtml=False)
+                    sec_item: dict[str, Any] = {
                         "type": "section",
                         "level": blk["level"],
                         "num": blk["num"],
-                        "title": self._resolvePlainTextRefs(str(blk["title"])),
+                        "title": plain_sec,
                         "title_html": self._formatHtmlWithRefs(blk["title"], tex_sink=tex_sink),
                         "id": blk["id"],
-                    })
+                    }
+                    if "sf-math" in toc_html:
+                        sec_item["toc_html"] = toc_html
+                    out_blocks.append(sec_item)
                 elif bkind == "text":
                     p_html = "".join(f"<p>{self._formatHtmlWithRefs(p, tex_sink=tex_sink)}</p>" for p in blk["paragraphs"])
                     out_blocks.append({"type": "text", "html": p_html})
@@ -3307,6 +3519,8 @@ class HtmlReport:
                 elif bkind == "svg":
                     raw_svg, used = block_svgs[(t, b)]
                     svg = self._resolveSvgTextRefs(raw_svg)
+                    if self.math and tex_sink is not None:
+                        collect_math_tex(str(blk["title"]), tex_sink)
                     fonts |= used
                     svg_blk: dict[str, Any] = {
                         "type": "svg",
@@ -3325,7 +3539,7 @@ class HtmlReport:
                         svg_blk["align"] = blk["align"]
                     out_blocks.append(svg_blk)
                 elif bkind == "df_plots":
-                    ser_df = self._serializePrerenderedPlots(blk["plots"], block_df_panels[(t, b)], f"t{t}b{b}", compress, fonts)
+                    ser_df = self._serializePrerenderedPlots(blk["plots"], block_df_panels[(t, b)], f"t{t}b{b}", compress, fonts, tex_sink)
                     if blk.get("w_px") is not None:
                         ser_df["plotWidth"] = float(blk["w_px"])
                     df_blk: dict[str, Any] = {
@@ -3467,15 +3681,22 @@ class HtmlReport:
         if not self._tabs:
             raise ValueError("the report is empty; call addTab, addSection, addFigure or addTable first")
         tex_sink: list[str] = []
+        if self.math:
+            collect_math_tex(self.toc_title, tex_sink)
         payload, fonts = self._payload(compress, tex_sink=tex_sink)
         shell_max_w = html.escape(self._resolveShellMaxWidth(payload), quote=True)
-        title = html.escape(self.title)
+        title_html = format_html_segments(self.title, html.escape, enable_math=self.math, tex_sink=tex_sink, xhtml=False)
+        page_title = approx_math_plain_text(self.title) if (self.math and has_math_tokens(self.title)) else self.title
         desc = f'\n<p class="sf-desc">{self._formatHtmlWithRefs(self.description, tex_sink=tex_sink)}</p>' if self.description else ""
-        footer = f"\n<footer>{html.escape(self.footer)}</footer>" if self.footer else ""
+        footer = (
+            f"\n<footer>{format_html_segments(self.footer, html.escape, enable_math=self.math, tex_sink=tex_sink, xhtml=False)}</footer>"
+            if self.footer
+            else ""
+        )
         safe_toc_title = html.escape(self.toc_title)
         body = (
             f'<div class="sf-shell" style="--sf-max-w:{shell_max_w}">\n'
-            f"<header>\n<h1>{title}</h1>{desc}\n</header>\n"
+            f"<header>\n<h1>{title_html}</h1>{desc}\n</header>\n"
             '<nav class="sf-tabbar" id="sf-tabbar" hidden>'
             '<button type="button" class="sf-tab-arrow" id="sf-tab-left" title="Scroll tabs left" hidden>\u2039</button>'
             '<div class="sf-tabs" id="sf-tabs" role="tablist"></div>'
@@ -3495,7 +3716,7 @@ class HtmlReport:
             f"{footer}\n</div>"
         )
         return build_html_page(
-            self.title,
+            page_title,
             _CSS,
             fonts,
             body,

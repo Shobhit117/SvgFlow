@@ -549,6 +549,92 @@ class FlowAutomationTests(unittest.TestCase):
         self.assertTrue(_orthogonal(pts_skip))
         ET.fromstring(slide.toSvg())
 
+    def test_wide_parallelogram_shared_ports_loop_free_elbows_and_gantt_legend(self):
+        from svgflow import Plot, PlotStyle
+
+        # 1) Shared East/West slots on a wide parallelogram must stay strictly on the slanted E/W edges,
+        # never spilling onto the top or bottom horizontal borders.
+        f = Flow(400, 960, style=FlowStyle.theme("forest"))
+        f.addNode("sink_top", 820, 90, label="Hot Cache Sink")
+        f.addNode(
+            "join",
+            480,
+            220,
+            shape=("parallelogram", "auto", "auto", 65),
+            label="Flink Stateful Join\nrocksdb://ckpt_dir/epoch_4092",
+        )
+        f.addNode("watchdog", 820, 220, shape=("ellipse", "auto", "auto"), label="SLA Watchdog")
+        f.addElbowEdge("join", "sink_top", label="upsert hot")
+        f.addElbowEdge("watchdog", "join", label="rescale", dashed=True)
+
+        p1, p2, _, _ = f.nodes["join"]["points"]
+        y_top, y_bot = float(p1[1]), float(p2[1])
+        for rec in f._elbow_records:
+            pts = rec["points"]
+            attach = pts[0] if rec["node1"] == "join" else pts[-1]
+            self.assertGreater(float(attach[1]), y_top + 4.0)
+            self.assertLess(float(attach[1]), y_bot - 4.0)
+
+        # 2) _erasePolylineLoops removes any orthogonal self-intersection loop while keeping port tangents.
+        looped = [(420.0, 144.0), (441.0, 144.0), (441.0, 175.0), (433.0, 175.0), (433.0, 168.0), (454.0, 168.0)]
+        cleaned = Flow._erasePolylineLoops(looped)
+        self.assertEqual(cleaned, [(420.0, 144.0), (441.0, 144.0), (441.0, 168.0), (454.0, 168.0)])
+
+        # 3) Gantt auto-legend places legend in empty top-right (NE) and records external right-side notes.
+        p = Plot(260, 820, style=PlotStyle.theme("ocean"))
+        p.easyAxes(directed=False, grid=True)
+        p.addGantt(
+            [
+                {"task": "1. Trigger", "start": 0.0, "end": 1.5, "text": "1.5 ms"},
+                {"task": "2. Ramp", "start": 1.5, "end": 9.0, "text": "7.5 ms"},
+                {"task": "3. Seal", "start": 21.0, "end": 24.0, "text": "Queued"},
+            ],
+            color="cycle",
+        )
+        p.addVLine(14.0, color="#dc2626", dashed=True, label="T+14 ms")
+        p.addLegend()
+        p.toSvg()
+        self.assertEqual(p._last_legend_anchor, "NE")
+
+    def test_centered_cardinal_self_loops_and_stacked_diamond_grid_spacing(self):
+        # 1) North self-loop on a parallelogram centers on the top horizontal edge (not node center x),
+        #    and East self-loop on a wide rectangle stays strictly on the vertical East face.
+        f = Flow(320, 620, style=FlowStyle.theme("ocean"))
+        f.addNode("para", 180, 140, shape=("parallelogram", "auto", "auto", 65), label="Cold Archive\nS3 Glacier")
+        f.addNode("wide", 440, 140, shape=("rectangle", "auto", "auto", 10), label="Shard Router\nHash ring 2^16")
+        f.addSelfEdge("para", port="N", curvature=54, directed=True, label="compact")
+        f.addSelfEdge("wide", port="E", curvature=56, directed=True, label="rebalance")
+
+        p1_p, _, _, p4_p = f.nodes["para"]["points"]
+        top_mid_x = 0.5 * (float(p4_p[0]) + float(p1_p[0]))
+        para_path = next(el for el in f.contents if el.startswith('<path d="M') and "C" in el)
+        nums_p = [float(v) for v in re.findall(r"-?\d+(?:\.\d+)?", para_path)]
+        # top_mid_x is shifted ~+7.3px right of node center (180); endpoints center on top_mid_x (within ~1.1px arrowhead trim)
+        self.assertGreater(top_mid_x, 185.0)
+        self.assertAlmostEqual(0.5 * (nums_p[0] + nums_p[6]), top_mid_x, delta=1.5)
+
+        wide_paths = [el for el in f.contents if el.startswith('<path d="M') and "C" in el]
+        nums_w = [float(v) for v in re.findall(r"-?\d+(?:\.\d+)?", wide_paths[-1])]
+        wy_top = float(f.nodes["wide"]["y"]) - 0.5 * float(f.nodes["wide"]["h"])
+        wy_bot = float(f.nodes["wide"]["y"]) + 0.5 * float(f.nodes["wide"]["h"])
+        self.assertGreater(nums_w[1], wy_top + 4.0)
+        self.assertLess(nums_w[7], wy_bot - 4.0)
+
+        # 2) Stacked diamonds in addGrid keep exact measured wrapping (no post-layout height inflation)
+        #    and maintain comfortable tip-to-tip clearance (>= 4.5 * text_size).
+        g = Flow(style=FlowStyle.theme("sunset", text_size=12.0), background="white")
+        g.addGrid(
+            [
+                [{"id": "d1", "label": "Cholesky $L L^\\top = H$\nSPD OK?", "shape": "diamond"}],
+                [{"id": "d2", "label": "Outer Iter $k < k_{\\max}$?\nCompute KKT $r_k$", "shape": "diamond"}],
+            ],
+            connect=False,
+        )
+        g.addElbowEdge("d1", "d2", label="SPD OK")
+        n1, n2 = g.nodes["d1"], g.nodes["d2"]
+        tip_gap = (float(n2["y"]) - 0.5 * float(n2["h"])) - (float(n1["y"]) + 0.5 * float(n1["h"]))
+        self.assertGreaterEqual(tip_gap, 52.0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -499,6 +499,41 @@ def has_math_tokens(text: str) -> bool:
     return split_math_tokens(text)[1]
 
 
+def collect_math_tex(text: str | None, tex_sink: list[str] | None) -> bool:
+    """Extract all currency-safe math expressions from ``text`` into ``tex_sink``, returning True if any were found."""
+    if not text:
+        return False
+    segments, has_m = split_math_tokens(str(text))
+    if not has_m:
+        return False
+    if tex_sink is not None:
+        for seg in segments:
+            if seg.is_math and seg.text:
+                tex_sink.append(seg.text)
+    return True
+
+
+_MARKUP_TEX_OR_TIP_RE = re.compile(r'data-sf-(tex|tip|h)="([^"]*)"')
+
+
+def scan_markup_math_and_tips(
+    markup: str,
+    tex_sink: list[str] | None,
+    *,
+    include_tips: bool = True,
+) -> None:
+    """Record ``data-sf-tex`` attributes and (when ``include_tips=True``) math tokens inside ``data-sf-tip`` / ``data-sf-h``."""
+    if tex_sink is None or "data-sf-" not in markup:
+        return
+    for m in _MARKUP_TEX_OR_TIP_RE.finditer(markup):
+        kind, raw_val = m.group(1), html.unescape(m.group(2))
+        if kind == "tex":
+            if raw_val:
+                tex_sink.append(raw_val)
+        elif include_tips:
+            collect_math_tex(raw_val, tex_sink)
+
+
 def strip_outer_math_delimiters(tex: str) -> str:
     """Strip optional surrounding ``$$...$$``, ``\\[...\\]``, ``\\(...\\)`` or ``$...$`` from raw TeX."""
     s = tex.strip()

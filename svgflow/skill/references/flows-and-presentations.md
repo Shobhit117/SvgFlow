@@ -68,7 +68,7 @@ When custom geometry is needed (remember: `Flow(height, width)`, node `(x, y)` i
 - `f.addElbowEdge(u, v, from_port=None, to_port=None, waypoints=None, label=None, stub=None, directed=True, *, tooltip=None)`
   - `from_port` / `to_port`: `None` (automatic obstacle-aware selection) or `"N"` | `"S"` | `"E"` | `"W"` (note: `directed` defaults to `True` on `addElbowEdge`, `False` on `addEdge`!).
   - Automatically aligns attachment coordinates across overlapping opposing faces for straight 2-point arrows, spreads multiple edges sharing semicircular/circular/flat faces without trunk overlap, detours around intervening obstacles on a Hanan grid, and places/wraps edge labels collision-free.
-- `f.addSelfEdge(node, theta1=60, theta2=120, curvature=None, label="retry", directed=True)`
+- `f.addSelfEdge(node, theta1=60, theta2=120, curvature=None, label="retry", directed=True, *, port=None)` (`port="N" | "S" | "E" | "W"` centers the self-loop automatically on that cardinal face, including skewed parallelograms and wide boxes)
 
 ---
 

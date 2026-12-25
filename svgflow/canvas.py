@@ -4915,6 +4915,12 @@ class Plot(Canvas):
                     else:
                         nx = max(x1, x2) + 6
                         self.addText(str(note), nx, cy, color=text_color, size=annot_size, baseline="middle", anchor="start")
+                        self._recordObstacleRect(
+                            nx,
+                            cy - 0.55 * float(annot_size),
+                            nx + note_w,
+                            cy + 0.55 * float(annot_size),
+                        )
                         self._ensureCanvasBounds(x_max=float(nx + note_w))
                     self._tagLast(t_body, header=t_hdr, color=t_color)
 
@@ -8951,17 +8957,17 @@ class Flow(Canvas):
                 d_max_w = None if auto_wrap_w is None else max(120.0, 0.72 * auto_wrap_w)
                 label = self._wrapNodeLabel(label, text_size, text_style, auto_max_w=d_max_w, latex=latex)
             else:
-                inner_w = max(18.0, 0.5 * float(raw_w) - 0.8 * float(text_size))
+                inner_w = max(18.0, float(raw_w) / 1.86 - 1.15 * float(text_size))
                 label = self._wrapNodeLabel(label, text_size, text_style, fixed_inner_w=inner_w, latex=latex)
             if self._isAutoDim(raw_h) or self._isAutoDim(raw_w):
                 box_h, box_w, _, _ = self._nodeTextBox(label, text_size, text_style, latex)
-                h = 2.0 * box_h if self._isAutoDim(raw_h) else raw_h
-                w = 2.0 * box_w if self._isAutoDim(raw_w) else raw_w
+                h = 1.86 * box_h if self._isAutoDim(raw_h) else raw_h
+                w = 1.86 * box_w if self._isAutoDim(raw_w) else raw_w
             else:
                 h, w = raw_h, raw_w
                 if label is not None and isinstance(label, list) and len(label) > 1:
                     box_h, _, _, _ = self._nodeTextBox(label, text_size, text_style, latex)
-                    h = max(float(h), 2.0 * box_h)
+                    h = max(float(h), 1.86 * box_h)
             points = [(x, y - h / 2), (x + w / 2, y), (x, y + h / 2), (x - w / 2, y)]
             self.nodes[id] = {'points': points, 'x': x, 'y': y, 'h': h, 'w': w, 'label': label, 'type': 'diamond'}
             self.addPolygon(points, color=color, border=border, thickness=thickness, opacity=opacity)
@@ -9280,16 +9286,26 @@ class Flow(Canvas):
         self._wrapFlowTooltip(start_idx, tooltip, default_header=label, latex_header=latex, accent_color=color, hit_element=hit_el)
         self._recordStaticBounds(bx0, by0, bx1, by1)
 
-    def addSelfEdge(self, node: str, theta1: Number = 60, theta2: Number = 120, curvature: Number | None = None, label: Any | None = None, color: Color | None = None, thickness: Number | None = None, dashed: bool = False, directed: Directed | None = None, opacity: Number = 1, text_color: Color | None = None, text_size: Number | None = None, text_style: str | None = None, arrow_size: Number | None = None, latex: bool = False, *, arrow_style: ArrowStyle | None = None, tooltip: str | tuple[str | None, str] | None = None) -> None:
-        """Add a self-loop leaving ``node`` at angle ``theta1`` and returning at ``theta2``."""
+    def addSelfEdge(self, node: str, theta1: Number = 60, theta2: Number = 120, curvature: Number | None = None, label: Any | None = None, color: Color | None = None, thickness: Number | None = None, dashed: bool = False, directed: Directed | None = None, opacity: Number = 1, text_color: Color | None = None, text_size: Number | None = None, text_style: str | None = None, arrow_size: Number | None = None, latex: bool = False, *, port: Port | None = None, arrow_style: ArrowStyle | None = None, tooltip: str | tuple[str | None, str] | None = None) -> None:
+        """Add a self-loop leaving ``node`` at angle ``theta1`` and returning at ``theta2`` (or centered on ``port='N'|'S'|'E'|'W'``)."""
         self._requireNode(node)
+        if port is not None:
+            p_up = port.upper()
+            if p_up == "N":
+                theta1, theta2 = -120, -60
+            elif p_up == "S":
+                theta1, theta2 = 60, 120
+            elif p_up == "E":
+                theta1, theta2 = -30, 30
+            elif p_up == "W":
+                theta1, theta2 = 150, 210
+            else:
+                raise ValueError(f"invalid port {port!r}: supported ports are N, S, E, W")
         eff_directed: Directed = (False if self.style.directed is None else self.style.directed) if directed is None else directed
         color, thickness, text_color, text_size, arrow_size, arrow_style = self._edgeDefaults(color, thickness, text_color, text_size, arrow_size, arrow_style)
         size = abs(self.style.self_loop_size if curvature is None else curvature)
         start_idx = len(self.contents)
 
-        p1 = np.array(self._getIntersectionWithContainer(node, theta1), dtype=float)
-        p2 = np.array(self._getIntersectionWithContainer(node, theta2), dtype=float)
         u1 = np.array([np.cos(np.deg2rad(theta1)), np.sin(np.deg2rad(theta1))])
         u2 = np.array([np.cos(np.deg2rad(theta2)), np.sin(np.deg2rad(theta2))])
         bisector = u1 + u2
@@ -9299,6 +9315,61 @@ class Flow(Canvas):
             out = np.array([np.cos(mid), np.sin(mid)])
         else:
             out = bisector / spread
+
+        node_d = self.nodes[node]
+        ntype = node_d["type"]
+        ang_diff = abs(((float(theta2) - float(theta1) + 180.0) % 360.0) - 180.0)
+        if ntype != "circle" and 1e-3 < ang_diff <= 105.0 and (abs(float(out[0])) >= 0.985 or abs(float(out[1])) >= 0.985):
+            half_ang_rad = math.radians(min(40.0, 0.5 * ang_diff))
+            if abs(float(out[1])) >= 0.985:
+                c_port = "N" if float(out[1]) < 0 else "S"
+                if ntype == "parallelogram":
+                    p1_p, p2_p, p3_p, p4_p = node_d["points"]
+                    if c_port == "N":
+                        cx_f = 0.5 * (float(p4_p[0]) + float(p1_p[0]))
+                        hw_f = 0.36 * abs(float(p1_p[0]) - float(p4_p[0]))
+                    else:
+                        cx_f = 0.5 * (float(p3_p[0]) + float(p2_p[0]))
+                        hw_f = 0.36 * abs(float(p2_p[0]) - float(p3_p[0]))
+                elif ntype in ("rectangle", "stadium"):
+                    cx_f = float(node_d["x"])
+                    rx_c = (
+                        0.5 * min(float(node_d["w"]), float(node_d["h"]))
+                        if ntype == "stadium"
+                        else min(float(node_d.get("rx", 0.0)), 0.5 * float(node_d["w"]))
+                    )
+                    hw_f = max(8.0, 0.5 * float(node_d["w"]) - 0.75 * rx_c)
+                else:
+                    cx_f = float(node_d["x"])
+                    w_eff = float(node_d["w"] if ntype == "diamond" else 2.0 * node_d["a"])
+                    hw_f = 0.34 * w_eff
+                dx_nat = 0.5 * float(node_d["h"]) * math.tan(half_ang_rad)
+                dx_loop = min(hw_f, max(8.5, dx_nat))
+                x_1, x_2 = (cx_f - dx_loop, cx_f + dx_loop) if float(u1[0]) <= float(u2[0]) else (cx_f + dx_loop, cx_f - dx_loop)
+                p1 = np.array(self._portPointAtTransverse(node, c_port, x_1), dtype=float)
+                p2 = np.array(self._portPointAtTransverse(node, c_port, x_2), dtype=float)
+            else:
+                c_port = "E" if float(out[0]) > 0 else "W"
+                cy_f = float(node_d["y"])
+                if ntype == "parallelogram":
+                    hh_f = 0.36 * float(node_d["h"])
+                elif ntype == "rectangle":
+                    rx_c = min(float(node_d.get("rx", 0.0)), 0.5 * float(node_d["h"]))
+                    hh_f = max(7.0, 0.5 * float(node_d["h"]) - 0.75 * rx_c)
+                elif ntype == "stadium":
+                    hh_f = 0.34 * float(node_d["h"])
+                else:
+                    h_eff = float(node_d["h"] if ntype == "diamond" else 2.0 * node_d["b"])
+                    hh_f = 0.34 * h_eff
+                dy_nat = 0.5 * float(node_d["h"]) * math.tan(half_ang_rad)
+                dy_loop = min(hh_f, max(7.5, dy_nat))
+                y_1, y_2 = (cy_f - dy_loop, cy_f + dy_loop) if float(u1[1]) <= float(u2[1]) else (cy_f + dy_loop, cy_f - dy_loop)
+                p1 = np.array(self._portPointAtTransverse(node, c_port, y_1), dtype=float)
+                p2 = np.array(self._portPointAtTransverse(node, c_port, y_2), dtype=float)
+        else:
+            p1 = np.array(self._getIntersectionWithContainer(node, theta1), dtype=float)
+            p2 = np.array(self._getIntersectionWithContainer(node, theta2), dtype=float)
+
         L = size / (0.75 * max(spread, 0.5))
         c1, c2 = p1 + L * u1, p2 + L * u2
         self._strokeSegments([[tuple(p1), tuple(c1), tuple(c2), tuple(p2)]], color, thickness, False, 'none', opacity, eff_directed, dashed, arrow_size, arrow_style)
@@ -9306,6 +9377,8 @@ class Flow(Canvas):
         ts = np.linspace(0.0, 1.0, 21)[:, None]
         mts = 1.0 - ts
         curve_pts = (mts ** 3) * p1 + 3.0 * (mts ** 2) * ts * c1 + 3.0 * mts * (ts ** 2) * c2 + (ts ** 3) * p2
+        for ca, cb in zip(curve_pts[::4][:-1], curve_pts[::4][1:]):
+            self._static_edge_segs.append(((float(ca[0]), float(ca[1])), (float(cb[0]), float(cb[1]))))
         pad_s = max(float(thickness), 3.0)
         bx0, by0 = float(np.min(curve_pts[:, 0])) - pad_s, float(np.min(curve_pts[:, 1])) - pad_s
         bx1, by1 = float(np.max(curve_pts[:, 0])) + pad_s, float(np.max(curve_pts[:, 1])) + pad_s
@@ -9332,6 +9405,8 @@ class Flow(Canvas):
         hit_el = f'<path d="M{p1[0]:.2f} {p1[1]:.2f} C{c1[0]:.2f} {c1[1]:.2f} {c2[0]:.2f} {c2[1]:.2f} {p2[0]:.2f} {p2[1]:.2f}" stroke="#000000" stroke-opacity="0" stroke-width="{hit_w:.1f}" fill="none"/>'
         self._wrapFlowTooltip(start_idx, tooltip, default_header=label, latex_header=latex, accent_color=color, hit_element=hit_el)
         self._recordStaticBounds(bx0, by0, bx1, by1)
+        if self._elbow_records:
+            self._refreshElbowLabelsAndBounds()
 
     # ------------------------------------------------------------------ #
     # Elbow (orthogonal) edges — obstacle-aware routing & port spreading
@@ -9392,6 +9467,28 @@ class Flow(Canvas):
             if port in ('E', 'W'):
                 return (px, py + frac * span_px)
             return (px + frac * span_px, py)
+
+        if ntype == 'parallelogram':
+            p1_p, p2_p, p3_p, p4_p = node['points']
+            frac = -1.0 + 2.0 * (slot_idx / (slot_count - 1))
+            if port in ('E', 'W'):
+                h_p = float(node['h'])
+                half_span = min(
+                    0.36 * h_p,
+                    max(6.5 * (slot_count - 1), 0.30 * (slot_count - 1) * (0.5 * h_p)),
+                )
+                return self._portPointAtTransverse(node_id, port, float(node['y']) + frac * half_span)
+            if port == 'N':
+                mx_f = 0.5 * (float(p4_p[0]) + float(p1_p[0]))
+                w_f = abs(float(p1_p[0]) - float(p4_p[0]))
+            else:
+                mx_f = 0.5 * (float(p3_p[0]) + float(p2_p[0]))
+                w_f = abs(float(p2_p[0]) - float(p3_p[0]))
+            half_span = min(
+                0.38 * w_f,
+                max(6.5 * (slot_count - 1), 0.28 * (slot_count - 1) * (0.5 * w_f)),
+            )
+            return self._portPointAtTransverse(node_id, port, mx_f + frac * half_span)
 
         # Curved or skew shapes: adapt angular spread to node radius/width so small circles separate >= 11px
         # while large circles/ellipses stay neatly clustered near the cardinal pole.
@@ -9806,18 +9903,64 @@ class Flow(Canvas):
             iy_start = min(range(len(ys)), key=lambda i: abs(ys[i] - s1[1]))
             ix_goal = min(range(len(xs)), key=lambda i: abs(xs[i] - s2[0]))
             iy_goal = min(range(len(ys)), key=lambda i: abs(ys[i] - s2[1]))
+            start_grid = (xs[ix_start], ys[iy_start])
+            goal_grid = (xs[ix_goal], ys[iy_goal])
 
-            def _seg_blocked(a: Point, b: Point, *, skip_nid: str | None = None) -> bool:
-                """Return True if orthogonal segment ``a -> b`` intersects any padded obstacle box."""
-                return any(self._segHitsBox(a, b, box) for nid, box in obs_boxes if nid != skip_nid)
+            def _stub_guard_box(
+                port_pt: Point,
+                grid_pt: Point,
+                d_vec: tuple[int, int],
+            ) -> tuple[float, float, float, float] | None:
+                """Build a thin forbidden box covering ``port_pt -> grid_pt`` (trimmed 1px off ``grid_pt``)."""
+                trim = 1.0
+                pad_t = 3.0
+                if d_vec[0] != 0:
+                    xa = float(port_pt[0])
+                    xb = float(grid_pt[0]) - d_vec[0] * trim
+                    if (xb - xa) * d_vec[0] <= 0.5:
+                        return None
+                    ym = 0.5 * (float(port_pt[1]) + float(grid_pt[1]))
+                    return (min(xa, xb), ym - pad_t, max(xa, xb), ym + pad_t)
+                ya = float(port_pt[1])
+                yb = float(grid_pt[1]) - d_vec[1] * trim
+                if (yb - ya) * d_vec[1] <= 0.5:
+                    return None
+                xm = 0.5 * (float(port_pt[0]) + float(grid_pt[0]))
+                return (xm - pad_t, min(ya, yb), xm + pad_t, max(ya, yb))
 
-            if _seg_blocked(p1, (xs[ix_start], ys[iy_start]), skip_nid=node1) or _seg_blocked(
-                (xs[ix_goal], ys[iy_goal]), p2, skip_nid=node2
+            stub1_guard = _stub_guard_box(p1, start_grid, d1)
+            stub2_guard = _stub_guard_box(p2, goal_grid, d2)
+
+            def _seg_blocked(a: Point, b: Point, *, skip_nid: str | None = None, check_stubs: bool = False) -> bool:
+                """Return True if orthogonal segment ``a -> b`` intersects any padded obstacle or stub guard."""
+                if any(self._segHitsBox(a, b, box) for nid, box in obs_boxes if nid != skip_nid):
+                    return True
+                if check_stubs:
+                    if stub1_guard is not None and self._segHitsBox(a, b, stub1_guard):
+                        return True
+                    if stub2_guard is not None and self._segHitsBox(a, b, stub2_guard):
+                        return True
+                return False
+
+            if _seg_blocked(p1, start_grid, skip_nid=node1) or _seg_blocked(
+                goal_grid, p2, skip_nid=node2
             ):
                 continue
 
             init_dir = 0 if d1[0] != 0 else 1  # 0 = horizontal, 1 = vertical
             goal_dir = 0 if d2[0] != 0 else 1
+            soft_tol = max(10.0, 0.7 * chan_step)
+            hard_tol = 4.8
+            prior_h: list[tuple[float, float, float]] = []
+            prior_v: list[tuple[float, float, float]] = []
+            for qa, qb in prior_segs:
+                qax, qay = float(qa[0]), float(qa[1])
+                qbx, qby = float(qb[0]), float(qb[1])
+                if abs(qay - qby) < 1e-5:
+                    prior_h.append((0.5 * (qay + qby), min(qax, qbx), max(qax, qbx)))
+                elif abs(qax - qbx) < 1e-5:
+                    prior_v.append((0.5 * (qax + qbx), min(qay, qby), max(qay, qby)))
+
             # Dijkstra over (ix, iy, dir) where dir in {0: horiz, 1: vert}.
             dist: dict[tuple[int, int, int], float] = {}
             parent: dict[tuple[int, int, int], tuple[int, int, int] | None] = {}
@@ -9845,13 +9988,44 @@ class Flow(Canvas):
                 ):
                     if not (0 <= nx_i < len(xs) and 0 <= ny_i < len(ys)):
                         continue
+                    nxt_pt = (xs[nx_i], ys[ny_i])
+                    if (
+                        cx_i == ix_start
+                        and cy_i == iy_start
+                        and ((nxt_pt[0] - cur_pt[0]) * d1[0] + (nxt_pt[1] - cur_pt[1]) * d1[1]) < -1e-6
+                    ):
+                        continue
+                    if (
+                        nx_i == ix_goal
+                        and ny_i == iy_goal
+                        and ((nxt_pt[0] - cur_pt[0]) * d2[0] + (nxt_pt[1] - cur_pt[1]) * d2[1]) > 1e-6
+                    ):
+                        continue
+                    if _seg_blocked(cur_pt, nxt_pt, check_stubs=True):
+                        continue
+                    step_len = abs(nxt_pt[0] - cur_pt[0]) + abs(nxt_pt[1] - cur_pt[1])
+                    bend_pen = 60.0 if n_dir != c_dir else 0.0
                     if nx_i == ix_goal and ny_i == iy_goal and n_dir != goal_dir:
                         bend_pen += 60.0
                     ov_pen = 0.0
-                    for qa, qb in prior_segs:
-                        ov = self._collinearOverlapLen(cur_pt, nxt_pt, qa, qb, tol=max(10.0, 0.7 * chan_step))
-                        if ov > 1.0:
-                            ov_pen += 4500.0 + 4.0 * ov
+                    if n_dir == 0:
+                        sy_c = cur_pt[1]
+                        sx0, sx1 = (cur_pt[0], nxt_pt[0]) if cur_pt[0] <= nxt_pt[0] else (nxt_pt[0], cur_pt[0])
+                        for qy, qx0, qx1 in prior_h:
+                            sep = abs(sy_c - qy)
+                            if sep < soft_tol:
+                                ov = min(sx1, qx1) - max(sx0, qx0)
+                                if ov > 1.0:
+                                    ov_pen += (4500.0 + 4.0 * ov) if sep < hard_tol else (75.0 + 1.5 * ov)
+                    else:
+                        sx_c = cur_pt[0]
+                        sy0, sy1 = (cur_pt[1], nxt_pt[1]) if cur_pt[1] <= nxt_pt[1] else (nxt_pt[1], cur_pt[1])
+                        for qx, qy0, qy1 in prior_v:
+                            sep = abs(sx_c - qx)
+                            if sep < soft_tol:
+                                ov = min(sy1, qy1) - max(sy0, qy0)
+                                if ov > 1.0:
+                                    ov_pen += (4500.0 + 4.0 * ov) if sep < hard_tol else (75.0 + 1.5 * ov)
                     ncost = cost + step_len + bend_pen + ov_pen
                     nstate = (nx_i, ny_i, n_dir)
                     if ncost + 1e-6 < dist.get(nstate, float("inf")):
@@ -9866,7 +10040,7 @@ class Flow(Canvas):
                     chain.append((xs[cur_s[0]], ys[cur_s[1]]))
                     cur_s = parent[cur_s]
                 chain.reverse()
-                return self._simplifyPath([p1, *chain, p2])
+                return self._erasePolylineLoops(self._simplifyPath([p1, *chain, p2]))
 
         return base_pts
 
@@ -9924,6 +10098,55 @@ class Flow(Canvas):
                     continue
             out.append(p)
         return out
+
+    @classmethod
+    def _erasePolylineLoops(cls, points: Sequence[Point]) -> list[Point]:
+        """Splice out any self-intersecting sub-loops in an orthogonal polyline while preserving port tangents."""
+        pts = cls._simplifyPath(points)
+        for _ in range(16):
+            m = len(pts)
+            if m < 4:
+                break
+            spliced = False
+            for i in range(m - 3):
+                ax0, ay0 = float(pts[i][0]), float(pts[i][1])
+                ax1, ay1 = float(pts[i + 1][0]), float(pts[i + 1][1])
+                a_horiz = abs(ay0 - ay1) < 1e-5
+                a_vert = abs(ax0 - ax1) < 1e-5
+                if not (a_horiz or a_vert):
+                    continue
+                for j in range(m - 2, i + 1, -1):
+                    bx0, by0 = float(pts[j][0]), float(pts[j][1])
+                    bx1, by1 = float(pts[j + 1][0]), float(pts[j + 1][1])
+                    b_horiz = abs(by0 - by1) < 1e-5
+                    b_vert = abs(bx0 - bx1) < 1e-5
+                    hit: Point | None = None
+                    if a_horiz and b_vert:
+                        if (
+                            min(ax0, ax1) - 1e-5 <= bx0 <= max(ax0, ax1) + 1e-5
+                            and min(by0, by1) - 1e-5 <= ay0 <= max(by0, by1) + 1e-5
+                        ):
+                            hit = (bx0, ay0)
+                    elif a_vert and b_horiz:
+                        if (
+                            min(bx0, bx1) - 1e-5 <= ax0 <= max(bx0, bx1) + 1e-5
+                            and min(ay0, ay1) - 1e-5 <= by0 <= max(ay0, ay1) + 1e-5
+                        ):
+                            hit = (ax0, by0)
+                    if hit is None:
+                        continue
+                    if i == 0 and math.hypot(hit[0] - ax0, hit[1] - ay0) < 2.5:
+                        continue
+                    if j == m - 2 and math.hypot(bx1 - hit[0], by1 - hit[1]) < 2.5:
+                        continue
+                    pts = cls._simplifyPath([*pts[: i + 1], hit, *pts[j + 1 :]])
+                    spliced = True
+                    break
+                if spliced:
+                    break
+            if not spliced:
+                break
+        return pts
 
     @staticmethod
     def _roundedPathData(points: Sequence[Point], radius: Number) -> str:
@@ -10551,6 +10774,38 @@ class Flow(Canvas):
         self._syncFlowBounds()
         return rec["points"]
 
+    def _refreshElbowLabelsAndBounds(self) -> None:
+        """Re-place elbow edge labels when later static/self edges add new label or curve obstacles."""
+        all_edge_segs: list[tuple[int, int, Point, Point]] = [
+            (-1, s_i, sa, sb) for s_i, (sa, sb) in enumerate(self._static_edge_segs)
+        ]
+        for cur_rec in self._elbow_records:
+            e_i = int(cur_rec["idx"])
+            for s_i, (sa, sb) in enumerate(cur_rec["segments"]):
+                all_edge_segs.append((e_i, s_i, sa, sb))
+
+        running_label_boxes: list[tuple[float, float, float, float]] = list(self._static_label_boxes)
+        for cur_rec in self._elbow_records:
+            r_idx = int(cur_rec["idx"])
+            emitted_r, bounds_r, lbl_tb = self._emitElbowRecordMarkup(
+                cur_rec,
+                cur_rec["points"],
+                all_edge_segs=all_edge_segs,
+                prior_label_boxes=running_label_boxes,
+            )
+            if lbl_tb is not None:
+                running_label_boxes.append(lbl_tb)
+            cur_rec["bounds"] = bounds_r
+            c0, c1 = int(cur_rec["content_start"]), int(cur_rec["content_end"])
+            delta = len(emitted_r) - (c1 - c0)
+            self.contents[c0:c1] = emitted_r
+            cur_rec["content_end"] = c0 + len(emitted_r)
+            if delta != 0:
+                for later in self._elbow_records[r_idx + 1:]:
+                    later["content_start"] += delta
+                    later["content_end"] += delta
+        self._syncFlowBounds()
+
     # ------------------------------------------------------------------ #
     # Automatic layout helpers (row, column, grid)
     # ------------------------------------------------------------------ #
@@ -10697,8 +10952,8 @@ class Flow(Canvas):
                 raw_h, raw_w = sh[1], sh[2]
             if self._isAutoDim(raw_h) or self._isAutoDim(raw_w):
                 is_auto = True
-                h = 1.78 * box_h if self._isAutoDim(raw_h) else float(raw_h)
-                w = 1.78 * box_w if self._isAutoDim(raw_w) else float(raw_w)
+                h = 1.86 * box_h if self._isAutoDim(raw_h) else float(raw_h)
+                w = 1.86 * box_w if self._isAutoDim(raw_w) else float(raw_w)
             else:
                 h, w = float(raw_h), float(raw_w)
             return ("diamond", h, w), w, h, is_auto
@@ -10915,6 +11170,15 @@ class Flow(Canvas):
 
         final = _measure_with_wrap(None, False)
         p = float(pad)
+        for idx_g in range(len(min_gaps)):
+            sh_a, sh_b = final[idx_g][0].get("shape"), final[idx_g + 1][0].get("shape")
+            d_cnt = (1 if isinstance(sh_a, tuple) and sh_a and sh_a[0] == "diamond" else 0) + (
+                1 if isinstance(sh_b, tuple) and sh_b and sh_b[0] == "diamond" else 0
+            )
+            if d_cnt >= 2:
+                min_gaps[idx_g] = max(min_gaps[idx_g], 5.4 * eff_tsize)
+            elif d_cnt == 1:
+                min_gaps[idx_g] = max(min_gaps[idx_g], 4.2 * eff_tsize)
 
         if x_range is None and self._auto_width:
             nat_gaps = [max(mg, 3.5 * eff_tsize) for mg in min_gaps]
@@ -11037,6 +11301,16 @@ class Flow(Canvas):
             for cfg, sh, _, _, _ in measured:
                 cfg["shape"] = sh
             final = [(cfg, w, h) for cfg, _, w, h, _ in measured]
+
+        for idx_g in range(len(min_gaps)):
+            sh_a, sh_b = final[idx_g][0].get("shape"), final[idx_g + 1][0].get("shape")
+            d_cnt = (1 if isinstance(sh_a, tuple) and sh_a and sh_a[0] == "diamond" else 0) + (
+                1 if isinstance(sh_b, tuple) and sh_b and sh_b[0] == "diamond" else 0
+            )
+            if d_cnt >= 2:
+                min_gaps[idx_g] = max(min_gaps[idx_g], 4.4 * eff_tsize)
+            elif d_cnt == 1:
+                min_gaps[idx_g] = max(min_gaps[idx_g], 3.2 * eff_tsize)
 
         p = float(pad)
         max_node_w = max((w for _, w, _ in final), default=80.0)
@@ -11213,6 +11487,39 @@ class Flow(Canvas):
 
         final, col_ws, row_hs = _measure_grid(None, False)
         p = float(pad)
+
+        # Widen tip-to-tip gaps where diamond nodes face adjacent rows or columns so
+        # cardinal vertices, arrowheads, and side labels never crowd each other.
+        cell_types: dict[tuple[int, int], str] = {}
+        for (ri, ci), (cfg_f, _, _) in zip(coords, final):
+            sh_f = cfg_f.get("shape")
+            cell_types[(ri, ci)] = sh_f[0] if isinstance(sh_f, tuple) and sh_f else str(sh_f or "")
+        for rg in range(max(nrows - 1, 0)):
+            max_d_stack = max(
+                (
+                    (1 if cell_types.get((rg, ci)) == "diamond" else 0)
+                    + (1 if cell_types.get((rg + 1, ci)) == "diamond" else 0)
+                    for ci in range(ncols)
+                ),
+                default=0,
+            )
+            if max_d_stack >= 2:
+                row_min_gaps[rg] = max(row_min_gaps[rg], 4.6 * eff_tsize)
+            elif max_d_stack == 1:
+                row_min_gaps[rg] = max(row_min_gaps[rg], 3.9 * eff_tsize)
+        for cg in range(max(ncols - 1, 0)):
+            max_d_pair = max(
+                (
+                    (1 if cell_types.get((ri, cg)) == "diamond" else 0)
+                    + (1 if cell_types.get((ri, cg + 1)) == "diamond" else 0)
+                    for ri in range(nrows)
+                ),
+                default=0,
+            )
+            if max_d_pair >= 2:
+                col_min_gaps[cg] = max(col_min_gaps[cg], 6.0 * eff_tsize)
+            elif max_d_pair == 1:
+                col_min_gaps[cg] = max(col_min_gaps[cg], 5.5 * eff_tsize)
 
         if x_range is None and self._auto_width:
             nat_cgaps = [max(g, 5.2 * eff_tsize) for g in col_min_gaps]

@@ -26,8 +26,12 @@ from .images import image_data_uri
 from .inkscape_fonts import inkscape_font_env
 from .katex_bundle import (
     approx_math_plain_text,
+    collect_math_tex,
     format_html_segments,
     has_math_tokens,
+    measure_mixed_line_metrics,
+    scan_markup_math_and_tips,
+    split_math_tokens,
     strip_outer_math_delimiters,
     upgrade_svg_math_text,
 )
@@ -2010,14 +2014,17 @@ _DECK_JS = r"""
       SF.openLightbox(s.s, slideTitle(i), focus, slideBaseName(i));
     });
     var cap = el("div", "sf-caption");
-    cap.append(el("span", "sf-num", (i + 1) + "."), el("span", null, s.t || "Slide " + (i + 1)));
+    var capTtl = el("span");
+    SF.setRichText(capTtl, s.t || "Slide " + (i + 1));
+    cap.append(el("span", "sf-num", (i + 1) + "."), capTtl);
     art.append(frame, cap);
     art.addEventListener("click", function () {
       if (gridOpen) { setGrid(false); go(i); }
     });
     deck.appendChild(art);
 
-    var label = (i + 1) + " / " + total + (s.t ? " \u00b7 " + s.t : "");
+    var optTitle = s.pt || s.t;
+    var label = (i + 1) + " / " + total + (optTitle ? " \u00b7 " + optTitle : "");
     jump.appendChild(new Option(label, String(i)));
     return art;
   });
@@ -2165,7 +2172,7 @@ _DECK_JS = r"""
     pUi.prevBtn.disabled = cur <= 0;
     pUi.nextBtn.disabled = cur >= total - 1;
     pUi.curHdr.textContent = "Current \u00b7 Slide " + (cur + 1) + " / " + total;
-    pUi.notesTitle.textContent = s.t || ("Slide " + (cur + 1));
+    SF.setRichText(pUi.notesTitle, s.t || ("Slide " + (cur + 1)), pWin.document);
 
     var noteText = s.n || "";
     if (s.nh) {
@@ -2190,7 +2197,7 @@ _DECK_JS = r"""
       pUi.nextThumb.hidden = false;
       pUi.nextThumb.style.setProperty("--w", String(nxt.w));
       pUi.nextThumb.style.setProperty("--h", String(nxt.h));
-      pUi.nextTitle.textContent = (cur + 2) + ". " + (nxt.t || ("Slide " + (cur + 2)));
+      SF.setRichText(pUi.nextTitle, (cur + 2) + ". " + (nxt.t || ("Slide " + (cur + 2))), pWin.document);
       pUi.nextEnd.hidden = true;
       var nxtIdx = cur + 1;
       withSlideSvg(nxtIdx, function (svg) {
@@ -2257,7 +2264,8 @@ _DECK_JS = r"""
     var pPrev = pel("button", null, "\u2039 Prev"); pPrev.type = "button";
     var pJump = pel("select");
     slides.forEach(function (sl, idx) {
-      pJump.appendChild(new w.Option((idx + 1) + " / " + total + (sl.t ? " \u00b7 " + sl.t : ""), String(idx)));
+      var pOpt = sl.pt || sl.t;
+      pJump.appendChild(new w.Option((idx + 1) + " / " + total + (pOpt ? " \u00b7 " + pOpt : ""), String(idx)));
     });
     var pNext = pel("button", null, "Next \u203a"); pNext.type = "button";
     midGrp.append(pPrev, pJump, pNext);
@@ -2638,11 +2646,39 @@ def _split_toc_columns(entries: list[SectionRecord], ncols: int) -> list[list[Se
     return [entries[i:i + chunk] for i in range(0, len(entries), chunk)]
 
 
-def _ellipsize_line(text: str, size: float, max_w: float, font: str, bold: bool) -> str:
-    """Truncate ``text`` with an ellipsis only when a single line exceeds ``max_w``."""
-    if text_width(text, size, font=font, bold=bold) <= max_w:
+def _toc_line_width(text: str, size: float, font: str, bold: bool, enable_math: bool = True) -> float:
+    """Measure TOC row text width using exact KaTeX metrics for math tokens when ``enable_math`` is True."""
+    if enable_math and has_math_tokens(text):
+        return measure_mixed_line_metrics(
+            text, size, lambda seg_s: text_width(seg_s, size, font=font, bold=bold)
+        )[0]
+    return text_width(text, size, font=font, bold=bold)
+
+
+def _ellipsize_line(text: str, size: float, max_w: float, font: str, bold: bool, *, enable_math: bool = True) -> str:
+    """Truncate ``text`` with an ellipsis only when a single line exceeds ``max_w`` (never slicing mid-math)."""
+    if _toc_line_width(text, size, font, bold, enable_math) <= max_w:
         return text
     ell = "\u2026"
+    if enable_math and has_math_tokens(text):
+        segs, _ = split_math_tokens(text)
+        built = ""
+        for seg in segs:
+            tok = (f"$${seg.text}$$" if seg.display else f"${seg.text}$") if seg.is_math else seg.text
+            if _toc_line_width(built + tok + ell, size, font, bold, True) <= max_w:
+                built += tok
+                continue
+            if not seg.is_math:
+                lo_s, hi_s = 0, len(tok)
+                while lo_s < hi_s:
+                    mid_s = (lo_s + hi_s + 1) // 2
+                    if _toc_line_width((built + tok[:mid_s]).rstrip() + ell, size, font, bold, True) <= max_w:
+                        lo_s = mid_s
+                    else:
+                        hi_s = mid_s - 1
+                built = (built + tok[:lo_s]).rstrip()
+            break
+        return (built.rstrip() + ell) if built.strip() else ell
     lo, hi = 0, len(text)
     while lo < hi:
         mid = (lo + hi + 1) // 2
@@ -3184,13 +3220,13 @@ class Presentation:
                             )
                             tx = cx + 28.0
                         avail = max(40.0, col_w - (tx - cx) - page_w - 10.0)
-                        lbl = _ellipsize_line(entry.title, sec_size, avail, font, True)
+                        lbl = _ellipsize_line(entry.title, sec_size, avail, font, True, enable_math=slide.math)
                         row_parts.append(
                             f'<text x="{tx:.2f}" y="{mid_y + 0.34 * sec_size:.2f}" fill="{s.title_color}" '
                             f'font-family="{font_esc}" font-size="{sec_size}" font-weight="bold" text-anchor="start">{xml_escape(lbl)}</text>'
                         )
                         if page_txt:
-                            lx1 = tx + text_width(lbl, sec_size, font=font, bold=True) + 10.0
+                            lx1 = tx + _toc_line_width(lbl, sec_size, font, True, slide.math) + 10.0
                             lx2 = cx + col_w - page_w - 4.0
                             if lx2 - lx1 > 18.0:
                                 row_parts.append(
@@ -3214,7 +3250,7 @@ class Presentation:
                         else:
                             tx = indent_x
                         avail = max(30.0, col_w - (tx - cx) - page_w - 10.0)
-                        lbl = _ellipsize_line(entry.title, sub_size, avail, font, False)
+                        lbl = _ellipsize_line(entry.title, sub_size, avail, font, False, enable_math=slide.math)
                         row_parts.append(
                             f'<text x="{tx:.2f}" y="{mid_y + 0.33 * sub_size:.2f}" fill="{s.text_color}" '
                             f'font-family="{font_esc}" font-size="{sub_size}" text-anchor="start">{xml_escape(lbl)}</text>'
@@ -3781,15 +3817,25 @@ class Presentation:
                 if self.math and getattr(canvas, "math", True):
                     svg = upgrade_svg_math_text(svg)
                 fonts |= used
-                if tex_sink is not None and "data-sf-tex=" in svg:
-                    for m in re.finditer(r'data-sf-tex="([^"]*)"', svg):
-                        tex_sink.append(html.unescape(m.group(1)))
+                if tex_sink is not None:
+                    scan_markup_math_and_tips(
+                        svg,
+                        tex_sink,
+                        include_tips=bool(self.math and self.tooltips and getattr(canvas, "math", True)),
+                    )
+                slide_ttl = label or getattr(canvas, "title", None) or ""
+                if self.math and tex_sink is not None:
+                    collect_math_tex(slide_ttl, tex_sink)
                 entry: dict[str, Any] = {
-                    "t": label or getattr(canvas, "title", None) or "",
+                    "t": slide_ttl,
                     "w": canvas.width,
                     "h": canvas.height,
                     **svg_field(uniquify_svg_ids(svg, f"s{i}"), compress),
                 }
+                if self.math and slide_ttl and has_math_tokens(slide_ttl):
+                    plain_ttl = approx_math_plain_text(slide_ttl)
+                    if plain_ttl != slide_ttl:
+                        entry["pt"] = plain_ttl
                 note_txt = getattr(canvas, "notes", "") or ""
                 if note_txt:
                     entry["n"] = note_txt
@@ -3818,8 +3864,9 @@ class Presentation:
         tex_sink: list[str] = []
         payload, fonts = self._payload(compress, tex_sink=tex_sink)
         print_page = f"\n@media print {{ @page {{ size: {self.width}px {self.height}px; margin: 0; }} }}\n"
+        page_title = approx_math_plain_text(self.title) if (self.math and has_math_tokens(self.title)) else self.title
         return build_html_page(
-            self.title,
+            page_title,
             _DECK_CSS + print_page,
             fonts,
             _DECK_BODY,

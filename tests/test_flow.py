@@ -733,6 +733,176 @@ class FlowAutomationTests(unittest.TestCase):
                 f_bad.addElbowEdge("exists", "missing_target")
                 f_bad.addNode("exists", 100, 100, label="Exists")
 
+    def test_unified_node_geometry_matches_layout_premeasurement_across_all_shapes(self):
+        shapes_to_check = [
+            ("c_auto", ("circle", "auto"), "Rate Limiter\nToken bucket"),
+            ("c_fix", ("circle", 34), "Long circle label that wraps inside fixed radius"),
+            ("r_auto", ("rectangle", "auto", "auto", 10), "Order Saga\nState Machine"),
+            ("r_fix", ("rectangle", 36, 95, 8), "Long fixed width rectangle label wrapping to three lines"),
+            ("s_auto", ("stadium", "auto", "auto"), "202 Accepted\nPoll URI"),
+            ("d_auto", ("diamond", "auto", "auto"), "Cholesky $L L^\\top = H$\nSPD OK?"),
+            ("e_auto", ("ellipse", "auto", "auto"), "Anti-Entropy\nMerkle Gossip"),
+            ("p_auto", ("parallelogram", "auto", "auto", 65), "Wide Parallelogram\nrocksdb://ckpt_dir/epoch_4092"),
+            ("p_semi", ("parallelogram", "auto", 90, 62), "Semi-auto diag"),
+            ("p_fix", ("parallelogram", 150, 110, 60), "Fixed parallelogram diagonals"),
+        ]
+        f = Flow(800, 800, style=FlowStyle.theme("ocean", text_size=12.0))
+        used: set[str] = set()
+        for idx, (nid, shp, lbl) in enumerate(shapes_to_check):
+            cfg = f._normalizeLayoutNode({"id": nid, "label": lbl, "shape": shp}, used, "auto", {})
+            resolved_sh, pre_w, pre_h, _ = f._resolveLayoutShapeAndBox(cfg)
+            cfg["shape"] = resolved_sh
+            f._emitNodeFromDict(cfg, 200.0, 60.0 + idx * 70.0)
+            nd = f.nodes[nid]
+            self.assertAlmostEqual(float(nd["w"]), pre_w, places=6, msg=f"width drift on {nid}")
+            self.assertAlmostEqual(float(nd["h"]), pre_h, places=6, msg=f"height drift on {nid}")
+
+    def test_subgraph_groups_nested_z_order_and_non_member_detour(self):
+        # 1) Nested groups paint behind all nodes/edges, with outer group behind inner group,
+        #    and external non-member elbow edges detour cleanly around the group container.
+        f = Flow(340, 760, style=FlowStyle.theme("ocean"), background="white")
+        f.addNode("ext_l", 90, 180, label="Edge Client")
+        f.addNode("g_top", 370, 155, label="Private DB")
+        f.addNode("g_bot", 370, 235, label="Replica WAL")
+        f.addNode("ext_r", 660, 180, label="Audit Sink")
+
+        inner_box = f.addGroup(
+            ["g_top", "g_bot"],
+            label="Encrypted Storage",
+            id="inner_grp",
+            pad=14,
+            header_band=True,
+        )
+        outer_box = f.addGroup(
+            ["inner_grp"],
+            label="VPC Isolated Subnet",
+            id="outer_grp",
+            pad=18,
+            dashed=True,
+        )
+        self.assertLess(outer_box[0], inner_box[0])
+        self.assertLess(outer_box[1], inner_box[1])
+        self.assertGreater(outer_box[2], inner_box[2])
+        self.assertGreater(outer_box[3], inner_box[3])
+
+        # External arrow between ext_l and ext_r must detour around outer_grp!
+        pts_ext = f.addElbowEdge("ext_l", "ext_r", label="bypass audit")
+        for p0, p1 in zip(pts_ext[:-1], pts_ext[1:]):
+            self.assertFalse(Flow._segHitsBox(p0, p1, outer_box))
+
+        # Member arrow from ext_l into g_top is allowed to enter the group cleanly
+        pts_in = f.addElbowEdge("ext_l", "g_top", label="write")
+        self.assertGreaterEqual(len(pts_in), 2)
+
+        svg = f.toSvg()
+        ET.fromstring(svg)
+        # Outer group appears before inner group, and both appear before any node label in SVG paint order
+        self.assertLess(svg.index("VPC Isolated Subnet"), svg.index("Encrypted Storage"))
+        self.assertLess(svg.index("Encrypted Storage"), svg.index("Edge Client"))
+
+    def test_swimlanes_horizontal_vertical_and_auto_rank(self):
+        # 1) Horizontal slot-aligned swimlanes
+        f_h = Flow(style=FlowStyle.theme("slate", text_size=12.0), background="white")
+        lane_ids = f_h.addSwimlanes(
+            [
+                ("Client Tier", [("req", "Submit Order"), None, ("ok", "202 Accepted")]),
+                ("Gateway & Auth", [("gw", "Envoy Proxy"), ("auth", "JWT Valid?"), None]),
+                ("Ledger & Events", [None, ("db", "Append Journal"), ("cdc", "Publish Outbox")]),
+            ],
+            edges=[
+                ("req", "gw", "HTTPS"),
+                ("gw", "auth", "bearer"),
+                ("auth", "db", "Valid"),
+                ("db", "cdc", "commit"),
+                ("cdc", "ok", {"label": "poll URI", "dashed": True}),
+            ],
+            orientation="horizontal",
+        )
+        self.assertEqual(len(lane_ids), 3)
+        self.assertLess(f_h.nodes["req"]["y"], f_h.nodes["gw"]["y"])
+        self.assertLess(f_h.nodes["gw"]["y"], f_h.nodes["db"]["y"])
+        self.assertAlmostEqual(f_h.nodes["req"]["x"], f_h.nodes["gw"]["x"], places=2)
+        self.assertAlmostEqual(f_h.nodes["auth"]["x"], f_h.nodes["db"]["x"], places=2)
+        ET.fromstring(f_h.toSvg())
+
+        # 2) Vertical swimlanes with auto_rank=True and dark theme
+        f_v = Flow(style=FlowStyle.theme("midnight", text_size=12.0), background="#0f172a")
+        f_v.addSwimlanes(
+            {
+                "Ingest": [("s1", "Webhook"), ("s4", "Ack")],
+                "Compute": [("s2a", "Score A"), ("s2b", "Score B"), ("s3", "Merge")],
+            },
+            edges=[
+                ("s1", "s2a", "fan 1"),
+                ("s1", "s2b", "fan 2"),
+                ("s2a", "s3"),
+                ("s2b", "s3"),
+                ("s3", "s4", "done"),
+            ],
+            orientation="vertical",
+            auto_rank=True,
+            lane_gap=8,
+        )
+        # In vertical auto_rank mode, y increases with topological stage and x stays inside each column lane
+        self.assertLess(f_v.nodes["s1"]["y"], f_v.nodes["s2a"]["y"])
+        self.assertLess(f_v.nodes["s2a"]["y"], f_v.nodes["s3"]["y"])
+        self.assertLess(f_v.nodes["s3"]["y"], f_v.nodes["s4"]["y"])
+        self.assertLess(f_v.nodes["s1"]["x"], f_v.nodes["s2a"]["x"])
+        self.assertNotEqual(f_v.nodes["s2a"]["x"], f_v.nodes["s2b"]["x"])
+        ET.fromstring(f_v.toSvg())
+
+    def test_automatic_sugiyama_dag_layering_directions_cycles_and_groups(self):
+        # 1) Branching DAG with skip-layer edge, feedback retry cycle, self-loop, and declarative groups
+        f = Flow(style=FlowStyle.theme("forest", text_size=12.0), background="white")
+        layers = f.addDag(
+            nodes=[
+                {"id": "ing", "label": "Ingest Stream", "shape": "stadium", "group": "Ingress"},
+                {"id": "val", "label": "Schema OK?", "shape": "diamond", "group": "Ingress"},
+                {"id": "fe", "label": "Feature Join", "group": "Inference"},
+                {"id": "mdl", "label": "XGBoost Score", "group": "Inference"},
+                {"id": "dlq", "label": "Dead-Letter Sink", "shape": "parallelogram"},
+                {"id": "out", "label": "Emit Decision", "shape": "stadium"},
+            ],
+            edges=[
+                ("ing", "val", "avro"),
+                ("val", "fe", "Valid"),
+                ("val", "dlq", {"label": "Invalid", "dashed": True, "color": "#dc2626"}),
+                ("fe", "mdl", "features"),
+                ("mdl", "out", "p < 0.8"),
+                ("ing", "out", {"label": "fast-path cache", "dashed": True}),  # skip-rank edge!
+                ("mdl", "fe", {"label": "stale cache", "dashed": True}),       # feedback cycle!
+                ("dlq", "dlq", {"label": "backoff", "port": "S"}),             # self-loop!
+            ],
+            direction="LR",
+        )
+        self.assertGreaterEqual(len(layers), 4)
+        self.assertEqual(layers[0], ["ing"])
+        self.assertLess(f.nodes["ing"]["x"], f.nodes["val"]["x"])
+        self.assertLess(f.nodes["val"]["x"], f.nodes["fe"]["x"])
+        self.assertLess(f.nodes["fe"]["x"], f.nodes["mdl"]["x"])
+        self.assertLess(f.nodes["mdl"]["x"], f.nodes["out"]["x"])
+
+        # Declarative groups must not overlap each other
+        g_boxes = [g["box"] for g in f.groups.values()]
+        self.assertEqual(len(g_boxes), 2)
+        self.assertEqual(Flow._boxOverlapArea(g_boxes[0], g_boxes[1]), 0.0)
+        ET.fromstring(f.toSvg())
+
+        # 2) Top-to-Bottom ("TB") crossing minimization & collinear chain alignment
+        f_tb = Flow(style=FlowStyle.theme("sunset", text_size=12.0), background="white")
+        # Deliberately pass crossed order in layer 1 (b2 declared before b1 while a1->b1 and a2->b2)
+        f_tb.addDag(
+            nodes=["a1", "a2", "b2", "b1", "c1", "c2"],
+            edges=[("a1", "b1"), ("a2", "b2"), ("b1", "c1"), ("b2", "c2")],
+            direction="TB",
+        )
+        # Crossing minimization uncrosses b1/b2 so a1, b1, c1 share left x and a2, b2, c2 share right x!
+        self.assertLess(f_tb.nodes["a1"]["x"], f_tb.nodes["a2"]["x"])
+        self.assertLess(f_tb.nodes["b1"]["x"], f_tb.nodes["b2"]["x"])
+        self.assertAlmostEqual(f_tb.nodes["a1"]["x"], f_tb.nodes["b1"]["x"], places=2)
+        self.assertAlmostEqual(f_tb.nodes["b1"]["x"], f_tb.nodes["c1"]["x"], places=2)
+        ET.fromstring(f_tb.toSvg())
+
 
 if __name__ == "__main__":
     unittest.main()

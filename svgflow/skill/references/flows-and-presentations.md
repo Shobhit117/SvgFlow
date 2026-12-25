@@ -6,7 +6,7 @@ Load this reference when building architecture/pipeline `Flow` diagrams or singl
 
 ## 1. `Flow` & `FlowStyle` (Routed Diagrams)
 
-Prefer the **zero-coordinate auto-layout helpers** (`addRow`, `addColumn`, `addGrid`) over hand-calculating pixel coordinates whenever nodes follow a pipeline, stack, or branching DAG.
+Prefer the **zero-coordinate auto-layout helpers** (`addDag`, `addSwimlanes`, `addRow`, `addColumn`, `addGrid`, plus `addGroup` subgraph containers) over hand-calculating pixel coordinates whenever nodes follow a pipeline, stack, swimlane workflow, or branching/cyclic graph.
 
 ```python
 from svgflow import Flow, FlowStyle
@@ -37,7 +37,59 @@ ids = f.addRow(
 f.addElbowEdge("Publish", "Ingest ERP", label="nightly recalibration")
 ```
 
-### Branching & Mixed-Shape DAGs with `addGrid` (Zero Pixel Math)
+### Automatic Sugiyama DAG Layering & Subgraph Containers (`addDag` & `addGroup`)
+Pass arbitrary `nodes` and `edges` (even with skip-layer arcs, feedback retry cycles, or self-loops!) to `addDag` (`direction="LR" | "TB" | "RL" | "BT"`). Group nodes into labeled background containers either declaratively via `"group": "..."` / `groups=[...]` on `addDag`, or on any layout via `flow.addGroup(nodes, label=..., header_band=True, dashed=True)` (supports nesting by passing inner group IDs; external non-member arrows detour around groups automatically!):
+```python
+g = Flow(style=FlowStyle.theme("ocean"), background="white")
+layers = g.addDag(
+    nodes=[
+        {"id": "ing", "label": "Ingest Events", "shape": "stadium", "group": "Ingress Tier"},
+        {"id": "ok",  "label": "Schema Valid?", "shape": "diamond", "group": "Ingress Tier"},
+        {"id": "fe",  "label": "Feature Join",  "group": "Online Scoring"},
+        {"id": "mdl", "label": "Policy Solve",  "group": "Online Scoring"},
+        {"id": "dlq", "label": "Kafka DLQ",     "shape": "parallelogram"},
+        {"id": "out", "label": "Emit Action",   "shape": "stadium"},
+    ],
+    edges=[
+        ("ing", "ok", "avro"),
+        ("ok",  "fe", "Yes"),
+        ("ok",  "dlq", {"label": "No", "color": "#dc2626", "dashed": True}),
+        ("fe",  "mdl", "state"),
+        ("mdl", "out", "commit"),
+        ("mdl", "fe",  {"label": "cache miss", "dashed": True}),  # feedback cycle handled automatically!
+    ],
+    direction="LR",       # "LR" | "TB" | "RL" | "BT"
+    layer_gap=None,       # None = auto label/fan-out spacing, or float / list[float] (px)
+    node_gap=None,        # None = auto within-layer spacing, or float (px)
+)
+# Standalone / nested subgraph container around any existing node IDs or group IDs:
+# g.addGroup(["dlq"], label="Quarantine", header_band=True, dashed=True, pad=16)
+```
+
+### Cross-Functional Swimlanes (`addSwimlanes`)
+Use `addSwimlanes` for horizontal (row-band) or vertical (column-band) multi-tier workflows. Use `None` placeholders to align explicit stage columns, or pass `auto_rank=True` to assign topological stages automatically from `edges`:
+```python
+sw = Flow(style=FlowStyle.theme("slate"), background="white")
+sw.addSwimlanes(
+    [
+        ("Client",  [("req", "POST /orders"), None, ("ack", "202 Accepted")]),
+        ("Gateway", [("gw", "Envoy mTLS"), ("jwt", "JWT Valid?"), None]),
+        ("Storage", [None, ("db", "Append Ledger"), ("cdc", "Outbox Event")]),
+    ],
+    edges=[
+        ("req", "gw", "HTTPS"),
+        ("gw", "jwt", "bearer"),
+        ("jwt", "db", "Valid"),
+        ("db", "cdc", "tx"),
+        ("cdc", "ack", {"label": "poll URI", "dashed": True}),
+    ],
+    orientation="horizontal",  # "horizontal" (left header cells) or "vertical" (top header cells)
+    auto_rank=False,           # True computes topological stages automatically from edges
+    lane_gap=0,                # >0 separates lanes into rounded cards
+)
+```
+
+### Branching & Mixed-Shape Matrices with `addGrid` (Explicit Row/Col Control)
 Use `None` for empty grid cells, dict node specs (`{"id": ..., "label": ..., "shape": ..., "color": ..., "border": ...}`) to mix shapes/colors per cell, `uniform_size=False` when mixing compact circles/diamonds with large boxes, and `connect=False` + `addElbowEdge(...)` when styling individual branches (`dashed`, `color`, loops). Pass `gap=70` or `col_gap=80, row_gap=55` (or per-corridor lists like `col_gap=[50, 110]`) to tune grid spacing manually:
 ```python
 dag = Flow(style=FlowStyle.theme("slate"), background="white")

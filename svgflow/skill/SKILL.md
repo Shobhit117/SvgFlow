@@ -16,7 +16,7 @@ description: >-
 
 > **Do NOT read `site-packages/svgflow/*.py` source files to learn the API.** Those files contain thousands of lines of low-level SVG/JS/CSS runtime code. Everything needed for **`HtmlReport`**, **`DataFramePlots`**, **tables**, and **`Presentation` / `Slide` decks** is in this file. Read additional references **only when needed**:
 > - Custom `Plot` series (`xscale="log"`, `yscale="log"`, `addCandlestick`, `addContour`, `addHistogram`, `addEcdf`, `addViolinPlot`, `addBoxPlot`, `addGantt`, `addHeatmap`, `addBubblePlot`, `addFillBetween`, `addErrorBars`), `Figure` subplot grids, vector SVG `addTable`, fonts & PNG/PDF/LaTeX export → [references/plots-and-figures.md](./references/plots-and-figures.md)
-> - `Flow` diagram layouts (`Flow()`, `addRow`, `addColumn`, `addGrid`, `gap` / `col_gap` / `row_gap`, mixed-shape node dicts, `addElbowEdge`, `addSelfEdge(..., port=...)`) & advanced slide recipes → [references/flows-and-presentations.md](./references/flows-and-presentations.md)
+> - `Flow` diagram layouts (`Flow()`, `addDag`, `addSwimlanes`, `addGroup`, `addRow`, `addColumn`, `addGrid`, `gap` / `col_gap` / `row_gap`, mixed-shape node dicts, `addElbowEdge`, `addSelfEdge(..., port=...)`) & advanced slide recipes → [references/flows-and-presentations.md](./references/flows-and-presentations.md)
 
 ---
 

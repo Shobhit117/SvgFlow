@@ -14,9 +14,6 @@ authors = [
   { name = "Shobhit Bhatnagar", email = "shb.bhatnagar.96@gmail.com" },
 ]
 dependencies = ["numpy>=1.23"]
-
-[project.optional-dependencies]
-playwright = ["playwright>=1.40"]
 keywords = [
   "svg",
   "plotting",
@@ -38,6 +35,9 @@ classifiers = [
   "Topic :: Multimedia :: Graphics",
   "Topic :: Scientific/Engineering :: Visualization",
 ]
+
+[project.optional-dependencies]
+playwright = ["playwright>=1.40"]
 
 [project.scripts]
 svgflow = "svgflow.__main__:main"

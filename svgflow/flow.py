@@ -1766,7 +1766,9 @@ class Flow(Canvas):
             and dx < -1e-3
             and abs(dy) <= 0.65 * (float(self.nodes[node1]['h']) + float(self.nodes[node2]['h']))
         ):
-            clear_gap = float(p1_0[0]) - float(p2_0[0])
+            raw_p1_x = float(self.getPort(node1, f0)[0])  # type: ignore[arg-type]
+            raw_p2_x = float(self.getPort(node2, t0)[0])  # type: ignore[arg-type]
+            clear_gap = raw_p1_x - raw_p2_x
             if clear_gap < 2.2 * float(stub):
                 same_row_backward_tight = True
             elif label is not None:
@@ -1821,7 +1823,7 @@ class Flow(Canvas):
             pa = self._portPointWithSlot(node1, fp, *fs_c)
             pb = self._portPointWithSlot(node2, tp, *ts_c)
             min_len = abs(float(pb[0]) - float(pa[0])) + abs(float(pb[1]) - float(pa[1]))
-            tight_pen = 350.0 if (same_row_backward_tight and (fp, tp) == (f0, t0)) else 0.0
+            tight_pen = 650.0 if (same_row_backward_tight and (fp, tp) == (f0, t0)) else 0.0
             base_lb = tight_pen + 0.35 * min_len + 22.0 * idx_c
             if base_lb >= best_cost:
                 continue

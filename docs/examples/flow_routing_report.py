@@ -1187,7 +1187,7 @@ def build_report() -> HtmlReport:
     ])
     report.addEquation(
         r"J(f, t) = 10^6\,\mathbb{I}_{\text{node}} + 800\,\mathbb{I}_{\text{trunk}} + 180\,N_{\text{cross}} "
-        r"+ 55\,N_{\text{shared}} + 45\,N_{\text{bends}} + 0.35\,L_{\text{path}} + 22\,\operatorname{rank}(f,t) + 350\,\mathbb{I}_{\text{tight}}",
+        r"+ 55\,N_{\text{shared}} + 45\,N_{\text{bends}} + 0.35\,L_{\text{path}} + 22\,\operatorname{rank}(f,t) + 650\,\mathbb{I}_{\text{tight}}",
         caption="Multi-objective port-pair cost function minimized by `Flow._chooseElbowPorts`.",
         label="eq:port-cost",
     )

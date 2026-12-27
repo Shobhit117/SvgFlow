@@ -1683,6 +1683,48 @@ class Flow(Canvas):
             segs.extend(r_segs)
         return segs, shared
 
+    def _prospectiveSlot(
+        self,
+        here_id: str,
+        here_port: str,
+        other_id: str,
+        other_port: str,
+        exclude_idx: int | None = None,
+    ) -> tuple[int, int]:
+        """Return prospective ``(slot_index, slot_count)`` on ``(here_id, here_port)`` for candidate ``(other_id, other_port)``."""
+        hx, hy = float(self.nodes[here_id]["x"]), float(self.nodes[here_id]["y"])
+
+        def _slot_key(oid: str, oport: str) -> float:
+            """Compute transverse topological sort key for ``(oid, oport)`` relative to ``(here_id, here_port)``."""
+            ox, oy = float(self.nodes[oid]["x"]), float(self.nodes[oid]["y"])
+            delta = (oy - hy) if here_port in ("E", "W") else (ox - hx)
+            if here_port == oport and abs(delta) > 1e-3:
+                return 1.0 / delta
+            return delta
+
+        entries: list[tuple[float, int]] = []
+        for rec in self._elbow_records:
+            r_idx = int(rec.get("idx", -1))
+            if exclude_idx is not None and r_idx == exclude_idx:
+                continue
+            if not rec.get("auto_ports", False):
+                continue
+            u, v = rec["node1"], rec["node2"]
+            fp_r, tp_r = rec["from_port"], rec["to_port"]
+            if u == here_id and fp_r == here_port:
+                entries.append((_slot_key(v, tp_r), r_idx))
+            if v == here_id and tp_r == here_port:
+                entries.append((_slot_key(u, fp_r), r_idx))
+
+        cand_idx = exclude_idx if exclude_idx is not None else len(self._elbow_records)
+        entries.append((_slot_key(other_id, other_port), cand_idx))
+        entries.sort(key=lambda t: (t[0], t[1]))
+        cnt = len(entries)
+        for s_idx, (_, e_idx) in enumerate(entries):
+            if e_idx == cand_idx:
+                return (s_idx, cnt)
+        return (0, cnt)
+
     def _chooseElbowPorts(
         self,
         node1: str,
@@ -1706,8 +1748,14 @@ class Flow(Canvas):
         dy = float(self.nodes[node2]['y']) - float(self.nodes[node1]['y'])
         clearance = max(8.0, 0.45 * float(stub))
         prior = self._priorElbowSegments(exclude_idx)
-        p1_0, p2_0 = self.getPort(node1, f0), self.getPort(node2, t0)  # type: ignore[arg-type]
-        pts0 = self._routeOrthogonal(p1_0, self._PORT_DIRS[f0], p2_0, self._PORT_DIRS[t0], stub)
+        fs0 = self._prospectiveSlot(node1, f0, node2, t0, exclude_idx)
+        ts0 = self._prospectiveSlot(node2, t0, node1, f0, exclude_idx)
+        p1_0 = self._portPointWithSlot(node1, f0, *fs0)
+        p2_0 = self._portPointWithSlot(node2, t0, *ts0)
+        pts0 = (
+            self._tryStraightenOpposingPorts(node1, f0, fs0, node2, t0, ts0, stub, prior)
+            or self._routeOrthogonal(p1_0, self._PORT_DIRS[f0], p2_0, self._PORT_DIRS[t0], stub)
+        )
 
         # Backward horizontal feedback edge in the same row: avoid squeezing into a narrow inter-node gap
         # when a forward edge already uses that gap or when the backward label is wider than the gap.
@@ -1768,7 +1816,10 @@ class Flow(Canvas):
         best_pair = dedup_cands[0]
         best_cost = float("inf")
         for idx_c, (fp, tp) in enumerate(dedup_cands):
-            pa, pb = self.getPort(node1, fp), self.getPort(node2, tp)  # type: ignore[arg-type]
+            fs_c = self._prospectiveSlot(node1, fp, node2, tp, exclude_idx)
+            ts_c = self._prospectiveSlot(node2, tp, node1, fp, exclude_idx)
+            pa = self._portPointWithSlot(node1, fp, *fs_c)
+            pb = self._portPointWithSlot(node2, tp, *ts_c)
             min_len = abs(float(pb[0]) - float(pa[0])) + abs(float(pb[1]) - float(pa[1]))
             tight_pen = 350.0 if (same_row_backward_tight and (fp, tp) == (f0, t0)) else 0.0
             base_lb = tight_pen + 0.35 * min_len + 22.0 * idx_c
@@ -1777,7 +1828,10 @@ class Flow(Canvas):
             prior_trunks, shared_faces = self._priorSegmentsForPortPair(node1, fp, node2, tp, exclude_idx)
             if base_lb + 55.0 * shared_faces >= best_cost:
                 continue
-            pts = self._routeWithObstacles(node1, pa, fp, node2, pb, tp, stub, prior_trunks)
+            pts = (
+                self._tryStraightenOpposingPorts(node1, fp, fs_c, node2, tp, ts_c, stub, prior_trunks)
+                or self._routeWithObstacles(node1, pa, fp, node2, pb, tp, stub, prior_trunks)
+            )
             hits_node = self._routeHitsObstacles(pts, node1, node2, clearance * 0.7, ())
             hits_prior = self._routeHitsObstacles(pts, node1, node2, clearance * 0.4, prior_trunks)
             crossings = self._countRouteCrossings(pts, prior_trunks)
@@ -2578,23 +2632,27 @@ class Flow(Canvas):
         if ntype == "rectangle":
             span = float(node["h"] if ax == 1 else node["w"])
             rx = min(float(node.get("rx", 0.0)), 0.5 * float(node["w"]), 0.5 * float(node["h"]))
-            half = max(5.5, 0.5 * span - 0.85 * rx)
+            corner_clear = max(rx + 3.5, 5.5)
+            half = max(0.0, 0.5 * span - corner_clear)
             s_lo, s_hi = c_t - half, c_t + half
         elif ntype == "stadium":
             w_s, h_s = float(node["w"]), float(node["h"])
             if (port in ("E", "W") and w_s >= h_s - 1e-6) or (port in ("N", "S") and h_s > w_s + 1e-6):
                 r_cap = 0.5 * (h_s if ax == 1 else w_s)
-                s_lo, s_hi = c_t - 0.72 * r_cap, c_t + 0.72 * r_cap
+                cap_frac = 0.48 if slot_count <= 1 else 0.68
+                s_lo, s_hi = c_t - cap_frac * r_cap, c_t + cap_frac * r_cap
             else:
                 r_cap = 0.5 * min(w_s, h_s)
-                flat_half = max(5.5, 0.5 * abs(w_s - h_s) + 0.25 * r_cap)
+                flat_half = max(0.0, 0.5 * abs(w_s - h_s) + 0.15 * r_cap)
                 s_lo, s_hi = c_t - flat_half, c_t + flat_half
         elif ntype == "circle":
             r = float(node["r"])
-            s_lo, s_hi = c_t - 0.72 * r, c_t + 0.72 * r
+            r_frac = 0.50 if slot_count <= 1 else 0.70
+            s_lo, s_hi = c_t - r_frac * r, c_t + r_frac * r
         elif ntype == "ellipse":
             rad = float(node["b"] if ax == 1 else node["a"])
-            s_lo, s_hi = c_t - 0.72 * rad, c_t + 0.72 * rad
+            r_frac = 0.50 if slot_count <= 1 else 0.70
+            s_lo, s_hi = c_t - r_frac * rad, c_t + r_frac * rad
         elif ntype == "diamond":
             if slot_count <= 1:
                 return (t_cur, t_cur)
@@ -2627,6 +2685,60 @@ class Flow(Canvas):
                 hi = min(hi, max(t_cur, vor_hi))
         return (lo, hi)
 
+    def _tryStraightenOpposingPorts(
+        self,
+        node1: str,
+        fp: str,
+        from_slot: tuple[int, int],
+        node2: str,
+        tp: str,
+        to_slot: tuple[int, int],
+        stub: Number,
+        prior_segs: Sequence[tuple[Point, Point]],
+    ) -> list[Point] | None:
+        """Return a straight 2-point arrow ``[q1, q2]`` if opposing faces overlap cleanly in Voronoi transverse intervals."""
+        p1 = self._portPointWithSlot(node1, fp, *from_slot)
+        p2 = self._portPointWithSlot(node2, tp, *to_slot)
+        d1, d2 = self._PORT_DIRS[fp], self._PORT_DIRS[tp]
+        is_horiz_opp = fp in ("E", "W") and d1[0] == -d2[0] and (float(p2[0]) - float(p1[0])) * d1[0] > 4.0
+        is_vert_opp = fp in ("N", "S") and d1[1] == -d2[1] and (float(p2[1]) - float(p1[1])) * d1[1] > 4.0
+        if not (is_horiz_opp or is_vert_opp):
+            return None
+        ax = 1 if is_horiz_opp else 0
+        t1, t2 = float(p1[ax]), float(p2[ax])
+        c1 = float(self.nodes[node1]["y" if ax == 1 else "x"])
+        c2 = float(self.nodes[node2]["y" if ax == 1 else "x"])
+        span1 = float(self.nodes[node1]["h" if ax == 1 else "w"])
+        span2 = float(self.nodes[node2]["h" if ax == 1 else "w"])
+        should_align = (from_slot[1] > 1 or to_slot[1] > 1) or (abs(c1 - c2) <= 0.45 * max(span1, span2))
+        if not should_align:
+            return None
+        lo1, hi1 = self._portTransverseRange(node1, fp, *from_slot)
+        lo2, hi2 = self._portTransverseRange(node2, tp, *to_slot)
+        ov_lo, ov_hi = max(lo1, lo2), min(hi1, hi2)
+        if ov_lo > ov_hi + 1e-6:
+            return None
+        span_iv1 = max(0.0, hi1 - lo1)
+        span_iv2 = max(0.0, hi2 - lo2)
+        if from_slot[1] > 1 and to_slot[1] == 1 and span_iv2 <= span_iv1 + 1e-6:
+            target_t = t2
+        elif to_slot[1] > 1 and from_slot[1] == 1 and span_iv1 <= span_iv2 + 1e-6:
+            target_t = t1
+        else:
+            r1 = max(3.5, 0.5 * span_iv1)
+            r2 = max(3.5, 0.5 * span_iv2)
+            w1 = (2.0 if (from_slot[1] == 1 and to_slot[1] > 1) else 1.0) / (r1 * r1)
+            w2 = (2.0 if (to_slot[1] == 1 and from_slot[1] > 1) else 1.0) / (r2 * r2)
+            target_t = (w1 * t1 + w2 * t2) / (w1 + w2)
+        t_star = min(max(target_t, ov_lo), min(ov_hi, max(ov_lo, ov_hi)))
+        q1 = self._portPointAtTransverse(node1, fp, t_star)
+        q2 = self._portPointAtTransverse(node2, tp, t_star)
+        fwd = (float(q2[0]) - float(q1[0])) * d1[0] if is_horiz_opp else (float(q2[1]) - float(q1[1])) * d1[1]
+        clearance = max(8.0, 0.45 * max(8.0, float(stub)))
+        if fwd > 4.0 and not self._routeHitsObstacles([q1, q2], node1, node2, clearance, prior_segs):
+            return [q1, q2]
+        return None
+
     def _computeElbowPoints(
         self,
         rec: dict[str, Any],
@@ -2641,41 +2753,11 @@ class Flow(Canvas):
         waypoints = p["waypoints"]
         if waypoints:
             return self._simplifyPath([self.getPort(node1, fp), *waypoints, self.getPort(node2, tp)])
+        straight = self._tryStraightenOpposingPorts(node1, fp, from_slot, node2, tp, to_slot, p["stub"], prior_segs)
+        if straight is not None:
+            return straight
         p1 = self._portPointWithSlot(node1, fp, *from_slot)
         p2 = self._portPointWithSlot(node2, tp, *to_slot)
-
-        # When opposing cardinal faces overlap, align attachment points for a straight 2-point arrow
-        # instead of inserting artificial S-bends from asymmetric port slotting or slight height offsets.
-        d1, d2 = self._PORT_DIRS[fp], self._PORT_DIRS[tp]
-        is_horiz_opp = fp in ("E", "W") and d1[0] == -d2[0] and (float(p2[0]) - float(p1[0])) * d1[0] > 4.0
-        is_vert_opp = fp in ("N", "S") and d1[1] == -d2[1] and (float(p2[1]) - float(p1[1])) * d1[1] > 4.0
-        if is_horiz_opp or is_vert_opp:
-            ax = 1 if is_horiz_opp else 0
-            t1, t2 = float(p1[ax]), float(p2[ax])
-            c1 = float(self.nodes[node1]["y" if ax == 1 else "x"])
-            c2 = float(self.nodes[node2]["y" if ax == 1 else "x"])
-            span1 = float(self.nodes[node1]["h" if ax == 1 else "w"])
-            span2 = float(self.nodes[node2]["h" if ax == 1 else "w"])
-            should_align = (from_slot[1] > 1 or to_slot[1] > 1) or (abs(c1 - c2) <= 0.45 * max(span1, span2))
-            if should_align:
-                lo1, hi1 = self._portTransverseRange(node1, fp, *from_slot)
-                lo2, hi2 = self._portTransverseRange(node2, tp, *to_slot)
-                ov_lo, ov_hi = max(lo1, lo2), min(hi1, hi2)
-                if ov_lo <= ov_hi + 1e-6:
-                    if from_slot[1] > 1 and to_slot[1] == 1:
-                        target_t = t1
-                    elif to_slot[1] > 1 and from_slot[1] == 1:
-                        target_t = t2
-                    else:
-                        target_t = 0.5 * (t1 + t2)
-                    t_star = min(max(target_t, ov_lo), min(ov_hi, max(ov_lo, ov_hi)))
-                    q1 = self._portPointAtTransverse(node1, fp, t_star)
-                    q2 = self._portPointAtTransverse(node2, tp, t_star)
-                    fwd = (float(q2[0]) - float(q1[0])) * d1[0] if is_horiz_opp else (float(q2[1]) - float(q1[1])) * d1[1]
-                    clearance = max(8.0, 0.45 * max(8.0, float(p["stub"])))
-                    if fwd > 4.0 and not self._routeHitsObstacles([q1, q2], node1, node2, clearance, prior_segs):
-                        return [q1, q2]
-
         return self._routeWithObstacles(node1, p1, fp, node2, p2, tp, p["stub"], prior_segs)
 
     def _emitElbowRecordMarkup(

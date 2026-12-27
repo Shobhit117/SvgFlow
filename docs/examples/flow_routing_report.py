@@ -378,7 +378,7 @@ def build_slotting_and_voronoi_figure() -> Figure:
         style=FlowStyle.theme("teal", text_size=11.5, edge_text_size=10.5),
         caption="Voronoi transverse interval overlap snaps opposing faces into straight 2-point arrows",
     )
-    f_bl.addNode("hub", 110, 115, shape=("rectangle", 128, 128, 12), label="Tall Router\n(3 East slots)\n[lo, hi] Voronoi")
+    f_bl.addNode("hub", 110, 115, shape=("rectangle", 152, 128, 12), label="Tall Router\n(3 East slots)\n[lo, hi] Voronoi")
     f_bl.addNode("t1", 345, 58, shape=("rectangle", 38, 126, 8), label="Fast Tier (y=58)")
     f_bl.addNode("t2", 345, 115, shape=("rectangle", 38, 126, 8), label="Batch Tier (y=115)")
     f_bl.addNode("t3", 345, 172, shape=("rectangle", 38, 126, 8), label="Cold Tier (y=172)")
@@ -1175,10 +1175,11 @@ def build_report() -> HtmlReport:
         "pair: `('E', 'W')` / `('W', 'E')` when $|\\Delta x| \\ge |\\Delta y|$, or `('S', 'N')` / `('N', 'S')` vertically "
         "(with an asymmetric backward-diagonal rule: when $\\Delta x < 0$ and $|\\Delta y| \\ge 0.5|\\Delta x|$, vertical "
         "`S→N` / `N→S` ports are preferred immediately so backward diagonal feedback arrows do not cram into horizontal corridors).",
-        "**Fast $O(1)$ exit**: `_chooseElbowPorts` tests the closed-form orthogonal polyline (`_routeOrthogonal`) between "
-        "those natural facing ports. If it hits zero nodes, overlaps zero prior trunks, has zero crossings, and is "
-        "not a `same_row_backward_tight` feedback edge (a same-row $\\Delta x < 0$ edge whose inter-node gap is narrower "
-        "than $2.2 \\cdot \\text{stub}$ or narrower than its own label width), `(f0, t0)` is accepted immediately!",
+        "**Fast $O(1)$ exit with prospective slotting**: `_chooseElbowPorts` predicts the topological slot `_prospectiveSlot` "
+        "each endpoint would occupy on `(f0, t0)` and checks Voronoi opposing-port straightening (`_tryStraightenOpposingPorts`) "
+        "or the closed-form orthogonal polyline (`_routeOrthogonal`). If it hits zero nodes, overlaps zero prior trunks, has zero "
+        "crossings, and is not a `same_row_backward_tight` feedback edge (a same-row $\\Delta x < 0$ edge whose inter-node gap is "
+        "narrower than $2.2 \\cdot \\text{stub}$ or narrower than its own label width), `(f0, t0)` is accepted immediately!",
         "**Branch-and-bound candidate search**: Otherwise, `Flow` builds an ordered candidate list of up to 10 `(from_port, to_port)` "
         "pairs (including `('S', 'S')` and `('N', 'N')` U-turn bypasses for horizontal skips/loops, or `('E', 'E')` / `('W', 'W')` "
         "for vertical loops). Candidates whose optimistic Manhattan lower bound already exceeds `best_cost` are pruned "
@@ -1219,13 +1220,14 @@ def build_report() -> HtmlReport:
         "connecting to three separate downstream boxes whose single `W` slots sit at slightly different heights "
         "($y \\in \\{58, 115, 172\\}$), naive routing draws unnecessary 4-point Z-jogs even though each downstream box's "
         "flat West face overlaps the hub's East face!",
-        "Before invoking orthogonal routing, `_computeElbowPoints` computes each endpoint's **Voronoi non-colliding "
-        "transverse interval** `[lo, hi]` via `_portTransverseRange`: bounded by the shape's flat/arc usable span and "
-        "clamped midway to adjacent slots on the same face ($\\tfrac{1}{2}(t_{\\text{adj}} + t_{\\text{cur}}) \\pm 5.25\\text{ px}$, "
-        "preserving $\\ge 10.5\\text{ px}$ neighbor clearance). Whenever two opposing faces (`E↔W` or `S↔N`) have "
-        "overlapping Voronoi intervals ($\\max(\\text{lo}_1, \\text{lo}_2) \\le \\min(\\text{hi}_1, \\text{hi}_2)$) and "
-        "the direct chord $[q_1(t^*), q_2(t^*)]$ is obstacle-free, both endpoints snap to a shared coordinate $t^*$, "
-        "emitting a clean **2-point straight arrow** ({ref:fig:slotting-voronoi}, bottom-left).",
+        "Before invoking orthogonal routing, `_tryStraightenOpposingPorts` computes each endpoint's **Voronoi non-colliding "
+        "transverse interval** `[lo, hi]` via `_portTransverseRange`: inset from rounded corners and arrowhead barbs "
+        "($\\max(r_x + 3.5,\\, 5.5)\\text{ px}$ on rectangles) and clamped midway to adjacent slots on the same face "
+        "($\\tfrac{1}{2}(t_{\\text{adj}} + t_{\\text{cur}}) \\pm 5.25\\text{ px}$, preserving $\\ge 10.5\\text{ px}$ neighbor clearance). "
+        "Whenever two opposing faces (`E↔W` or `S↔N`) have overlapping Voronoi intervals "
+        "($\\max(\\text{lo}_1, \\text{lo}_2) \\le \\min(\\text{hi}_1, \\text{hi}_2)$) and the direct chord $[q_1(t^*), q_2(t^*)]$ "
+        "is obstacle-free, both endpoints snap to a shared coordinate $t^*$ prioritizing the narrower/single-slot face's center "
+        "(inverse-slack weighted), emitting a centered **2-point straight arrow** ({ref:fig:slotting-voronoi}, bottom-left).",
     ])
 
     report.addFigure(

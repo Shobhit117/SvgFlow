@@ -903,6 +903,53 @@ class FlowAutomationTests(unittest.TestCase):
         self.assertAlmostEqual(f_tb.nodes["b1"]["x"], f_tb.nodes["c1"]["x"], places=2)
         ET.fromstring(f_tb.toSvg())
 
+    def test_tall_hub_fanout_voronoi_center_alignment_and_corner_clearance(self):
+        # 1) When a tall hub spans all 3 stacked targets, all 3 auto-port edges exit East and
+        #    Voronoi-straighten into 2-point horizontal arrows centered on each target box.
+        f_full = Flow(240, 460, style=FlowStyle.theme("teal", text_size=11.5, edge_text_size=10.5))
+        f_full.addNode("hub", 110, 115, shape=("rectangle", 152, 128, 12), label="Tall Router")
+        f_full.addNode("t1", 345, 58, shape=("rectangle", 38, 126, 8), label="Fast Tier")
+        f_full.addNode("t2", 345, 115, shape=("rectangle", 38, 126, 8), label="Batch Tier")
+        f_full.addNode("t3", 345, 172, shape=("rectangle", 38, 126, 8), label="Cold Tier")
+        p1 = f_full.addElbowEdge("hub", "t1", label="fast")
+        p2 = f_full.addElbowEdge("hub", "t2", label="batch")
+        p3 = f_full.addElbowEdge("hub", "t3", label="cold")
+
+        for rec, expected_y in zip(f_full._elbow_records, (58.0, 115.0, 172.0)):
+            self.assertEqual((rec["from_port"], rec["to_port"]), ("E", "W"))
+            pts = rec["points"]
+            self.assertEqual(len(pts), 2)
+            self.assertAlmostEqual(pts[0][1], expected_y, places=2)
+            self.assertAlmostEqual(pts[1][1], expected_y, places=2)
+        self.assertEqual((len(p1), len(p2), len(p3)), (2, 2, 2))
+
+        # 2) When outer targets extend past the hub's flat East wall (hub h=128, flat East [63, 167]),
+        #    all 3 edges still share the hub's East face (never detouring via South), the middle tier
+        #    attaches dead-center at y=115, and outer tiers enter target centers via clean elbows
+        #    rather than stabbing the rounded corners (rx=8 -> flat West [47, 69] / [161, 183]).
+        f_part = Flow(240, 460, style=FlowStyle.theme("teal", text_size=11.5, edge_text_size=10.5))
+        f_part.addNode("hub", 110, 115, shape=("rectangle", 128, 128, 12), label="Router")
+        f_part.addNode("t1", 345, 58, shape=("rectangle", 38, 126, 8), label="Fast Tier")
+        f_part.addNode("t2", 345, 115, shape=("rectangle", 38, 126, 8), label="Batch Tier")
+        f_part.addNode("t3", 345, 172, shape=("rectangle", 38, 126, 8), label="Cold Tier")
+        f_part.addElbowEdge("hub", "t1")
+        f_part.addElbowEdge("hub", "t2")
+        f_part.addElbowEdge("hub", "t3")
+
+        for rec, expected_y in zip(f_part._elbow_records, (58.0, 115.0, 172.0)):
+            self.assertEqual((rec["from_port"], rec["to_port"]), ("E", "W"))
+            self.assertAlmostEqual(rec["points"][-1][1], expected_y, places=2)
+        self.assertEqual(len(f_part._elbow_records[1]["points"]), 2)
+        self.assertEqual(len(f_part._elbow_records[0]["points"]), 4)
+        self.assertEqual(len(f_part._elbow_records[2]["points"]), 4)
+
+        # 3) Sharp rectangles (rx=0) also maintain >= 5.5 px clearance from corner vertices.
+        f_sharp = Flow(200, 400)
+        f_sharp.addNode("s1", 100, 100, shape=("rectangle", 40, 90, 0), label="Sharp")
+        lo_s, hi_s = f_sharp._portTransverseRange("s1", "W", 0, 1)
+        self.assertGreaterEqual(lo_s, 80.0 + 5.5 - 1e-6)
+        self.assertLessEqual(hi_s, 120.0 - 5.5 + 1e-6)
+
 
 if __name__ == "__main__":
     unittest.main()

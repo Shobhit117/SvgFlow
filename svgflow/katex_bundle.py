@@ -1414,6 +1414,337 @@ def format_html_segments(
 
 
 # --------------------------------------------------------------------------- #
+# Inline Markdown (**bold**, *italic*, `code`) + currency-safe KaTeX formatting
+# --------------------------------------------------------------------------- #
+
+def _find_closing_backticks(s: str, start: int, bt_len: int) -> int:
+    """Find a matching run of exactly ``bt_len`` backticks in ``s[start:]`` before any ``\\n\\n`` break."""
+    n = len(s)
+    target = "`" * bt_len
+    pos = start
+    while pos < n:
+        idx = s.find(target, pos)
+        if idx < 0:
+            return -1
+        span = s[start:idx]
+        if "\n\n" in span or "\r\n\r\n" in span:
+            return -1
+        before_ok = idx == start or s[idx - 1] != "`"
+        after_end = idx + bt_len
+        after_ok = after_end >= n or s[after_end] != "`"
+        if before_ok and after_ok:
+            return idx
+        # Skip past the entire oversized backtick run so we never match a suffix of it.
+        k = idx
+        while k < n and s[k] == "`":
+            k += 1
+        pos = k
+    return -1
+
+
+def _extract_inline_atoms(
+    text: str,
+    *,
+    enable_math: bool = True,
+    enable_markdown: bool = True,
+) -> tuple[str, str, list[tuple[Literal["code", "math"], str, bool]]]:
+    """Extract inline `` `code` `` and currency-safe KaTeX math spans in a single left-to-right pass.
+
+    Returns ``(skeleton, sentinel_prefix, atoms)`` where each extracted span in
+    ``atoms`` is replaced in ``skeleton`` by ``f"{sentinel_prefix}{idx}\\x02"`` so
+    outer ``**bold**`` / ``*italic*`` emphasis can wrap cleanly across inline code
+    and inline math tokens without parsing characters inside them.
+    """
+    sentinel = "\x01SF"
+    while sentinel in text:
+        sentinel += "_"
+
+    atoms: list[tuple[Literal["code", "math"], str, bool]] = []
+    buf: list[str] = []
+    i = 0
+    n = len(text)
+
+    def push_atom(kind: Literal["code", "math"], body: str, disp: bool = False) -> None:
+        """Register an extracted code or math atom and emit its sentinel into ``buf``."""
+        idx = len(atoms)
+        atoms.append((kind, body, disp))
+        buf.append(f"{sentinel}{idx}\x02")
+
+    while i < n:
+        ch = text[i]
+
+        if ch == "\\" and i + 1 < n:
+            nxt = text[i + 1]
+            if enable_markdown and nxt == "`":
+                buf.append("`")
+                i += 2
+                continue
+            if enable_markdown and nxt == "*":
+                buf.append("\\*")
+                i += 2
+                continue
+            if enable_math:
+                if nxt == "$":
+                    buf.append("$")
+                    i += 2
+                    continue
+                if nxt in ("(", "["):
+                    close_tok = "\\)" if nxt == "(" else "\\]"
+                    end_p = _find_unescaped(text, close_tok, i + 2)
+                    if end_p >= 0:
+                        inner_p = text[i + 2 : end_p].strip()
+                        if inner_p:
+                            push_atom("math", inner_p, nxt == "[")
+                            i = end_p + 2
+                            continue
+
+        if enable_markdown and ch == "`":
+            k = i
+            while k < n and text[k] == "`":
+                k += 1
+            bt_len = k - i
+            close_bt = _find_closing_backticks(text, k, bt_len)
+            if close_bt >= 0:
+                inner_c = text[k:close_bt]
+                if len(inner_c) >= 2 and inner_c[0] == " " and inner_c[-1] == " " and inner_c.strip():
+                    inner_c = inner_c[1:-1]
+                push_atom("code", inner_c, False)
+                i = close_bt + bt_len
+                continue
+            buf.append("`" * bt_len)
+            i = k
+            continue
+
+        if enable_math and ch == "$":
+            if i + 1 < n and text[i + 1] == "$":
+                end_d = _find_unescaped(text, "$$", i + 2)
+                if end_d >= 0:
+                    inner_d = text[i + 2 : end_d].strip()
+                    if inner_d:
+                        push_atom("math", inner_d, True)
+                        i = end_d + 2
+                        continue
+                buf.append("$$")
+                i += 2
+                continue
+
+            prev_ch = text[i - 1] if i > 0 else ""
+            if not prev_ch.isalnum():
+                m_curr = _DEFINITE_CURRENCY_RE.match(text, i)
+                if m_curr is not None:
+                    buf.append(m_curr.group(0))
+                    i = m_curr.end()
+                    continue
+            can_open = (
+                i + 1 < n
+                and not text[i + 1].isspace()
+                and text[i + 1] != "$"
+                and not prev_ch.isalnum()
+            )
+            if can_open:
+                search_from = i + 2
+                matched_end = -1
+                while search_from < n:
+                    cand = _find_unescaped(text, "$", search_from)
+                    if cand < 0:
+                        break
+                    if "\n\n" in text[i + 1 : cand]:
+                        break
+                    if _is_valid_inline_dollar_close(text, i, cand):
+                        matched_end = cand
+                        break
+                    before_cand = text[cand - 1] if cand > 0 else " "
+                    if cand + 1 < n and (
+                        text[cand + 1].isdigit()
+                        or text[cand + 1] == "$"
+                        or ((before_cand.isspace() or before_cand in "([{") and not text[cand + 1].isspace())
+                    ):
+                        break
+                    search_from = cand + 1
+                if matched_end >= 0:
+                    inner_m = text[i + 1 : matched_end].strip()
+                    if inner_m:
+                        push_atom("math", inner_m, False)
+                        i = matched_end + 1
+                        continue
+
+        buf.append(ch)
+        i += 1
+
+    return "".join(buf), sentinel, atoms
+
+
+def _find_emphasis_close(s: str, start: int, d_len: int) -> int:
+    """Find a right-flanking closing ``'*' * d_len`` in ``s[start:]`` before ``\\n\\n``."""
+    delim = "*" * d_len
+    n = len(s)
+    pos = start
+    while pos < n:
+        idx = s.find(delim, pos)
+        if idx < 0:
+            return -1
+        span = s[start:idx]
+        if "\n\n" in span or "\r\n\r\n" in span:
+            return -1
+        bs = 0
+        k = idx - 1
+        while k >= 0 and s[k] == "\\":
+            bs += 1
+            k -= 1
+        if bs % 2 == 1:
+            pos = idx + 1
+            continue
+        if idx <= start or s[idx - 1].isspace() or s[idx - 1] == "*":
+            pos = idx + 1
+            continue
+        after_idx = idx + d_len
+        if d_len == 1 and after_idx < n and (s[after_idx] == "*" or s[after_idx].isalnum()):
+            pos = idx + 1
+            continue
+        return idx
+    return -1
+
+
+def _format_inline_emphasis(
+    s: str,
+    leaf_formatter: Callable[[str], str],
+    *,
+    strip_only: bool = False,
+) -> str:
+    """Format ``***bold-italic***``, ``**bold**``, and ``*italic*`` spans while avoiding arithmetic ``*``."""
+    if not s or "*" not in s:
+        return leaf_formatter(s) if s else ""
+    out: list[str] = []
+    buf: list[str] = []
+    i = 0
+    n = len(s)
+
+    def flush() -> None:
+        """Format and flush accumulated literal characters in ``buf``."""
+        if buf:
+            out.append(leaf_formatter("".join(buf)))
+            buf.clear()
+
+    while i < n:
+        if s[i] == "\\" and i + 1 < n and s[i + 1] == "*":
+            buf.append("*")
+            i += 2
+            continue
+        if s[i] == "*":
+            k = i
+            while k < n and s[k] == "*":
+                k += 1
+            run_len = k - i
+            can_open = run_len in (1, 2, 3) and k < n and not s[k].isspace()
+            if can_open and run_len == 1 and i > 0 and s[i - 1].isalnum():
+                can_open = False
+            if can_open:
+                close_idx = _find_emphasis_close(s, k, run_len)
+                if close_idx >= 0:
+                    flush()
+                    inner = _format_inline_emphasis(s[k:close_idx], leaf_formatter, strip_only=strip_only)
+                    if strip_only:
+                        out.append(inner)
+                    elif run_len == 3:
+                        out.append(f"<strong><em>{inner}</em></strong>")
+                    elif run_len == 2:
+                        out.append(f"<strong>{inner}</strong>")
+                    else:
+                        out.append(f"<em>{inner}</em>")
+                    i = close_idx + run_len
+                    continue
+            buf.append("*" * run_len)
+            i = k
+            continue
+        buf.append(s[i])
+        i += 1
+
+    flush()
+    return "".join(out)
+
+
+def format_markdown_html_segments(
+    text: str,
+    plain_formatter: Callable[[str], str],
+    *,
+    enable_math: bool = True,
+    enable_markdown: bool = True,
+    tex_sink: list[str] | None = None,
+    xhtml: bool = False,
+) -> str:
+    """Format ``text`` with optional inline Markdown (``**bold**``, ``*italic*``, `` `code` ``) and KaTeX math."""
+    if not text:
+        return ""
+    if not enable_markdown:
+        return format_html_segments(
+            text,
+            plain_formatter,
+            enable_math=enable_math,
+            tex_sink=tex_sink,
+            xhtml=xhtml,
+        )
+    skeleton, sentinel, atoms = _extract_inline_atoms(
+        text,
+        enable_math=enable_math,
+        enable_markdown=True,
+    )
+    rendered = _format_inline_emphasis(skeleton, plain_formatter, strip_only=False)
+    if not atoms:
+        return rendered
+
+    esc_attr: Callable[[str], str] = (
+        (lambda v: xml_escape(v, {'"': "&quot;"})) if xhtml else (lambda v: html.escape(v, quote=True))
+    )
+    esc_body: Callable[[str], str] = xml_escape if xhtml else html.escape
+
+    for idx, (kind, body, is_disp) in enumerate(atoms):
+        token = f"{sentinel}{idx}\x02"
+        if kind == "code":
+            repl = f'<code class="sf-code">{esc_body(body)}</code>'
+        else:
+            if tex_sink is not None:
+                tex_sink.append(body)
+            attr_tex = esc_attr(body)
+            fallback = esc_body(f"$${body}$$" if is_disp else f"${body}$")
+            if is_disp:
+                repl = f'<span class="sf-math sf-math-disp" data-sf-display="1" data-sf-tex="{attr_tex}">{fallback}</span>'
+            else:
+                repl = f'<span class="sf-math" data-sf-tex="{attr_tex}">{fallback}</span>'
+        rendered = rendered.replace(token, repl)
+    return rendered
+
+
+def strip_inline_code_spans(text: str, *, enable_math: bool = True) -> str:
+    """Remove backtick `` `code` `` spans from ``text`` so code literals are not scanned for ``{cite:...}``."""
+    if not text or "`" not in text:
+        return text
+    skeleton, sentinel, atoms = _extract_inline_atoms(text, enable_math=enable_math, enable_markdown=True)
+    for idx, (kind, body, is_disp) in enumerate(atoms):
+        token = f"{sentinel}{idx}\x02"
+        repl = "" if kind == "code" else (f"$${body}$$" if is_disp else f"${body}$")
+        skeleton = skeleton.replace(token, repl)
+    return skeleton
+
+
+def strip_inline_markdown(text: str, *, enable_math: bool = True, approx_math: bool = False) -> str:
+    """Strip inline Markdown ``**``, ``*``, and `` ` `` delimiters from ``text`` for plain titles and TOC labels."""
+    if not text:
+        return ""
+    skeleton, sentinel, atoms = _extract_inline_atoms(text, enable_math=enable_math, enable_markdown=True)
+    stripped = _format_inline_emphasis(skeleton, lambda leaf: leaf, strip_only=True)
+    for idx, (kind, body, is_disp) in enumerate(atoms):
+        token = f"{sentinel}{idx}\x02"
+        if kind == "code":
+            repl = body
+        elif approx_math:
+            repl = _approx_tex_to_plain(body)
+        else:
+            repl = f"$${body}$$" if is_disp else f"${body}$"
+        stripped = stripped.replace(token, repl)
+    return stripped
+
+
+# --------------------------------------------------------------------------- #
 # HTML-only SVG <text> -> XHTML <foreignObject> KaTeX upgrader
 # --------------------------------------------------------------------------- #
 

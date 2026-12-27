@@ -8,7 +8,7 @@ import textwrap
 import svgflow
 from svgflow import (
     Canvas, DataFramePlots, Figure, Flow, FlowStyle, HtmlReport,
-    Plot, PlotStyle, Presentation, Slide, SlideStyle, TableStyle,
+    Plot, PlotStyle, Presentation, ReportStyle, Slide, SlideStyle, TableStyle,
 )
 from svgflow import external_figures as external, inkscape_fonts as inkscape, text_metrics as metrics
 
@@ -18,7 +18,7 @@ GROUPS = {
     "plot": ("Plot and PlotStyle", "plotting.md", [PlotStyle, Plot]),
     "figure": ("Figure", "figures.md", [Figure]),
     "flow": ("Flow and FlowStyle", "flow-diagrams.md", [FlowStyle, Flow]),
-    "report": ("DataFramePlots and HtmlReport", "html-reports.md", [DataFramePlots, HtmlReport]),
+    "report": ("ReportStyle, DataFramePlots and HtmlReport", "html-reports.md", [ReportStyle, DataFramePlots, HtmlReport]),
     "presentation": ("SlideStyle, Slide and Presentation", "presentations.md", [SlideStyle, Slide, Presentation]),
     "helpers": ("Fonts and external helpers", "composition-and-export.md", [
         svgflow.ExecutablePaths, svgflow.available_fonts, svgflow.register_font,
@@ -116,7 +116,8 @@ def render_all():
                   "| `LegendAnchor` | `'auto'`, `'NE'`, `'N'`, `'NW'`, `'W'`, `'E'`, `'SW'`, `'S'`, `'SE'` |\n"
                   "| `Port` | `'N'`, `'S'`, `'E'`, `'W'` |\n"
                   "| `SvgBackend` / `Backend` | `'inkscape'`, `'dvisvgm'`, `'pdf2svg'` |\n"
-                  "| `ExportType` | `'png'`, `'pdf'` |\n"
+                  "| `ExportType` | `'png'`, `'pdf'`, `'svg'` |\n"
+                  "| `ExportBackend` | `'inkscape'`, `'playwright'`, `'auto'` |\n"
                   "| `GradientSpread` | `'pad'`, `'reflect'`, `'repeat'` |\n"
                   "| `ImageFit` | `'contain'`, `'cover'`, `'stretch'` |\n"
                   "| `TableLines` | `'horizontal'`, `'booktabs'`, `'grid'`, `'outer'`, `'none'` |\n"
@@ -127,6 +128,7 @@ def render_all():
     "| `ColormapName` | " + ", ".join(f"`'{k}'`" for k in svgflow.COLORMAPS) + " |\n"
     "| `FlowThemeName` | " + ", ".join(f"`'{k}'`" for k in svgflow.FLOW_THEMES) + " |\n"
     "| `SlideThemeName` | " + ", ".join(f"`'{k}'`" for k in svgflow.SLIDE_THEMES) + " |\n"
+    "| `ReportThemeName` | " + ", ".join(f"`'{k}'`" for k in svgflow.REPORT_THEMES) + " |\n"
     "| `SlideAspect` | `'16:9'`, `'4:3'`, `'16:10'` |\n"
                   "| `NodeShape` | Shape tuple; see [flow guide](../flow-diagrams.md) |\n"
                   "| `FontInput` | Registered font `str`, `.ttf`/`.otf`/`.ttc`/`.woff` file path, `FontSpec`, or face `dict`; see [text guide](../text-and-fonts.md) |\n"

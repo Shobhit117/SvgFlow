@@ -7,7 +7,20 @@ import unittest
 from unittest.mock import patch
 import zlib
 
-from svgflow import Canvas, DataFramePlots, Figure, Flow, FlowStyle, Plot, PlotStyle, Presentation, Slide, SlideStyle
+from svgflow import (
+    Canvas,
+    DataFramePlots,
+    Figure,
+    Flow,
+    FlowStyle,
+    HtmlReport,
+    Plot,
+    PlotStyle,
+    Presentation,
+    ReportStyle,
+    Slide,
+    SlideStyle,
+)
 import svgflow.presentation as presentation_mod
 
 
@@ -278,6 +291,129 @@ class SlideAndPresentationTests(unittest.TestCase):
             except Exception:
                 pass
         self.assertIn(2, counts)
+
+    def test_expanded_slide_and_report_color_themes_and_aliases(self):
+        # 1. Expanded presentation themes (yellow/amber/orange, green/emerald/sage/teal, and dark pairs)
+        slide_themes = SlideStyle.themes()
+        self.assertEqual(slide_themes, Presentation.themes())
+        self.assertGreaterEqual(len(slide_themes), 26)
+        for expected in (
+            "sunlight",
+            "amber",
+            "sunset",
+            "emerald",
+            "sage",
+            "teal",
+            "sky",
+            "ember",
+            "evergreen",
+            "abyss",
+            "crimson",
+            "solarized_dark",
+        ):
+            self.assertIn(expected, slide_themes)
+
+        # Friendly aliases resolve cleanly across SlideStyle, FlowStyle, PlotStyle, and ReportStyle:
+        self.assertEqual(SlideStyle.theme("yellow").background, "#fefce8")
+        self.assertEqual(SlideStyle.theme("light-yellow").background, "#fefce8")
+        self.assertEqual(SlideStyle.theme("orange").background, "#fff7ed")
+        self.assertEqual(SlideStyle.theme("green").background, "#f0fdf4")
+        self.assertEqual(SlideStyle.theme("dark_green").background, "#0c1f17")
+        self.assertEqual(SlideStyle.theme("dark_orange").background, "#1c1410")
+        self.assertEqual(FlowStyle.theme("yellow").node_color, "#fef9c3")
+        self.assertEqual(PlotStyle.theme("amber").palette[0], "#d97706")
+
+        # Presentation viewer stage & HUD CSS adapts to the deck theme:
+        amber_deck = Presentation("Amber Talk", theme="amber")
+        amber_deck.addTitleSlide(meta="Q4")
+        s_am = amber_deck.addSlide("Metrics", rows=1, cols=2)
+        ax_am = s_am.subplot(0, 0, x_range=(0, 3), y_range=(0, 10))
+        ax_am.easyAxes(grid=True)
+        ax_am.addPlot([0, 3], [2, 8], label="amber curve")
+        fl_am = s_am.subflow(0, 1)
+        fl_am.addRow(["A", "B"])
+        amber_html, amber_data = deck_payload(amber_deck)
+        self.assertIn("--lb-bg:#fffbeb;", amber_html)
+        self.assertIn('fill="#fffbeb"', amber_data["slides"][1]["s"])
+        self.assertIn("#d97706", amber_data["slides"][1]["s"])
+
+        # Dark green ("evergreen") and dark amber/orange ("ember") propagate light ink & dark grids:
+        for dark_name, bg_hex, acc_hex in (
+            ("evergreen", "#0c1f17", "#34d399"),
+            ("ember", "#1c1410", "#f59e0b"),
+            ("abyss", "#082026", "#2dd4bf"),
+            ("crimson", "#220d16", "#fb7185"),
+            ("solarized_dark", "#002b36", "#2aa198"),
+        ):
+            dk = Presentation("Dark Pair", theme=dark_name)  # type: ignore[arg-type]
+            sl = dk.addSlide("Panel")
+            p = sl.subplot(0, 0, x_range=(0, 2), y_range=(0, 5))
+            p.easyAxes(grid=True)
+            p.addPlot([0, 2], [1, 4], label="s")
+            p.addLegend()
+            svg_dk = sl.toSvg()
+            self.assertIn(f'fill="{bg_hex}"', svg_dk)
+            self.assertIn(acc_hex, dk.toHtml(compress=False))
+
+        # 2. HtmlReport & ReportStyle themes (including light yellow "sunlight" / "amber" & dark themes)
+        rep_themes = HtmlReport.themes()
+        self.assertEqual(rep_themes, ReportStyle.themes())
+        self.assertEqual(set(rep_themes), set(slide_themes))
+        for r_name in rep_themes:
+            rs = ReportStyle.theme(r_name)  # type: ignore[arg-type]
+            self.assertIsInstance(rs.plot_style, PlotStyle)
+            self.assertIsInstance(rs.flow_style, FlowStyle)
+
+        # Default HtmlReport leaves base :root untouched (--bg:#f8fafc):
+        def_rep = HtmlReport("Default Report")
+        def_rep.addSection("Intro")
+        def_rep.addText("Hello")
+        def_html = def_rep.toHtml(compress=False)
+        self.assertIn("--bg:#f8fafc;", def_html)
+        self.assertNotIn("--lb-bg:", def_html)
+
+        # Light yellow HtmlReport (theme="sunlight" / alias "light_yellow") themes page, tables & plots:
+        df = {"hub": ["North", "North"], "q": [1, 2], "rev": [10, 15]}
+        yel_rep = HtmlReport("Light Yellow Report", theme="light_yellow")
+        yel_rep.addSection("Summary")
+        yel_rep.addTable({"Hub": ["North", "South"], "Score": [98.2, 95.4]})
+        unthemed_plots = DataFramePlots(df, keys="hub", x="q", y="rev")
+        yel_rep.addFigure(unthemed_plots, caption="Revenue curve")
+        yel_html = yel_rep.toHtml(compress=False)
+        self.assertIn("--bg:#fefce8;", yel_html)
+        self.assertIn("--accent:#ca8a04;", yel_html)
+        # Unthemed DataFramePlots inherits the sunlight palette (#ca8a04) without mutating plots.style permanently:
+        self.assertIn("#ca8a04", yel_html)
+        self.assertEqual(unthemed_plots.style.palette[0], "#2563eb")
+
+        # Dark HtmlReport propagates dark card surface, light ink & table styling:
+        eg_rep = HtmlReport("Evergreen Report", theme="evergreen")
+        eg_rep.addSection("Dark Mode")
+        eg_rep.addTable({"K": ["A", "B"], "V": [1, 2]})
+        eg_rep.addFigure(DataFramePlots(df, keys="hub", x="q", y="rev"))
+        eg_html = eg_rep.toHtml(compress=False)
+        self.assertIn("--bg:#0c1f17;", eg_html)
+        self.assertIn("--card:#132e22;", eg_html)
+        self.assertIn("#34d399", eg_html)
+
+        # DataFramePlots(..., theme="sunlight").toHtml() forwards report page theme automatically:
+        dp_sun_html = DataFramePlots(df, keys="hub", x="q", y="rev", theme="sunlight").toHtml("Sun Explorer", compress=False)
+        self.assertIn("--bg:#fefce8;", dp_sun_html)
+        # Plot-only palettes (like "colorblind") still work on DataFramePlots.toHtml() with default report chrome:
+        dp_cb_html = DataFramePlots(df, keys="hub", x="q", y="rev", theme="colorblind").toHtml("CB Explorer", compress=False)
+        self.assertIn("#0072b2", dp_cb_html)
+
+        # Custom ReportStyle overrides and validation errors:
+        custom_rs = ReportStyle.theme("amber", background="#fef9c3").copy(accent_color="#b45309")
+        c_rep = HtmlReport("Custom", style=custom_rs).addText("ok")
+        self.assertIn("--bg:#fef9c3;", c_rep.toHtml(compress=False))
+        self.assertIn("--accent:#b45309;", c_rep.toHtml(compress=False))
+        with self.assertRaises(ValueError):
+            ReportStyle.theme("nonexistent_theme")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            HtmlReport("Conflict", theme="sunlight", style=custom_rs)
+        with self.assertRaises(TypeError):
+            HtmlReport("BadStyle", style=123)  # type: ignore[arg-type]
 
 
 if __name__ == "__main__":

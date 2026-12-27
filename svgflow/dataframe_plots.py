@@ -556,11 +556,15 @@ class DataFramePlots:
         self.kind, self.width, self.height = kind, width, height
         if theme is not None and plot_style_arg is not None:
             raise ValueError("pass either theme or style=PlotStyle(...), not both")
+        self._theme_name: str | None = theme if isinstance(theme, str) else None
+        self._explicit_plot_theme: bool = (theme is not None or plot_style_arg is not None)
+        self._explicit_background: bool = (background is not None)
         default_bg: Color | None = "white"
         if theme is not None:
-            from .presentation import SLIDE_THEMES, SlideStyle
-            if theme in SLIDE_THEMES and (theme not in PALETTES or "plot_overrides" in SLIDE_THEMES[theme]):
-                ss = SlideStyle.theme(theme)  # type: ignore[arg-type]
+            from .presentation import SLIDE_THEMES, SlideStyle, normalize_slide_theme_name
+            norm_th = normalize_slide_theme_name(theme) if isinstance(theme, str) else theme
+            if norm_th in SLIDE_THEMES and (norm_th not in PALETTES or "plot_overrides" in SLIDE_THEMES[norm_th]):
+                ss = SlideStyle.theme(norm_th)  # type: ignore[arg-type]
                 resolved_style = ss.plot_style
                 default_bg = ss.background
             else:
@@ -2170,9 +2174,16 @@ class DataFramePlots:
     # ------------------------------------------------------------------ #
     def toHtml(self, title: str = "Plots", *, compress: bool = True, **report_options: Any) -> str:
         """Render a standalone single-tab :class:`HtmlReport` HTML string containing these plots."""
-        from .html_report import HtmlReport
+        from .html_report import REPORT_THEMES, HtmlReport, normalize_report_theme_name
         if self.font is not None and "font" not in report_options:
             report_options["font"] = self.font
+        if (
+            self._theme_name is not None
+            and "theme" not in report_options
+            and "style" not in report_options
+            and normalize_report_theme_name(self._theme_name) in REPORT_THEMES
+        ):
+            report_options["theme"] = self._theme_name
         report = HtmlReport(title, **report_options)
         report.addTab(self)
         return report.toHtml(compress=compress)
@@ -2183,9 +2194,16 @@ class DataFramePlots:
         Plots are gzip-compressed unless ``compress=False`` (see
         :meth:`HtmlReport.toHtml`); other keywords go to :class:`HtmlReport`.
         """
-        from .html_report import HtmlReport
+        from .html_report import REPORT_THEMES, HtmlReport, normalize_report_theme_name
         if self.font is not None and "font" not in report_options:
             report_options["font"] = self.font
+        if (
+            self._theme_name is not None
+            and "theme" not in report_options
+            and "style" not in report_options
+            and normalize_report_theme_name(self._theme_name) in REPORT_THEMES
+        ):
+            report_options["theme"] = self._theme_name
         report = HtmlReport(title, **report_options)
         report.addTab(self)
         report.save(filename, compress=compress)

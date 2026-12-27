@@ -214,7 +214,16 @@ def themes():
         for j, col in enumerate(colors):
             c.addRectangle(24, 50, 150 + j * 56, y, color=col, border="none", corner_radius=6)
     c.addText("FlowStyle.theme(name)", 410, flow_label_y, size=14, color=MUTED)
-    dark_bgs = {"midnight": "#0f172a", "carbon": "#18181b", "dracula": "#1e1b2e"}
+    dark_bgs = {
+        "midnight": "#0f172a",
+        "carbon": "#18181b",
+        "dracula": "#1e1b2e",
+        "ember": "#1c1410",
+        "evergreen": "#0c1f17",
+        "abyss": "#082026",
+        "crimson": "#220d16",
+        "solarized_dark": "#002b36",
+    }
     for i, name in enumerate(names):
         col, row = i % 4, i // 4
         x0, y0 = 20 + col * 200, flow_y0 + row * 142

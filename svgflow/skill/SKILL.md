@@ -45,7 +45,7 @@ Avoid dumping bare uncaptioned charts. Structure analytical reports like publica
 - **Narrative layout (`toc="auto"`, `numbering="section"`)**: Open executive summary sections with a KPI banner (`report.addKpis([("9,147", "SKUs"), ("-4.8%", "Op. Cost", "p < 0.01", "positive")])`), then combine `addSection` / `addSubsection`, synthesis prose (`addText`), formatted summary tables (`addTable`), and static or interactive figures (`addFigure`). A collapsible sticky left-sidebar TOC appears automatically whenever sections exist.
 - **Interactive legends & outside panels**: Every legend in `HtmlReport` and `Presentation` is interactive automatically (**hover** to highlight a series, **click** to hide/show, **double-click** or `Alt`-click to solo). When plotting 6+ series (e.g. multi-policy frontiers), pass `legend="right"` or `legend="bottom"` on `DataFramePlots` / `Plot.addLegend`, or `fig.addLegend(anchor="right" | "bottom")` for one shared cross-subplot legend on multi-panel `Figure`s!
 - **Cross-link everything**: Assign `label="tbl:..."` / `label="fig:..."` / `label="eq:..."` / `label="sec:..."` and reference them in `addText` or captions via `{ref:tbl:...}`, `{ref:fig:...}`, and `{ref:eq:...}` (both backward and forward references become clickable scroll/tab-jumping links). Use `addReference(key, text, url=...)` + `{cite:key}` for numbered IEEE `[1]` citations (auto-placed on a dedicated `References` tab when the report has multiple tabs, or at the bottom of the single tab otherwise).
-- **Zero-CDN inline & display KaTeX math (including inside `Flow`, `Plot`, TOCs & Tooltips)**: Write inline math (`$S^* = \mu + z\sigma$` or `\(...\)`) and display math (`$$...$$` or `\[...\]`) directly inside `addText`, `addTable` headers/cells, `addKpis`, captions, section headings & sticky TOCs, report headers/footers/tab names, `DataFramePlots` control labels, hover tooltips, dedicated numbered equation blocks (`report.addEquation(..., label="eq:...")`), **and inside `Flow` node/edge labels and `Plot`/`Figure` titles, axis labels, ticks, legends, and text annotations** when embedded in `HtmlReport` or `Presentation`! Python measures exact vendored KaTeX glyph & operator metrics for node sizing, wrapping, and variable-height legend rows, while standalone `.toSvg()` / `.save()` / `.export()` / `deck.export("deck.pdf")` remain 100% pure vector `<text>` SVG. Currency values like `"$140K to $235K"` stay untouched literal `$` (use `\$` to escape a literal dollar before math-like text). KaTeX JS/CSS/WOFF2 fonts are bundled **only when math is present** (`0` overhead otherwise).
+- **Zero-CDN inline & display KaTeX math (including inside `Flow`, `Plot`, TOCs, Tooltips & standalone `katex=True` SVGs)**: Write inline math (`$S^* = \mu + z\sigma$` or `\(...\)`) and display math (`$$...$$` or `\[...\]`) directly inside `addText`, `addTable` headers/cells, `addKpis`, captions, section headings & sticky TOCs, report headers/footers/tab names, `DataFramePlots` control labels, hover tooltips, dedicated numbered equation blocks (`report.addEquation(..., label="eq:...")`), **and inside `Flow` node/edge labels and `Plot`/`Figure` titles, axis labels, ticks, legends, and text annotations** when embedded in `HtmlReport` or `Presentation`! Python measures exact vendored KaTeX glyph & operator metrics for node sizing, wrapping, and variable-height legend rows, while standalone `.toSvg()` / `.save()` / `.export()` remain 100% pure vector `<text>` SVG by default—or pass `katex=True` on `.toSvg(katex=True)` / `.save("fig.svg", katex=True)` or `backend="playwright"` on `.export(...)` (with optional `pip install "svgflow[playwright]"`) to emit zero-JS standalone KaTeX SVGs, high-DPI PNGs, and vector PDFs! Currency values like `"$140K to $235K"` stay untouched literal `$` (use `\$` to escape a literal dollar before math-like text). KaTeX JS/CSS/WOFF2 fonts are bundled **only when math is present** (`0` overhead otherwise).
 - **Format tables cleanly**: Use `lines="booktabs"` (or `style=TableStyle(lines="booktabs")`), pass explicit `formats={"Fill Rate": "{:.1%}", "Cost": "${:,.0f}"}`, highlight summary rows with `bold_rows=[-1]`, and cap very tall tables with `max_height=420`. Tables get click-to-sort headers, live search (15+ rows), and Copy TSV / Download CSV buttons automatically.
 - **Make `DataFramePlots` comparable**:
   - Pass **`sharey=True`** when users compare magnitudes across dropdowns/sliders so the y-axis scale stays consistent.
@@ -61,8 +61,8 @@ Avoid dumping bare uncaptioned charts. Structure analytical reports like publica
 ```python
 from svgflow import (
     Canvas, DataFramePlots, ExecutablePaths, Figure, Flow, FlowStyle,
-    FontSpec, HtmlReport, Plot, PlotStyle, Presentation, Slide, SlideStyle,
-    TableStyle, PALETTES, COLORMAPS, FLOW_THEMES, SLIDE_THEMES,
+    FontSpec, HtmlReport, Plot, PlotStyle, Presentation, ReportStyle, Slide, SlideStyle,
+    TableStyle, PALETTES, COLORMAPS, FLOW_THEMES, SLIDE_THEMES, REPORT_THEMES,
     register_font, text_width, wrap_text,
 )
 ```
@@ -73,6 +73,8 @@ report = HtmlReport(
     "Report Title",
     description=None,              # optional subtitle banner under report title
     footer="Generated with SvgFlow",
+    theme=None,                    # "default", "sunlight" (light yellow), "amber", "sunset", "emerald", "forest", "sage", "teal", "ocean", "sky", "lavender", "rose", "warm", "paper", "nord", "solarized", "slate", "minimal", or dark: "midnight", "ember", "evergreen", "abyss", "crimson", "dracula", "carbon", "solarized_dark"
+    style=None,                    # optional ReportStyle(...) or ReportStyle.theme("sunlight", ...)
     font=None,                     # registered name, "path/to/font.ttf", or {"regular": ..., "bold": ...}
     tooltips=True,
     numbering="flat",              # "flat" | "section" (1.1, Figure 1.1, Table 1.1) | False
@@ -82,6 +84,7 @@ report = HtmlReport(
     auto_references=True,
     references_tab="auto",         # "auto" (dedicated References tab if >1 tabs; inline if 1 tab) | True | False
     math=True,                     # bundle KaTeX on-demand when $...$ / $$...$$ / \(...\) / \[...\] or addEquation is used
+    markdown=True,                 # render inline **bold**, *italic*, and `code` across prose, headings, TOC, KPIs, captions & tables
     max_width="auto",              # "auto" (centered content-aware shell) | "wide" (1680px) | "full" | int (px)
     figure_align="left",           # default horizontal placement for figures: "left" | "center" | "right"
     figure_width=None,             # default figure width: None/"auto" (intrinsic) | "full"/"100%" (span full content box) | int (px) | str
@@ -89,8 +92,8 @@ report = HtmlReport(
 )
 ```
 - `report.addSection(title, *, level=1, label=None, numbered=None)` / `report.addSubsection(title, *, label=None)`
-- `report.addKpis(items, *, columns=None)` — executive summary KPI cards banner; each item is `(value, label)`, `(value, label, subtext)`, `(value, label, subtext, tone)` (`"positive"` | `"negative"` | `"warning"` | `"neutral"` | `"accent"` | `"#hex"`), or `{"value": ..., "label": ..., "sub": ..., "tone": ...}` (supports `{ref:...}`, `{cite:...}`, and `$...$` math).
-- `report.addText(text_or_paragraph_list)` — supports `{ref:label}`, `{cite:key1, key2}`, and inline/display KaTeX math (`\n\n` or list splits paragraphs).
+- `report.addKpis(items, *, columns=None)` — executive summary KPI cards banner; each item is `(value, label)`, `(value, label, subtext)`, `(value, label, subtext, tone)` (`"positive"` | `"negative"` | `"warning"` | `"neutral"` | `"accent"` | `"#hex"`), or `{"value": ..., "label": ..., "sub": ..., "tone": ...}` (supports `{ref:...}`, `{cite:...}`, `$...$` math, and inline `**bold**` / `*italic*` / `` `code` ``).
+- `report.addText(text_or_paragraph_list)` — supports `{ref:label}`, `{cite:key1, key2}`, inline Markdown (`**bold**`, `*italic*`, `` `code` ``), and inline/display KaTeX math (`\n\n` or list splits paragraphs).
 - `report.addEquation(tex, *, caption=None, label=None, numbered=None)` — offline KaTeX display equation (single TeX string or sequence of stacked equations) with automatic `(1)` / `(1.1)` numbering and `{ref:eq:...}` cross-references.
 - `report.addFigure(figure, *, caption=None, label=None, width=None, full_width=False, numbered=None, align=None)` — accepts `Plot`, `Figure`, `Flow`, `Canvas`, **`DataFramePlots`**, or raster image (path, bytes, NumPy array, PIL image); pass `full_width=True` (or `width="full"` / `width="100%"`) to stretch a wide multi-panel figure, flow diagram, or dashboard across 100% of the report content box; `align="left" | "center" | "right"` sets horizontal placement.
 - `report.addTable(data, *, caption=None, caption_position="top", label=None, headers=None, columns=None, align=None, position=None, decimals=2, formats=None, missing="—", sortable=True, searchable="auto", export_csv=True, max_height=None, style=None, lines=None, bold_rows=None, row_fills=None)`
@@ -101,7 +104,7 @@ report = HtmlReport(
   - `position` (alias `table_align`): horizontal placement of the table block itself (`"left"` | `"center"` | `"right"`).
 - `report.addTab(plots=None, name=None, *, description=None, caption=None, label=None, align=None)` — pass `plots=DataFramePlots(...)` for a dedicated explorer tab, or `plots=None, name="Overview"` to start a narrative tab populated by subsequent `addSection`/`addText`/`addTable`/`addFigure` calls.
 - `report.addReference(key, text, *, url=None)` / `report.addReferences({...})`
-- `report.save("report.html", compress=True)` (single gzip-compressed HTML file; pass `compress=False` only if grepping raw SVG in tests).
+- `report.save("report.html", compress=True)` (single gzip-compressed HTML file; pass `compress=False` only if grepping raw SVG in tests) · `report.export("report.pdf" | "report.png", dpi=192)` (optional `svgflow[playwright]` print-styled PDF / full-page PNG export).
 
 ### `DataFramePlots`
 Works with pandas DataFrames, polars DataFrames, `{col: seq}` dicts, or `[{col: val}, ...]` row dicts (no pandas dependency required).
@@ -126,7 +129,7 @@ plots = DataFramePlots(
     sliders=False,                 # True (all numeric controlled keys become slider bars) or ["horizon", "alpha"]
     columns=None,                  # fixed grid column count when dropdowns < len(keys) (None = responsive auto-fit)
     width=640, height=400,
-    theme=None,                    # PaletteName ("default", "ocean", "nord", "vibrant", "colorblind", ...) or SlideThemeName ("slate", "midnight", "carbon", "dracula")
+    theme=None,                    # PaletteName ("default", "ocean", "sunlight", "amber", "emerald", "teal", "nord", "vibrant", "colorblind", ...) or Slide/ReportThemeName ("sunset", "sage", "sky", "midnight", "ember", "evergreen", "abyss", "crimson", "carbon", "dracula", "solarized_dark")
     title=None,                    # None (auto from unshown keys), "", "{region} · {sku}", or callable(key_dict) -> str
     xlabel=None, ylabel=None,      # None = column name (mapped via labels=); "" = omit label
     xformat=None, yformat=None,    # tick & tooltip formatters, e.g. yformat="{:.1%}" or "${:,.0f}" or callable(v) -> str
@@ -245,7 +248,7 @@ deck = Presentation(
     "Quarterly Review",
     subtitle="Architecture & Results",
     aspect="16:9",                 # "16:9" (720x1280) | "4:3" (720x960) | "16:10" (800x1280)
-    theme="ocean",                 # "default", "slate", "ocean", "forest", "lavender", "rose", "warm", "paper", "nord", "solarized", "minimal", or dark: "midnight", "carbon", "dracula"
+    theme="ocean",                 # "default", "slate", "ocean", "sky", "forest", "emerald", "sage", "teal", "sunlight", "amber", "sunset", "lavender", "rose", "warm", "paper", "nord", "solarized", "minimal", or dark: "midnight", "ember", "evergreen", "abyss", "crimson", "carbon", "dracula", "solarized_dark"
     font=None,                     # registered font name, ".ttf"/".otf"/".woff" path, or face dict
     footer="Supply Chain Science",
     slide_numbers=True,
@@ -262,7 +265,7 @@ deck = Presentation(
   - `deck.addSection(title, subtitle=None, *, divider=False, label=None)` / `deck.addSubsection(title, *, label=None)`
   - `s = deck.addSlide(title=None, *, subtitle=None, rows=1, cols=1, width_ratios=None, height_ratios=None, canvas=None, notes=None, caption=None, label=None, theme=None)` — pass `canvas=existing_plot_or_flow` to wrap a prebuilt figure in one call, or `theme="midnight"` to override theme per slide.
   - `deck.addReference(key, text, *, url=None)` / `deck.addReferences({...})` / `deck.addReferencesSlide("References")`
-  - `deck.save("deck.html", compress=True)` (standalone HTML viewer) · `deck.export("deck.pdf")` (multi-page vector PDF via Inkscape 1.2+).
+  - `deck.save("deck.html", compress=True)` (standalone HTML viewer) · `deck.export("deck.pdf")` (multi-page vector PDF via Inkscape 1.2+, or pass `backend="playwright"` for KaTeX-rendered PDF / per-slide PNGs / standalone KaTeX SVGs via optional `svgflow[playwright]`).
 - **`Slide` grid-cell helpers** (zero-based `row, col, rowspan=1, colspan=1`):
   - `s.addBullets(items, row=0, col=0, rowspan=1, colspan=1, *, title=None, auto_fit=True, card=False)` — use `("Parent bullet:", ["sub 1", "sub 2"])` 2-tuples for nested bullets.
   - `s.addTextBox(text, row=0, col=0, rowspan=1, colspan=1, *, title=None, align="left", valign="top", auto_fit=True, card=False)` — great for centered KPI callout cards (`align="center", valign="center", card=True`).

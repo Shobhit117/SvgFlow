@@ -11,8 +11,10 @@ Prefer the **zero-coordinate auto-layout helpers** (`addDag`, `addSwimlanes`, `a
 ```python
 from svgflow import Flow, FlowStyle
 
-# Themes: "default", "ocean", "forest", "sunset", "slate", "lavender", "minimal",
-#         "rose", "nord", "earth", "solarized", "midnight", "carbon", "dracula"
+# Themes: "default", "ocean", "sky", "forest", "emerald", "sage", "teal", "sunlight",
+#         "amber", "sunset", "slate", "lavender", "minimal", "rose", "nord", "earth",
+#         "solarized", "midnight", "carbon", "dracula", "ember", "evergreen", "abyss",
+#         "crimson", "solarized_dark"
 # FlowStyle overrides: text_size=13, edge_text_size=11.5, edge_thickness=2, stub=20,
 #                      corner_radius=6, label_gap=0.4, arrow_style="stealth"|"triangle"|"open"|"curved",
 #                      arrow_size=1, self_loop_size=100, outer_pad=12, max_node_width="auto", edge_halo=True
@@ -123,7 +125,7 @@ When custom geometry is needed (remember: `Flow(height, width)`, node `(x, y)` i
     - `("circle", "auto")` or `("circle", radius)`
     - `("ellipse", "auto", "auto")` or `("ellipse", rx, ry)`
     - `("parallelogram", "auto", "auto", 60)` or `("parallelogram", diag1, diag2, angle_deg)`
-- **Inline KaTeX math in `Flow`**: Write `$...$` (or `\(...\)`) directly inside node labels and edge labels (e.g. `"Posterior Update\n$p(\\theta \\mid D) \\propto L(D \\mid \\theta)\\pi(\\theta)$"`). Python uses exact vendored KaTeX glyph & relation/operator metrics to size boxes and wrap lines tightly; `HtmlReport` and `Presentation` (`math=True`) upgrade them to crisp offline KaTeX automatically while standalone `.toSvg()` / `.save()` / `.export()` remain pure vector `<text>`.
+- **Inline KaTeX math in `Flow`**: Write `$...$` (or `\(...\)`) directly inside node labels and edge labels (e.g. `"Posterior Update\n$p(\\theta \\mid D) \\propto L(D \\mid \\theta)\\pi(\\theta)$"`). Python uses exact vendored KaTeX glyph & relation/operator metrics to size boxes and wrap lines tightly; `HtmlReport` and `Presentation` (`math=True`) upgrade them to crisp offline KaTeX automatically while standalone `.toSvg()` / `.save()` remain pure vector `<text>` by default (or pass `katex=True` on `.save("flow.svg", katex=True)` / `backend="playwright"` on `.export(...)` for standalone KaTeX SVGs, PNGs, and PDFs).
 - `f.addEdge(u, v, label=None, curvature=0, dashed=False, directed=True, *, arrow_style=None, tooltip=None)`
   - `curvature > 0` bends horizontal edges upward / vertical edges right (`0` = straight). `directed`: `False` | `True` (`"end"`) | `"start"` | `"both"`. Bidirectional/parallel edges between `{u, v}` automatically flip/offset colliding curvatures into symmetric lenses and slide labels collision-free.
 - `f.addElbowEdge(u, v, from_port=None, to_port=None, waypoints=None, label=None, label_segment="longest", stub=None, corner_radius=None, directed=True, *, arrow_style=None, tooltip=None)`
@@ -141,8 +143,10 @@ Every `Slide` is a `1280x720` (16:9 default) composite SVG `Figure` with a `rows
 ```python
 from svgflow import Presentation
 
-# Themes: "default", "slate", "ocean", "forest", "lavender", "rose", "warm",
-#         "paper", "nord", "solarized", "minimal", "midnight", "carbon", "dracula"
+# Themes: "default", "slate", "ocean", "sky", "forest", "emerald", "sage", "teal",
+#         "sunlight", "amber", "sunset", "lavender", "rose", "warm", "paper", "nord",
+#         "solarized", "minimal", "midnight", "carbon", "dracula", "ember",
+#         "evergreen", "abyss", "crimson", "solarized_dark"
 deck = Presentation(
     "Inventory Optimization Review",
     subtitle="Q4 Architecture & Benchmarks",
@@ -211,7 +215,9 @@ s2.addTextBox(
 )
 
 deck.save("review_deck.html")
-# Optional vector PDF export (requires Inkscape 1.2+): deck.export("review_deck.pdf")
+# Optional vector PDF export via Inkscape 1.2+: deck.export("review_deck.pdf")
+# Or via optional svgflow[playwright] (includes KaTeX math, or per-slide "png"/"svg"):
+# deck.export("review_deck.pdf", backend="playwright")
 ```
 
 ### `Slide` Cell Helpers Quick List

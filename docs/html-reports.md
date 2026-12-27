@@ -254,7 +254,7 @@ DataFramePlots(runs_df, keys=["model", "dataset"], render=custom_panel).save("ru
 | `sharex`, `sharey`, `x_range`, `y_range` | Share common axis limits across all groups, or set explicit `(lo, hi)` bounds |
 | `hline`, `vline`, `abline` / `diagonal` | Reference lines: scalar, `(val, "Label"[, "#color"])`, or list of specs; `abline=True` draws `y = x` (or pass `(slope, intercept)`) |
 | `xformat`, `yformat`, `labels` | Format strings/callables (e.g. `yformat="{:.1%}"`, `"${:,.0f}"`) and `{"raw_name": "Display Name"}` mapping (`label_map=`) for axes, legends, ticks, and menus |
-| `width`, `height`, `theme`, `font`, `background` | Keyword-only panel pixel dimensions (default `640 × 400`), palette/slide theme name (including dark `"midnight"`, `"carbon"`, `"dracula"`), custom `.ttf`/`.otf`/`.woff` font, and background fill |
+| `width`, `height`, `theme`, `font`, `background` | Keyword-only panel pixel dimensions (default `640 × 400`), palette/report/slide theme name (e.g. `"sunlight"`, `"amber"`, `"sunset"`, `"emerald"`, `"ocean"`, or dark `"midnight"`, `"ember"`, `"evergreen"`, `"dracula"`), custom `.ttf`/`.otf`/`.woff` font, and background fill |
 | `colors`, `thickness`, `marker_scale`, `grid` | Series color list override, stroke width, marker size multiplier, and gridline toggle |
 | `legend`, `legend_columns`, `legend_title` | `"auto"` (collision-avoiding inside plot), compass `"NE"`..`"SW"`, outside `"right"` / `"bottom"` / `"top"`, or `None` |
 | `title`, `xlabel`, `ylabel` | Panel title (`None` = unshown keys, `""`, `"{region}"`, or callable) and axis labels (`""` omits) |
@@ -513,12 +513,21 @@ report.save("newsvendor.html")
   `katex.min.css`, and only the referenced `.woff2` font families) is embedded
   **only when math tokens are present** (`0` extra bytes otherwise; pass
   `math=False` to disable math parsing).
-- **Currency-safe `$` handling**: amounts like `"$140K to $235K"`,
-  `"($100/$200)"`, or `"$1.42M"` stay literal currency text automatically (use
-  `\$` only when escaping a literal dollar sign immediately before math-like
-  expressions). Math works everywhere: `addText`, `addEquation`, `addTable`
-  headers/cells/captions, `addKpis`, section headings, figure captions,
-  `description`, and `addReference` entries.
+- **Currency-safe `$` handling & inline Markdown (`markdown=True`)**: amounts like
+  `"$140K to $235K"`, `"($100/$200)"`, or `"$1.42M"` stay literal currency text
+  automatically (use `\$` only when escaping a literal dollar sign immediately
+  before math-like expressions). Inline Markdown (`**bold**`, `*italic*`,
+  `***bold italic***`, and `` `inline code` ``) and KaTeX math work everywhere:
+  `addText`, `addEquation` captions, `addTable` headers/cells/captions, `addKpis`,
+  section headings & sticky TOC entries, figure captions, `title` / `description` /
+  `footer`, tooltips, and `addReference` entries. Backtick code spans protect
+  literal `` `$...$` `` or `` `{cite:key}` `` examples from math/citation parsing
+  (pass `markdown=False` on `HtmlReport` to keep literal `*` and `` ` ``).
+- **Exporting reports to PDF or high-DPI PNG (`report.export`)**: with the
+  optional Playwright extra (`pip install "svgflow[playwright]"` and
+  `playwright install chromium`), call `report.export("review.pdf")` (or
+  `report.export("review.png", dpi=192)`) to unroll tabs and scrolling tables
+  under print styling into a selectable vector PDF or full-page snapshot.
 - **Updating bundled KaTeX**: run `python -m svgflow --sync-katex` (or
   `python -m svgflow --katex-version` to inspect the bundled release).
 
@@ -530,6 +539,39 @@ Pass `font="fonts/MyFont.ttf"` (or a registered name from `register_font`, or a
 inline once as a compressed WOFF `@font-face` data URI across headings, prose,
 tables, controls, tooltips, and plots. See
 [Text and fonts](text-and-fonts.md#register-or-pass-custom-ttfotfwoff-fonts).
+
+### Report color themes and `ReportStyle`
+
+By default (`theme="default"`), `HtmlReport` uses a clean light slate-grey page
+background (`#f8fafc`) with white cards and royal-blue accents. Pass
+`theme="..."` to `HtmlReport(...)` (or `plots.save("...", theme="...")`) to
+switch the entire report—page background, cards, headings, sticky TOC, slider
+badges, native HTML tables, and unthemed `DataFramePlots` panels—to any of 26
+coordinated light or dark themes (`HtmlReport.themes()` /
+`ReportStyle.themes()`):
+
+| Group | Preset names (`ReportStyle.themes()`) |
+| --- | --- |
+| Yellow, amber & orange | `"sunlight"` (light yellow `#fefce8`), `"amber"` (`#fffbeb`), `"sunset"` (light orange `#fff7ed`), `"warm"` · dark: `"ember"` |
+| Green, botanical & teal | `"forest"` (`#f0fdf4`), `"emerald"` (`#ecfdf5`), `"sage"` (`#f4f7f2`), `"teal"` (`#f0fdfa`) · dark: `"evergreen"`, `"abyss"` |
+| Blue & sky | `"default"` (`#f8fafc`), `"ocean"` (`#f0f9ff`), `"sky"` (`#e6f4fe`), `"nord"` · dark: `"midnight"` |
+| Violet & rose | `"lavender"` (`#faf5ff`), `"rose"` (`#fff1f2`) · dark: `"dracula"`, `"crimson"` |
+| Editorial & neutral | `"paper"` (`#fbf9f5`), `"solarized"` (`#fdf6e3`), `"slate"`, `"minimal"` (`#ffffff`) · dark: `"solarized_dark"`, `"carbon"` |
+
+Friendly color aliases (`"yellow"`, `"light_yellow"`, `"cream"`, `"gold"`,
+`"orange"`, `"green"`, `"blue"`, `"white"`, `"dark_green"`, `"dark_orange"`,
+etc.) are also accepted. For custom page palettes, pass a `ReportStyle`:
+
+```python
+from svgflow import HtmlReport, ReportStyle
+
+# Built-in light yellow report theme:
+report = HtmlReport("Quarterly Review", theme="sunlight")
+
+# Or customize any preset / hex palette with ReportStyle:
+custom = ReportStyle.theme("amber", background="#fef9c3", accent_color="#b45309")
+report_custom = HtmlReport("Custom Palette Report", style=custom)
+```
 
 ---
 

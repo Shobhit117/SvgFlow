@@ -12,7 +12,8 @@ from svgflow import Plot, PlotStyle
 style = PlotStyle.theme("ocean", base_size=13)  # or PlotStyle.scaled(13)
 # Palettes: "default", "vibrant", "pastel", "colorblind", "ocean", "warm",
 #           "monochrome", "forest", "lavender", "rose", "sunset", "nord",
-#           "earth", "solarized", "neon"
+#           "earth", "solarized", "neon", "sunlight", "amber", "emerald",
+#           "teal", "ember", "evergreen"
 
 p = Plot(
     height=380,
@@ -182,8 +183,8 @@ ax1.addAxisLabels("Tier", "Instock (%)")
   ```
 - **Embed a `.ttf` / `.otf` / `.woff` font** (measured accurately in Python and bundled inline as base64 WOFF):
   Pass `font="path/to/Inter-Regular.ttf"` or `font={"regular": "Inter-Regular.ttf", "bold": "Inter-Bold.ttf"}` directly to `HtmlReport`, `Presentation`, `DataFramePlots`, `Plot`, or `Figure` (or register globally via `register_font("Inter", regular=..., bold=...)`).
-- **Save & Export (and Offline KaTeX vs `pdflatex`)**:
-  - **In `HtmlReport` and `Presentation` (`math=True`)**: write inline `$...$` (or `\(...\)`) math directly in `Plot` titles, axis labels, ticks, `addLegend()` labels, and `addText()` annotations—zero TeX toolchain required! Python measures exact vendored KaTeX glyph metrics for margins and variable-height legend rows, while standalone `.toSvg()` / `.save()` / `.export()` stay pure vector `<text>`.
-  - `canvas.save("figure.svg")` — zero external tools needed.
-  - `canvas.export("figure.png", "png", dpi=300)` or `canvas.export("figure.pdf", "pdf")` — requires Inkscape installed.
+- **Save & Export (and Offline KaTeX vs `pdflatex` vs Optional Playwright)**:
+  - **In `HtmlReport` and `Presentation` (`math=True`)**: write inline `$...$` (or `\(...\)`) math directly in `Plot` titles, axis labels, ticks, `addLegend()` labels, and `addText()` annotations—zero TeX toolchain required! Python measures exact vendored KaTeX glyph metrics for margins and variable-height legend rows, while standalone `.toSvg()` / `.save()` / `.export()` stay pure vector `<text>` by default.
+  - `canvas.save("figure.svg")` — zero external tools needed (`canvas.save("figure.svg", katex=True)` or `canvas.toSvg(katex=True)` pre-hydrates `$...$` into a zero-JS standalone KaTeX `.svg` via optional `svgflow[playwright]`).
+  - `canvas.export("figure.png", "png", dpi=300)` or `canvas.export("figure.pdf", "pdf")` — uses Inkscape by default; pass `backend="playwright"` (or `backend="auto"`) with optional `pip install "svgflow[playwright]"` to export high-DPI PNGs, tight vector PDFs, or `"svg"` with full offline KaTeX math and `@font-face` fonts without Inkscape or `pdflatex`.
   - Vector TeX compilation (`xlatex=True`, `ylatex=True`, `addLaTeX(...)`) requires `pdflatex` + Inkscape/`dvisvgm`/`pdf2svg`; avoid setting `latex=True` unless compiling standalone vector SVG/PDF with TeX tools confirmed installed.

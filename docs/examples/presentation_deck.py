@@ -252,7 +252,7 @@ s6 = deck.addSlide(
 )
 s6.addBullets(
     [
-        "14 coordinated slide themes via theme='...'",
+        "26 coordinated slide themes via theme='...'",
         ("Dark themes adapt every panel automatically:", [
             "Plot axes, tick labels, gridlines and legend boxes",
             "Flow diagram node fills, borders and arrowheads",

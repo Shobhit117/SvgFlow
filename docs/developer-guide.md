@@ -14,32 +14,33 @@ This guide is a technical map of the `svgflow` codebase for developers and maint
                          ┌───────────────────────────┐
                          │   _base14_metrics.py      │
                          │   text_metrics.py         │◄── Pure-Python TTF/OTF/WOFF parser & WOFF packer
-                         │   katex_bundle.py         │◄── Vendored KaTeX + 18-font TeX box measurer
+                         │   katex_bundle.py         │◄── Vendored KaTeX + 18-font TeX/Markdown parser
                          └─────────────┬─────────────┘
                                        │
             ┌──────────────────────────┼──────────────────────────┐
             ▼                          ▼                          ▼
   ┌───────────────────┐     ┌────────────────────┐     ┌────────────────────┐
   │ _scientific_plots │     │ images.py          │     │ numbering.py       │
-  │ (marching squares,│     │ external_figures.py│     │ tables.py          │
-  │  Sutherland-Hodg.,│     │ inkscape_fonts.py  │     │ (RefBook, booktabs │
-  │  1D Gaussian KDE) │     └─────────┬──────────┘     │  SVG & HTML tables)│
+  │ _palettes.py      │     │ external_figures.py│     │ tables.py          │
+  │ (marching squares,│     │ inkscape_fonts.py  │     │ (RefBook, booktabs │
+  │  KDE, colormaps)  │     └─────────┬──────────┘     │  SVG & HTML tables)│
   └─────────┬─────────┘               │                └──────────┬─────────┘
             └──────────────►┌─────────▼──────────┐◄───────────────┘
                             │     canvas.py      │
                             │  Canvas (base SVG) │
-                            │   ├── Plot         │
-                            │   ├── Figure       │
-                            │   └── Flow         │
+                            ├────────────────────┤
+                            │ plot.py / _plot_*  │
+                            │ figure.py          │
+                            │ flow.py / _flow_*  │
                             └─────────┬──────────┘
-                     ┌────────────────┴────────────────┐
-                     ▼                                 ▼
-          ┌─────────────────────┐           ┌─────────────────────┐
-          │ dataframe_plots.py  │           │  presentation.py    │
-          │ html_report.py      │           │  (Slide,            │
-          │ (DataFramePlots,    │           │   Presentation)     │
-          │  HtmlReport)        │           └─────────────────────┘
-          └─────────────────────┘
+                     ┌────────────────┼────────────────┐
+                     ▼                ▼                ▼
+          ┌──────────────────┐ ┌──────────────┐ ┌─────────────────────┐
+          │ _html_runtime.py │ │ slide.py     │ │ playwright_export.py│
+          │ report_style.py  │ │ presentation │ │ (optional Chromium  │
+          │ dataframe_plots  │ │ .py          │ │  KaTeX SVG/PNG/PDF) │
+          │ html_report.py   │ └──────────────┘ └─────────────────────┘
+          └──────────────────┘
 ```
 
 ### Repository Modules at a Glance
@@ -47,16 +48,22 @@ This guide is a technical map of the `svgflow` codebase for developers and maint
 | Module | Role | Key Classes / Entry Points |
 | --- | --- | --- |
 | `svgflow/__init__.py` | Public package surface (`__all__`) | Re-exports core classes, themes, colormaps, and font helpers |
-| `svgflow/canvas.py` | Core vector engine, 2D plotting, subplot grids, and routed flow diagrams | `Canvas`, `Plot`, `PlotStyle`, `Figure`, `Flow`, `FlowStyle` |
+| `svgflow/_palettes.py` | Shared type aliases, palettes, colormaps, flow themes, and arrowhead geometry | `PALETTES`, `COLORMAPS`, `FLOW_THEMES`, `ARROW_SHAPES` |
+| `svgflow/canvas.py` | Core vector SVG canvas engine and shared math-aware text/legend measurement helpers | `Canvas`, `font_face_css` |
+| `svgflow/plot.py` & `_plot_charts.py` | 2D plotting engine, two-level auto-range/margin replay, obstacle-aware legends, and statistical/scientific series | `Plot`, `PlotStyle` |
+| `svgflow/figure.py` | Multi-panel `rows x cols` grid composition, cross-subplot axis harmonization, and shared legends | `Figure` |
+| `svgflow/flow.py` & `_flow_layouts.py` | Analytical node shapes, two-pass Hanan-grid Dijkstra elbow router, and zero-coordinate layouts (`addRow`, `addGrid`, `addGroup`, `addDag`, `addSwimlanes`) | `Flow`, `FlowStyle` |
 | `svgflow/_scientific_plots.py` | Pure-NumPy numerical geometry & statistics | `auto_contour_levels`, `marching_squares_bands`, `marching_squares_lines`, `gaussian_kde_1d` |
 | `svgflow/text_metrics.py` | Font registry, binary SFNT (`cmap`/`hmtx`) parser, WOFF1 packer, word wrapper | `FontSpec`, `register_font`, `resolve_font`, `text_width`, `wrap_text`, `pack_sfnt_to_woff` |
 | `svgflow/_base14_metrics.py` | Built-in character advance tables for PDF Base-14 fonts (`Helvetica`, `Times`, `Courier`) | `BASE14_FACES`, `base14_width` |
-| `svgflow/katex_bundle.py` | Offline KaTeX JS/CSS/WOFF2 bundler, currency-safe math parser, exact KaTeX box measurer, scoped SVG `<foreignObject>` upgrader | `split_math_tokens`, `measure_katex_tex_em`, `measure_mixed_line_metrics`, `upgrade_svg_math_text` |
+| `svgflow/katex_bundle.py` | Offline KaTeX JS/CSS/WOFF2 bundler, inline Markdown + currency-safe math parser, exact KaTeX box measurer, scoped SVG `<foreignObject>` upgrader | `split_math_tokens`, `format_markdown_html_segments`, `measure_katex_tex_em`, `upgrade_svg_math_text` |
 | `svgflow/tables.py` | Data normalization, math-aware column sizing, vector SVG & interactive HTML table renderers | `TableStyle`, `normalize_table`, `render_svg_table`, `render_html_table` |
 | `svgflow/numbering.py` | Flat & section-scoped numbering, deferred `{ref:label}` cross-references, IEEE `{cite:key}` bibliography | `RefBook`, `RefEntry`, `BibEntry`, `SectionRecord` |
 | `svgflow/dataframe_plots.py` | Faceted DataFrame/dict chart builder with dropdowns, grids, sliders, and stabilized plot boxes | `DataFramePlots`, `Panel`, `nice_axis`, `datetime_ticks` |
-| `svgflow/html_report.py` | Multi-tab single-file HTML report compiler + compressed JSON payload & client JS runtime | `HtmlReport`, `build_html_page`, `pack_text`, `svg_field` |
-| `svgflow/presentation.py` | `Slide` (subclass of `Figure`) & Beamer-style single-file HTML / multi-page PDF `Presentation` | `SlideStyle`, `Slide`, `Presentation` |
+| `svgflow/_html_runtime.py` | Shared HTML/CSS/JS runtime, gzip payload packing, and client tooltip/KaTeX/PNG helpers | `build_html_page`, `pack_text`, `svg_field` |
+| `svgflow/report_style.py` & `html_report.py` | Report theme presets, print/screen CSS/JS, and multi-tab single-file HTML report compiler | `ReportStyle`, `REPORT_THEMES`, `HtmlReport` |
+| `svgflow/slide.py` & `presentation.py` | `Slide` (subclass of `Figure`) & Beamer-style single-file HTML / multi-page PDF `Presentation` | `SlideStyle`, `SLIDE_THEMES`, `Slide`, `Presentation` |
+| `svgflow/playwright_export.py` | Optional headless-Chromium engine (`svgflow[playwright]`) for zero-JS standalone KaTeX SVGs, high-DPI PNGs, and vector PDFs | `render_standalone_katex_svg`, `export_canvas_playwright`, `export_report_playwright`, `export_presentation_playwright` |
 | `svgflow/images.py` | Header-only raster dimension sniffer & pure-Python zlib PNG encoder for NumPy/PIL arrays | `image_pixel_size`, `encode_png`, `image_data_uri` |
 | `svgflow/external_figures.py` | SVG file embedding, ID collision rewriting, and `pdflatex` + Inkscape/`dvisvgm` compilation | `ExecutablePaths`, `uniquify_svg_ids`, `tex2svg`, `import_svg_from_file` |
 | `svgflow/inkscape_fonts.py` | Ephemeral Fontconfig (`fonts.conf`) generator so Inkscape CLI discovers registered `.ttf`/`.otf` files | `build_fontconfig`, `inkscape_font_env` |
@@ -75,8 +82,9 @@ Understanding six cross-cutting invariants makes the rest of the codebase straig
 3. **Dynamic viewBox shifting instead of destructive coordinate rewriting**:
    - When an element drawn *after* data (e.g., an upward self-loop on a `Flow` or an extra-wide rotated tick label on a `Plot`) extends into negative coordinates (`x < 0` or `y < 0`), `_left_shift_x` / `_top_shift_y` wraps the body in `<g transform="translate(dx dy)">` and expands `self.width` / `self.height`, keeping all already-emitted coordinates valid.
 4. **Scoped KaTeX `<foreignObject>` upgrade vs. pure vector SVG**:
-   - `Plot`, `Flow`, `Figure`, and `Canvas.addTable` always emit **100% pure vector `<text>` SVG** in `self.contents`. Calling `.toSvg()`, `.save("fig.svg")`, `.export("fig.pdf")`, or `deck.export("deck.pdf")` never emits HTML `<foreignObject>`.
-   - Only when serializing HTML inside `HtmlReport` or `Presentation` (`math=True`), `upgrade_svg_math_text()` upgrades `<text>` nodes containing `$...$` / `\(...\)` into XHTML `<foreignObject>` KaTeX blocks at the exact measured coordinates.
+   - `Plot`, `Flow`, `Figure`, and `Canvas.addTable` always emit **100% pure vector `<text>` SVG** in `self.contents`. Calling `.toSvg()`, `.save("fig.svg")`, `.export("fig.pdf")` (Inkscape default), or `deck.export("deck.pdf")` never emits HTML `<foreignObject>`.
+   - When serializing HTML inside `HtmlReport` or `Presentation` (`math=True`), `upgrade_svg_math_text()` upgrades `<text>` nodes containing `$...$` / `\(...\)` into XHTML `<foreignObject>` KaTeX blocks at the exact measured coordinates.
+   - When a standalone KaTeX-rendered `.svg`, `.png`, or `.pdf` is desired without TeX Live or Inkscape, passing `katex=True` to `.toSvg(katex=True)` / `.save("fig.svg", katex=True)` or `backend="playwright"` to `.export(...)` (requires optional `svgflow[playwright]`) pre-hydrates all KaTeX spans via headless Chromium and inlines the subsetted base64 WOFF2 math CSS into a zero-JS standalone output.
 5. **Zero-CDN single-file HTML payloads**:
    - Both `HtmlReport` and `Presentation` pack all tab/slide SVG strings, deduplicated `<defs>`, metadata, embedded base64 `@font-face` WOFF fonts, and on-demand KaTeX JS/CSS/WOFF2 into a single offline `.html` file. When `compress=True` (default), large JSON strings are gzipped in Python (`zlib`/`gzip`, `mtime=0` for byte-reproducibility) and decompressed in the browser via the native `DecompressionStream("gzip")` Web API.
 6. **SVG ID isolation**:
@@ -125,9 +133,9 @@ Because Python has no browser DOM at layout time, `text_metrics.py` measures tex
 
 ---
 
-### 3.3 Base Vector Primitives (`Canvas` in `canvas.py`)
+### 3.3 Base Vector Primitives (`Canvas` in `canvas.py`, `_palettes.py`)
 
-`Canvas` (`canvas.py` L595–L2073) is the base class for `Plot`, `Figure`, and `Flow`:
+`Canvas` (`canvas.py`) is the base class for `Plot`, `Figure`, and `Flow`:
 
 * **Bezier Spline Interpolation (`_fitBezierCurve`, `addCurve`)**:
   Solves the $C^2$-continuous natural (or periodic closed) cubic B-spline tridiagonal linear system (`1-4-1` matrix via NumPy) through user control points to compute cubic Bezier handles `(c1[i], c2[i])` for smooth curves.
@@ -138,9 +146,9 @@ Because Python has no browser DOM at layout time, `text_metrics.py` measures tex
 
 ---
 
-### 3.4 2D Plotting & Two-Level Auto-Layout Engine (`Plot` in `canvas.py`, `_scientific_plots.py`)
+### 3.4 2D Plotting & Two-Level Auto-Layout Engine (`plot.py`, `_plot_charts.py`, `_scientific_plots.py`)
 
-`Plot` (`canvas.py` L2172–L7287) maps data coordinates `[self._x, self.x_] x [self._y, self.y_]` onto the canvas plot box `[O_x, width - m_x] x [m_y, O_y]` (remembering `m_y` is the top y-coordinate and `O_y` is the bottom y-coordinate in SVG).
+`Plot` (`plot.py` and `_plot_charts.py`) maps data coordinates `[self._x, self.x_] x [self._y, self.y_]` onto the canvas plot box `[O_x, width - m_x] x [m_y, O_y]` (remembering `m_y` is the top y-coordinate and `O_y` is the bottom y-coordinate in SVG).
 
 #### A. The Two-Level Replay Architecture
 Users can write clean declarative code (`p = Plot(360, 600); p.easyAxes(); p.addPlot(x, y); p.addAxisLabels(...); p.addLegend()`) without specifying `x_range`, `y_range`, `origin`, `margins`, or `bar_width` upfront because `Plot` runs two coordinated adjustment loops:
@@ -177,9 +185,9 @@ Users can write clean declarative code (`p = Plot(360, 600); p.easyAxes(); p.add
 
 ---
 
-### 3.5 Multi-Panel Grids & Axis Harmonization (`Figure` in `canvas.py`)
+### 3.5 Multi-Panel Grids & Axis Harmonization (`Figure` in `figure.py`)
 
-`Figure` (`canvas.py` L7336–L8285) composes `rows x cols` cells containing `Plot` (`subplot`), `Flow` (`subflow`), `Canvas` (`subcanvas` / `placeCanvas`), or vector tables:
+`Figure` (`figure.py`) composes `rows x cols` cells containing `Plot` (`subplot`), `Flow` (`subflow`), `Canvas` (`subcanvas` / `placeCanvas`), or vector tables:
 
 * **Grid Partitioning (`_initGrid`, `_claimCellsWithCaption`)**:
   Distributes `(width - 2*pad_x - (cols-1)*wspace)` proportionally to `width_ratios` (and height to `height_ratios`, reserving header height for `Figure(..., title=...)` and per-panel top/bottom bands for `caption=...`).
@@ -193,9 +201,9 @@ Users can write clean declarative code (`p = Plot(360, 600); p.easyAxes(); p.add
 
 ---
 
-### 3.6 Routed Flow Diagrams (`Flow` in `canvas.py`)
+### 3.6 Routed Flow Diagrams (`flow.py`, `_flow_layouts.py`)
 
-`Flow` (`canvas.py` L8396–L10581) combines analytical shape geometry, automatic row/column/grid sizing, and a two-pass obstacle-avoiding orthogonal edge router.
+`Flow` (`flow.py` and `_flow_layouts.py`) combines analytical shape geometry, automatic row/column/grid/swimlane/Sugiyama-DAG sizing, and a two-pass obstacle-avoiding orthogonal edge router. (For an interactive visual walkthrough with Hanan-grid overlays and complexity benchmarks, run `python docs/examples/flow_routing_report.py`.)
 
 #### A. Node Geometry & Balanced Auto-Wrapping
 * **Balanced Text Wrapping (`_wrapNodeLabel`, `_nodeTextBox`)**:
@@ -265,7 +273,7 @@ Every `addElbowEdge` call appends a record to `self._elbow_records` and runs a *
 
 ---
 
-### 3.10 Single-File Interactive HTML Reports (`HtmlReport` in `html_report.py`)
+### 3.10 Single-File Interactive HTML Reports (`html_report.py`, `report_style.py`, `_html_runtime.py`)
 
 `HtmlReport` compiles narrative prose, KPI cards, equations, sortable tables, static SVG/raster figures, and interactive `DataFramePlots` explorers into a single standalone `.html` file:
 
@@ -283,10 +291,10 @@ Every `addElbowEdge` call appends a record to `self._elbow_records` and runs a *
 
 ---
 
-### 3.11 HTML & PDF Slide Presentations (`Slide` & `Presentation` in `presentation.py`)
+### 3.11 HTML & PDF Slide Presentations (`slide.py`, `presentation.py`)
 
 * **`Slide` (subclass of `Figure`)**:
-  Inherits `Figure`'s `rows x cols` grid, `subplot`, `subflow`, and `placeCanvas`, adding presentation typography (`SlideStyle` & 14 light/dark `SLIDE_THEMES`), header/footer chrome, and rich cell helpers:
+  Inherits `Figure`'s `rows x cols` grid, `subplot`, `subflow`, and `placeCanvas`, adding presentation typography (`SlideStyle` & 26 light/dark `SLIDE_THEMES`, mirrored in `HtmlReport`'s `ReportStyle` / `REPORT_THEMES`), header/footer chrome, and rich cell helpers:
   - **Iterative Text Auto-Fitting (`addBullets`, `addTextBox`)**: Wraps bullets/paragraphs at the theme's nominal font size and steps downward (`0.5 px` increments down to `13 px`) until total wrapped height fits inside the cell box without overflow.
   - **Sibling Card Harmonization (`_harmonizeTextCards`)**: Before `_renderParts` emits card text, scans `card=True` cells sharing the same grid row, aligning content top-y below the tallest wrapped card heading in that row and harmonizing body font sizes across sibling cards.
   - **Uniform Row Subplot Scaling (`_reflowSlideGrid`)**: Unlike a standalone `Figure` (which can grow taller than its initial height), a `Slide` has a fixed `1280x720` stage. If a subplot expanded slightly to fit rotated x-ticks, `_reflowSlideGrid` scales sibling subplots in that row by a uniform factor `s <= 1.0` so plot boxes stay aligned and fit above the slide footer.
@@ -314,17 +322,19 @@ Every `addElbowEdge` call appends a record to `self._elbow_records` and runs a *
 
 | Task / Symptom | File | Function / Method to Inspect |
 | --- | --- | --- |
-| Add a new color palette or colormap | `svgflow/canvas.py` | `PALETTES`, `COLORMAPS`, `PlotStyle.theme` |
-| Tweak automatic `Plot` axis range rounding (`x_range="auto"`) | `svgflow/canvas.py` | `Plot._computeCurrentAutoRanges`, `Plot._resolveNiceAutoSpan`, `Plot._resolveNiceLogAutoSpan` |
-| Fix clipped tick labels, titles, or axis labels on `Plot` | `svgflow/canvas.py` | `Plot._autoMargins`, `Plot._requestOrExpandLayout`, `Plot._resolveTickRotationX`, `Plot.addAxisLabels` |
-| Adjust automatic `Plot` legend placement or row sizing | `svgflow/canvas.py` | `Plot.addLegend`, `_measure_legend_entries`, `_layout_legend_columns` |
-| Change contour marching-squares or violin KDE math | `svgflow/_scientific_plots.py` | `marching_squares_bands`, `marching_squares_lines`, `gaussian_kde_1d` |
-| Debug subplot axis misalignment in a `Figure` grid | `svgflow/canvas.py` | `Figure._harmonizePlotMargins`, `Figure._syncSubplotGrowth`, `Figure._renderParts` |
-| Adjust `Flow` node box padding, wrapping, or shape geometry | `svgflow/canvas.py` | `Flow._wrapNodeLabel`, `Flow._nodeTextBox`, `Flow.addNode`, `Flow._getIntersectionWithContainer` |
-| Debug `Flow` orthogonal arrow bends, port slots, or obstacle detours | `svgflow/canvas.py` | `Flow._chooseElbowPorts`, `Flow._computePortSlots`, `Flow._portPointWithSlot`, `Flow._computeElbowPoints`, `Flow._routeWithObstacles` |
-| Fix `Flow` edge-label placement or wrapping | `svgflow/canvas.py` | `Flow._selectBestElbowLabel`, `Flow._compactEdgeLabelForSpan`, `Flow.addEdge` |
-| Fix KaTeX width/height estimation or currency `$` detection | `svgflow/katex_bundle.py` | `split_math_tokens`, `measure_katex_tex_em`, `_inter_atom_space_em`, `upgrade_svg_math_text` |
+| Add a new color palette, colormap, or flow theme | `svgflow/_palettes.py` | `PALETTES`, `COLORMAPS`, `FLOW_THEMES` |
+| Tweak automatic `Plot` axis range rounding (`x_range="auto"`) | `svgflow/plot.py` | `Plot._computeCurrentAutoRanges`, `Plot._resolveNiceAutoSpan`, `Plot._resolveNiceLogAutoSpan` |
+| Fix clipped tick labels, titles, or axis labels on `Plot` | `svgflow/plot.py` | `Plot._autoMargins`, `Plot._requestOrExpandLayout`, `Plot._resolveTickRotationX`, `Plot.addAxisLabels` |
+| Adjust automatic `Plot` legend placement or row sizing | `svgflow/plot.py` / `canvas.py` | `Plot.addLegend`, `_measure_legend_entries`, `_layout_legend_columns` |
+| Change statistical/2D chart rendering (heatmap, violin, contour, box, Gantt) | `svgflow/_plot_charts.py` / `_scientific_plots.py` | `addHeatmap`, `addContour`, `addViolinPlot`, `marching_squares_bands`, `gaussian_kde_1d` |
+| Debug subplot axis misalignment in a `Figure` grid | `svgflow/figure.py` | `Figure._harmonizePlotMargins`, `Figure._syncSubplotGrowth`, `Figure._renderParts` |
+| Adjust `Flow` node box padding, wrapping, or shape geometry | `svgflow/flow.py` | `Flow._wrapNodeLabel`, `Flow._nodeTextBox`, `Flow.addNode`, `Flow._getIntersectionWithContainer` |
+| Debug `Flow` orthogonal arrow bends, port slots, or obstacle detours | `svgflow/flow.py` | `Flow._chooseElbowPorts`, `Flow._computePortSlots`, `Flow._portPointWithSlot`, `Flow._computeElbowPoints`, `Flow._routeWithObstacles` |
+| Fix `Flow` edge-label placement or wrapping | `svgflow/flow.py` | `Flow._selectBestElbowLabel`, `Flow._compactEdgeLabelForSpan`, `Flow.addEdge` |
+| Modify `Flow` declarative layouts (`addRow`, `addGrid`, `addGroup`, `addDag`, `addSwimlanes`) | `svgflow/_flow_layouts.py` | `addRow`, `addGrid`, `addGroup`, `_assignDagRanks`, `_projectOrderedCenters`, `addDag`, `addSwimlanes` |
+| Fix KaTeX width/height estimation, inline Markdown, or currency `$` detection | `svgflow/katex_bundle.py` | `split_math_tokens`, `format_markdown_html_segments`, `measure_katex_tex_em`, `upgrade_svg_math_text` |
 | Change `DataFramePlots` grouping, sliders, or facet stabilization | `svgflow/dataframe_plots.py` | `DataFramePlots.panels`, `DataFramePlots._renderGroup`, `nice_axis`, `datetime_ticks` |
-| Modify `HtmlReport` CSS layout, sticky TOC, or JS tooltips/export | `svgflow/html_report.py` | `_REPORT_CSS`, `_REPORT_JS`, `HtmlReport.toHtml`, `HtmlReport.addFigure` |
-| Modify `Slide` text auto-fitting, card alignment, or Presenter Console | `svgflow/presentation.py` | `Slide.addBullets`, `Slide._harmonizeTextCards`, `Slide._reflowSlideGrid`, `_PRESENTATION_JS` |
+| Modify `HtmlReport` themes, CSS/print layout, sticky TOC, or JS tooltips | `svgflow/report_style.py` / `_html_runtime.py` / `html_report.py` | `_CSS`, `_JS`, `_SHARED_JS`, `HtmlReport.toHtml`, `HtmlReport.export` |
+| Modify `Slide` text auto-fitting, card alignment, or Presenter Console | `svgflow/slide.py` / `presentation.py` | `Slide.addBullets`, `Slide._harmonizeTextCards`, `Slide._reflowSlideGrid`, `_DECK_JS` |
+| Adjust standalone KaTeX SVG hydration or Playwright PNG/PDF export | `svgflow/playwright_export.py` | `render_standalone_katex_svg`, `export_canvas_playwright`, `export_report_playwright`, `export_presentation_playwright` |
 | Change SVG or HTML table column width calculation or `booktabs` rules | `svgflow/tables.py` | `normalize_table`, `_compute_column_widths`, `render_svg_table`, `render_html_table` |

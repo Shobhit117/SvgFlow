@@ -275,9 +275,11 @@ f.save("styled-flow.svg")
 
 `FlowStyle.theme(name, **overrides)` builds a style from a named color preset
 in `FLOW_THEMES` (call `FlowStyle.themes()` for the full list): `"default"`,
-`"ocean"`, `"forest"`, `"sunset"`, `"slate"`, `"lavender"`, `"minimal"`,
-`"rose"`, `"nord"`, `"earth"`, `"solarized"`, and dark presets `"midnight"`,
-`"carbon"`, `"dracula"`.
+`"ocean"`, `"sky"`, `"forest"`, `"emerald"`, `"sage"`, `"teal"`, `"sunlight"`,
+`"amber"`, `"sunset"`, `"slate"`, `"lavender"`, `"minimal"`, `"rose"`,
+`"nord"`, `"earth"`, `"solarized"`, and dark presets `"midnight"`, `"carbon"`,
+`"dracula"`, `"ember"`, `"evergreen"`, `"abyss"`, `"crimson"`,
+`"solarized_dark"`.
 
 Omitted/`None` style-controlled arguments use the style; per-call values
 override it. Edge `text_style` is passed directly and does not inherit the

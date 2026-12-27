@@ -1,11 +1,17 @@
 """Create SVG drawings, plots, and flow diagrams with Python."""
 
+from ._palettes import COLORMAPS, FLOW_THEMES, PALETTES
 from .agent_skill import get_skill_text, install_skill, skill_path
-from .canvas import COLORMAPS, FLOW_THEMES, PALETTES, Canvas, Figure, Flow, FlowStyle, Plot, PlotStyle
+from .canvas import Canvas
 from .dataframe_plots import DataFramePlots
 from .external_figures import ExecutablePaths, import_svg_from_file, tex2svg
+from .figure import Figure
+from .flow import Flow, FlowStyle
 from .html_report import HtmlReport
-from .presentation import SLIDE_THEMES, Presentation, Slide, SlideStyle
+from .plot import Plot, PlotStyle
+from .presentation import Presentation
+from .report_style import REPORT_THEMES, ReportStyle
+from .slide import SLIDE_THEMES, Slide, SlideStyle
 from .tables import TableStyle
 from .text_metrics import FontSpec, available_fonts, register_font, text_width, wrap_text
 
@@ -21,6 +27,7 @@ __all__ = [
     "Plot",
     "PlotStyle",
     "Presentation",
+    "ReportStyle",
     "Slide",
     "SlideStyle",
     "TableStyle",

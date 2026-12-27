@@ -577,6 +577,86 @@ class PresentationKatexTests(unittest.TestCase):
         self.assertIn('id="sf-katex-css"', html_tip)
         self.assertIn("KaTeX_Caligraphic", html_tip)
 
+    def test_html_report_inline_markdown_code_bold_italic_and_math_protection(self):
+        rep = HtmlReport(
+            "Inside `svgflow.Flow`: **Routing** & *Layout*",
+            description="Supports **bold**, *italic*, `inline_code`, and `$...$` literals",
+            footer="Built with `svgflow` · **Zero CDN**",
+            numbering="section",
+            toc="auto",
+        )
+        rep.addReference("hanan1966", "Hanan (1966). *SIAM J. Appl. Math.* via `rectilinear` grid.")
+        rep.addSection("1D & 2D Engines (`addDag`)", label="sec:eng")
+        rep.addKpis([
+            ("**2-Pass**", "`addElbowEdge`", "*Zero* collisions"),
+        ])
+        rep.addText([
+            "1. **Incremental (`_batch_depth == 0`)**: runs *fast* $O(1)$ checks {cite:hanan1966} in {ref:sec:eng}.",
+            "2. Literal math syntax `$S^* = \\mu + z\\sigma$` and literal `{cite:not_registered}` stay untouched inside code!",
+            "3. Arithmetic `2 * 3 * 4` and 2 * 3 * 4 or x*y*z and snake_case_identifiers never misparse as emphasis.",
+            "4. Combined ***bold italic*** and **outer *nested* bold** and ``code `with` backtick`` work cleanly.",
+        ])
+        rep.addTable(
+            {
+                "Method (`Flow`)": ["`_wrapNodeLabel`", "`_routeWithObstacles`"],
+                "Complexity": ["**9-step** binary search ($W^*$)", "*Flat* Dijkstra ($2|X||Y|$)"],
+            },
+            caption="Summary of `Flow` internals (**Pass 1**).",
+            label="tbl:md",
+            lines="booktabs",
+        )
+
+        out = rep.toHtml(compress=False)
+        payload = _extract_payload(out)
+
+        # Page <title> strips markdown delimiters cleanly, while <h1> renders <code class="sf-code"> & <strong>/<em>:
+        self.assertIn("<title>Inside svgflow.Flow: Routing &amp; Layout</title>", out)
+        self.assertIn('<h1>Inside <code class="sf-code">svgflow.Flow</code>: <strong>Routing</strong> &amp; <em>Layout</em></h1>', out)
+        self.assertIn('<code class="sf-code">$...$</code>', out)
+        self.assertIn('<footer>Built with <code class="sf-code">svgflow</code>', out)
+
+        blocks = payload["tabs"][0]["blocks"]
+        sec_blk = blocks[0]
+        self.assertEqual(sec_blk["title"], "1D & 2D Engines (addDag)")
+        self.assertIn('<code class="sf-code">addDag</code>', sec_blk["title_html"])
+        self.assertIn('<code class="sf-code">addDag</code>', sec_blk["toc_html"])
+
+        kpi_html = blocks[1]["html"]
+        self.assertIn("<strong>2-Pass</strong>", kpi_html)
+        self.assertIn('<code class="sf-code">addElbowEdge</code>', kpi_html)
+        self.assertIn("<em>Zero</em> collisions", kpi_html)
+
+        prose_html = blocks[2]["html"]
+        # Bold wrapping inline code AND math:
+        self.assertIn('<strong>Incremental (<code class="sf-code">_batch_depth == 0</code>)</strong>', prose_html)
+        self.assertIn("<em>fast</em>", prose_html)
+        # Code span protects both $...$ math and {cite:not_registered}:
+        self.assertIn('<code class="sf-code">$S^* = \\mu + z\\sigma$</code>', prose_html)
+        self.assertIn('<code class="sf-code">{cite:not_registered}</code>', prose_html)
+        # Arithmetic * and mid-word a*b*c stay literal:
+        self.assertIn("2 * 3 * 4 or x*y*z and snake_case_identifiers", prose_html)
+        # Nested / triple emphasis and double-backtick code spans:
+        self.assertIn("<strong><em>bold italic</em></strong>", prose_html)
+        self.assertIn("<strong>outer <em>nested</em> bold</strong>", prose_html)
+        self.assertIn('<code class="sf-code">code `with` backtick</code>', prose_html)
+
+        tbl_html = blocks[3]["s"]
+        self.assertIn('<code class="sf-code">_wrapNodeLabel</code>', tbl_html)
+        self.assertIn("<strong>9-step</strong>", tbl_html)
+        self.assertIn("<strong>Pass 1</strong>", tbl_html)
+
+        bib_html = blocks[-1]["html"]
+        self.assertIn("<em>SIAM J. Appl. Math.</em>", bib_html)
+        self.assertIn('<code class="sf-code">rectilinear</code>', bib_html)
+
+        # Opting out via markdown=False preserves literal ** and backticks:
+        raw_rep = HtmlReport("Plain", markdown=False).addText("Keep **stars** and `ticks` literal.")
+        raw_html = raw_rep.toHtml(compress=False)
+        raw_prose = _extract_payload(raw_html)["tabs"][0]["blocks"][0]["html"]
+        self.assertIn("Keep **stars** and `ticks` literal.", raw_prose)
+        self.assertNotIn("<strong>", raw_prose)
+        self.assertNotIn("sf-code", raw_prose)
+
 
 if __name__ == "__main__":
     unittest.main()

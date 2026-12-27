@@ -662,8 +662,9 @@ cycle. Built-in palette presets in `PALETTES` (`PlotStyle.theme(name, ...)` or
 `PlotStyle(palette=name)`, listed via `PlotStyle.themes()`) are `"default"`,
 `"vibrant"`, `"pastel"`, `"colorblind"`, `"ocean"`, `"warm"`, `"monochrome"`,
 `"forest"`, `"lavender"`, `"rose"`, `"sunset"`, `"nord"`, `"earth"`,
-`"solarized"`, and `"neon"`. `PlotStyle` also accepts `ink_color`, `grid_color`,
-`legend_bg`, and `legend_border` for dark or tinted backgrounds.
+`"solarized"`, `"neon"`, `"sunlight"`, `"amber"`, `"emerald"`, `"teal"`,
+`"ember"`, and `"evergreen"`. `PlotStyle` also accepts `ink_color`,
+`grid_color`, `legend_bg`, and `legend_border` for dark or tinted backgrounds.
 
 `scaled(base)` sets ticks/labels to base, title to `1.15*base`, notch
 length to `0.625*base`, and `axis_gap` to `0.375*base` (rounded to two decimals). Gap fractions stay unchanged.

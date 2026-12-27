@@ -297,6 +297,41 @@ directories must exist. Transparent canvas areas stay transparent in SVG and
 normally PNG; explicitly draw a background when you need a white raster or
 page. PDF transparency/background handling also depends on the output viewer.
 
+### Optional Playwright export & standalone KaTeX SVGs
+
+Installing the optional `playwright` extra enables headless-Chromium exports
+that natively render `@font-face` fonts and offline `$...$` KaTeX math in
+standalone `.svg`, high-DPI `.png`, and tight vector `.pdf` files without
+requiring Inkscape or `pdflatex`:
+
+```bash
+pip install "svgflow[playwright]"
+playwright install chromium
+```
+
+```python
+from svgflow import Flow, FlowStyle
+
+f = Flow(style=FlowStyle.theme("ocean"), background="white")
+f.addRow([r"Prior $\pi(\theta)$", r"Posterior $p(\theta \mid \mathcal{D})$"])
+
+# Self-contained zero-JavaScript standalone SVG with embedded KaTeX WOFF2 fonts:
+f.save("bayes_flow.svg", katex=True)
+
+# High-DPI PNG and tight single-page vector PDF with rendered KaTeX math:
+f.export("bayes_flow.png", export_type="png", dpi=300, backend="playwright")
+f.export("bayes_flow.pdf", export_type="pdf", backend="playwright")
+```
+
+Passing `katex=True` to `toSvg(katex=True)` or `save(..., katex=True)` (or
+`export(..., export_type="svg", backend="playwright")`) pre-renders every
+KaTeX span into static HTML + subsetted base64 WOFF2 CSS inside `<foreignObject>`,
+so the resulting `.svg` requires zero JavaScript or network access when opened
+directly in a browser or embedded via `<img src="...">`. When a figure contains
+no math tokens, `toSvg(katex=True)` returns pure vector `<text>` SVG without
+launching Chromium. Pass `backend="auto"` on `export()` to prefer Playwright
+when installed and fall back to Inkscape otherwise.
+
 ## Fonts during export
 
 Saved SVGs embed used file-backed fonts with `@font-face` when requested.

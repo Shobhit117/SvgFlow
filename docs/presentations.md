@@ -22,7 +22,7 @@ from svgflow import Presentation
 deck = Presentation(
     "Quarterly Modeling Review",
     subtitle="Single-file SVG presentation",
-    theme="ocean",          # 14 built-in themes; call SlideStyle.themes()
+    theme="ocean",          # 26 built-in themes; call SlideStyle.themes()
     aspect="16:9",          # 720 x 1280 (also "4:3" -> 720 x 960, "16:10" -> 800 x 1280)
     footer="Research Team · Q4 Review",
 )
@@ -578,9 +578,17 @@ headers, cards, `PlotStyle`, `FlowStyle`, and `TableStyle` together:
 
 | Group | Preset names (`SlideStyle.themes()`) |
 | --- | --- |
-| Clean & vibrant light | `"default"`, `"slate"`, `"ocean"`, `"forest"`, `"lavender"`, `"rose"` |
-| Editorial & researcher | `"warm"`, `"paper"`, `"nord"`, `"solarized"`, `"minimal"` |
-| Dark mode | `"midnight"`, `"carbon"`, `"dracula"` |
+| Blue & sky (light / dark) | `"default"`, `"ocean"`, `"sky"`, `"nord"` · dark: `"midnight"` |
+| Yellow, amber & orange (light / dark) | `"sunlight"`, `"amber"`, `"sunset"`, `"warm"` · dark: `"ember"` |
+| Green, botanical & teal (light / dark) | `"forest"`, `"emerald"`, `"sage"`, `"teal"` · dark: `"evergreen"`, `"abyss"` |
+| Violet & rose (light / dark) | `"lavender"`, `"rose"` · dark: `"dracula"`, `"crimson"` |
+| Editorial & neutral (light / dark) | `"paper"`, `"solarized"`, `"slate"`, `"minimal"` · dark: `"solarized_dark"`, `"carbon"` |
+
+Friendly color aliases such as `"yellow"`, `"light_yellow"`, `"gold"`, `"orange"`,
+`"green"`, `"mint"`, `"blue"`, `"purple"`, `"pink"`, `"white"`, `"dark_green"`,
+and `"dark_orange"` are also accepted, and the HTML presentation stage and
+bottom HUD bar automatically adapt their accent and theater frame colors to the
+active deck theme.
 
 To customize typography, colors, or grid spacing (`padding`, `wspace`, `hspace`),
 tweak any preset with `SlideStyle.theme(...)` or pass `SlideStyle(...)`:
@@ -645,8 +653,13 @@ built-in shortcut sheet):
   - Click `⧉ PNG` (clipboard), `⤓ PNG`, or `⤓ SVG` in the viewer bar to grab any
     slide on the spot, or print from the browser (`Ctrl+P` → *Save as PDF*).
   - From Python, export the entire deck to a multi-page vector PDF via Inkscape
-    (1.2+) with `deck.export("talk.pdf")`, or get the multi-page Inkscape SVG
-    string with `deck.toMultipageSvg()`.
+    (1.2+) with `deck.export("talk.pdf")` (or get the multi-page Inkscape SVG
+    string with `deck.toMultipageSvg()`). With the optional Playwright extra
+    (`pip install "svgflow[playwright]"` and `playwright install chromium`), pass
+    `backend="playwright"` (or `backend="auto"`) to export a KaTeX-rendered
+    multi-page vector PDF (`deck.export("talk.pdf", backend="playwright")`),
+    per-slide high-DPI PNGs (`deck.export("slides/", "png", dpi=192, backend="playwright")`),
+    or standalone KaTeX-hydrated `.svg` slides (`deck.export("slides/", "svg", backend="playwright")`).
 
 See [`docs/examples/presentation_deck.py`](examples/presentation_deck.py) for a
 complete multi-section seven-slide deck demonstrating every feature above.

@@ -219,6 +219,41 @@ solver:
 - **Corridor nudging** spaces parallel segments that share a corridor evenly, with hard
   clearance from nodes and without flipping any bend.
 
+### Optional global MILP optimization (`solver="milp"`)
+
+For dense or cyclic diagrams where sequential greedy port selection and post-hoc label
+placement trade off poorly, install the optional optimization extra
+(`pip install "svgflow[optimize]"`, which pulls in SciPy's bundled **HiGHS** solver) and
+pass `solver="milp"` on `Flow(...)` (or `fig.subflow(..., solver="milp")`):
+
+```python
+from svgflow import Flow, FlowStyle
+
+f = Flow(
+    style=FlowStyle.theme("ocean"),
+    solver="milp",       # "fast" (default NumPy+VPSC) or "milp" (HiGHS + VPSC)
+    time_limit=5.0,      # optional solve time cap in seconds (None for unlimited)
+    mip_rel_gap=0.01,    # relative MIP optimality tolerance
+    fallback=True,       # fall back to solver="fast" if time_limit expires without an incumbent
+)
+f.addRow([("a", "Ingest"), ("b", "Validate?"), ("c", "Optimize"), ("d", "Publish")], connect=False)
+f.addElbowEdge("a", "b", label="events")
+f.addElbowEdge("b", "c", label="valid")
+f.addElbowEdge("c", "d", label="orders")
+f.addElbowEdge("a", "c", label="warm-start skip", dashed=True)
+f.addElbowEdge("d", "a", label="nightly recalibration", dashed=True)
+f.solve()                # optional explicit solve (toSvg / save / export also run it automatically)
+print(f.solver_diagnostics)
+```
+
+`solver="milp"` generates an order-independent pool of diverse topological routes and
+discrete 2D label anchor boxes per edge, solves one global sparse Mixed-Integer Linear
+Program minimizing crossings, bends, length, and label overlaps (with zero Big-$M$
+constraints), and refines continuous port and corridor coordinates with `svgflow.vpsc`.
+See [flow-layout-optimization.md](flow-layout-optimization.md) for the full mathematical
+formulation and [`svgflow.flow_validator`](flow-layout-optimization.md) for programmatic
+geometric validation and aesthetic scoreboards.
+
 `corner_radius=0` creates sharp corners. Positive radii round bends and are
 limited by available adjacent segment lengths. `addElbowEdge()` defaults to
 **directed=True**, unlike the other edge methods.

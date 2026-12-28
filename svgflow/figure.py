@@ -8,7 +8,7 @@ from typing import Any, Literal, Mapping, Sequence
 from xml.sax.saxutils import escape as xml_escape
 import numpy as np
 
-from ._palettes import AxisScale, Color, LegendAnchor, Number, Point
+from ._palettes import AxisScale, Color, FlowSolver, LegendAnchor, Number, Point
 from .canvas import (
     Canvas,
     _LEGEND_LINE_LEN,
@@ -346,6 +346,9 @@ class Figure(Canvas):
         """Recalculate column/row offsets and figure dimensions when any child subplot grows."""
         if not self._slots:
             return
+        for slot in self._slots:
+            if isinstance(slot.plot, Flow) and getattr(slot.plot, "_milp_dirty", False):
+                slot.plot._ensureMilpSolved()
         if hasattr(self, "slide_style"):
             # Presentation slides keep fixed slide dimensions; coordinate scale and vertical
             # plot-box alignment across sibling Plot slots in the same row.
@@ -813,17 +816,18 @@ class Figure(Canvas):
         self._attachPanel(plot, x, y, cells)
         return plot
 
-    def subflow(self, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, style: FlowStyle | None = None, font: FontInput | None = None, background: Color | None = None, caption: str | None = None, label: str | None = None, numbered: bool | None = None) -> Flow:
+    def subflow(self, row: int = 0, col: int = 0, rowspan: int = 1, colspan: int = 1, *, style: FlowStyle | None = None, font: FontInput | None = None, background: Color | None = None, solver: FlowSolver = "fast", caption: str | None = None, label: str | None = None, numbered: bool | None = None) -> Flow:
         """Create a :class:`Flow` occupying the given grid cell(s) and return it.
 
         ``row``/``col`` are zero-based. The returned :class:`Flow` is sized to
         the cell's ``(height, width)`` (minus any ``caption`` strip), inherits
         font, arrow-style and executable defaults from this figure, and uses
-        local cell coordinates.
+        local cell coordinates. Pass ``solver="milp"`` to optimize the subflow's
+        routing and labels with the optional HiGHS MILP backend.
         """
         x, y, w, h, cells = self._claimCellsWithCaption(row, col, rowspan, colspan, caption, label, numbered, "figure")
         sub_font = resolve_font(font) if font is not None else ((style.font if style is not None else None) or self.default_font)
-        flow = Flow(h, w, style=style, font=sub_font, background=background, executables=self.executables)
+        flow = Flow(h, w, style=style, font=sub_font, background=background, solver=solver, executables=self.executables)
         if style is None or style.arrow_style is None:
             flow.arrow_style = self.arrow_style
         self._attachPanel(flow, x, y, cells)

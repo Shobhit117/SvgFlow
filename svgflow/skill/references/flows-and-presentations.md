@@ -20,6 +20,8 @@ from svgflow import Flow, FlowStyle
 #                      arrow_size=1, self_loop_size=100, outer_pad=12, max_node_width="auto", edge_halo=True
 # Omit height/width (Flow()) for automatic tight sizing, or pass explicit (height, width)
 # — auto_bounds=True automatically expands/shifts bounds if loops or labels overflow!
+# Pass solver="milp" (with optional `pip install "svgflow[optimize]"`) on Flow(...) or subflow(...)
+# for global order-independent HiGHS MILP port + detour + 2D label optimization + VPSC refinement!
 f = Flow(style=FlowStyle.theme("ocean"), background="white")
 
 # 1D horizontal pipeline (auto-sizes boxes uniformly & reserves arrow/edge-label gaps;

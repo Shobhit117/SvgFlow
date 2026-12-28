@@ -41,6 +41,9 @@ python -m pip install svgflow
 ```
 
 - **Requirements**: Python 3.10+ and NumPy 1.23+ (pure-Python font metrics built in; no other Python packages required).
+- **Optional Python extras**:
+  - `python -m pip install "svgflow[optimize]"` — enables `Flow(..., solver="milp")` global Hybrid Path-MILP + VPSC routing and joint 2D label placement via SciPy's bundled HiGHS solver.
+  - `python -m pip install "svgflow[playwright]"` — enables zero-JS standalone KaTeX SVGs (`toSvg(katex=True)`), high-DPI PNGs, and vector PDFs across `Canvas`, `Presentation`, and `HtmlReport.export(...)` via headless Chromium.
 - **Optional external tools**: [Inkscape](https://inkscape.org/) for PNG/PDF raster/vector export; `pdflatex` + Inkscape/`dvisvgm`/`pdf2svg` for LaTeX math labels.
 
 ### AI Coding Agents (`SKILL.md` Included)

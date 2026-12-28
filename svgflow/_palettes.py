@@ -26,6 +26,7 @@ GradientSpread: TypeAlias = Literal["pad", "reflect", "repeat"]
 ImageFit: TypeAlias = Literal["contain", "cover", "stretch"]
 NodeShape: TypeAlias = tuple[Any, ...] | str
 Port: TypeAlias = Literal["N", "S", "E", "W"]
+FlowSolver: TypeAlias = Literal["fast", "milp"]
 ArrowStyle: TypeAlias = Literal["curved", "open", "triangle", "stealth"]
 Directed: TypeAlias = bool | Literal["start", "end", "both"]
 AxisScale: TypeAlias = Literal["linear", "log"]

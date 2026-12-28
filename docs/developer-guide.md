@@ -54,6 +54,8 @@ This guide is a technical map of the `svgflow` codebase for developers and maint
 | `svgflow/figure.py` | Multi-panel `rows x cols` grid composition, cross-subplot axis harmonization, and shared legends | `Figure` |
 | `svgflow/flow.py` & `_flow_layouts.py` | Analytical node shapes, two-pass Hanan-grid Dijkstra elbow router, and zero-coordinate layouts (`addRow`, `addGrid`, `addGroup`, `addDag`, `addSwimlanes`) | `Flow`, `FlowStyle` |
 | `svgflow/vpsc.py` & `_flow_vpsc.py` | Exact 1D VPSC quadratic-programming solver, and the elbow router's continuous stages (joint port placement, opposing-face straightening, corridor nudging); `_flow_legacy_router.py` keeps the old heuristic router as comments | `solve_vpsc` (module-level) |
+| `svgflow/_flow_milp.py` | Optional Hybrid Path-MILP + VPSC router (`Flow(solver="milp")`, `svgflow[optimize]`) jointly optimizing discrete ports, detour corridors, and 2D label anchors via `scipy.optimize.milp` (HiGHS) | `solve_all_elbows_milp`, `MilpSolverDiagnostics` |
+| `svgflow/flow_validator.py` | Solver-agnostic geometric validator and aesthetic scoreboard using exact convex signed distance functions across all 6 node shapes | `validate_flow`, `extract_flow_geometry`, `summarize_scoreboard` |
 | `svgflow/_scientific_plots.py` | Pure-NumPy numerical geometry & statistics | `auto_contour_levels`, `marching_squares_bands`, `marching_squares_lines`, `gaussian_kde_1d` |
 | `svgflow/text_metrics.py` | Font registry, binary SFNT (`cmap`/`hmtx`) parser, WOFF1 packer, word wrapper | `FontSpec`, `register_font`, `resolve_font`, `text_width`, `wrap_text`, `pack_sfnt_to_woff` |
 | `svgflow/_base14_metrics.py` | Built-in character advance tables for PDF Base-14 fonts (`Helvetica`, `Times`, `Courier`) | `BASE14_FACES`, `base14_width` |
@@ -336,6 +338,8 @@ Every `addElbowEdge` call appends a record to `self._elbow_records` and runs a *
 | Fix `Flow` edge-label placement or wrapping | `svgflow/flow.py` | `Flow._selectBestElbowLabel`, `Flow._compactEdgeLabelForSpan`, `Flow.addEdge` |
 | Modify `Flow` declarative layouts (`addRow`, `addGrid`, `addGroup`, `addDag`, `addSwimlanes`) | `svgflow/_flow_layouts.py` | `addRow`, `addGrid`, `addGroup`, `_assignDagRanks`, `_projectOrderedCenters`, `addDag`, `addSwimlanes` |
 | Modify elbow port placement / corridor spacing | `svgflow/_flow_vpsc.py`, `svgflow/vpsc.py` | `route_all_elbows`, `_solve_port_attachments`, `straight_chord`, `_nudge_corridors`, `solve_vpsc` |
+| Tune optional global MILP route & label optimization (`solver="milp"`) | `svgflow/_flow_milp.py` | `solve_all_elbows_milp`, `_generate_edge_candidates`, `_extract_maximal_label_cliques`, `_graft_vpsc_endpoints` |
+| Validate `Flow` geometry or benchmark routing metrics | `svgflow/flow_validator.py` | `validate_flow`, `extract_flow_geometry`, `count_polyline_crossings`, `summarize_scoreboard` |
 | Fix KaTeX width/height estimation, inline Markdown, or currency `$` detection | `svgflow/katex_bundle.py` | `split_math_tokens`, `format_markdown_html_segments`, `measure_katex_tex_em`, `upgrade_svg_math_text` |
 | Change `DataFramePlots` grouping, sliders, or facet stabilization | `svgflow/dataframe_plots.py` | `DataFramePlots.panels`, `DataFramePlots._renderGroup`, `nice_axis`, `datetime_ticks` |
 | Modify `HtmlReport` themes, CSS/print layout, sticky TOC, or JS tooltips | `svgflow/report_style.py` / `_html_runtime.py` / `html_report.py` | `_CSS`, `_JS`, `_SHARED_JS`, `HtmlReport.toHtml`, `HtmlReport.export` |

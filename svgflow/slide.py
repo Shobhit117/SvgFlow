@@ -8,7 +8,7 @@ import sys
 from typing import Any, Literal, Mapping, Sequence, TypeAlias
 from xml.sax.saxutils import escape as xml_escape
 
-from ._palettes import Color, Number, SvgBackend
+from ._palettes import Color, FlowSolver, Number, SvgBackend
 from .canvas import Canvas
 from .external_figures import ExecutablePaths, tex2svg
 from .figure import Figure
@@ -1021,6 +1021,7 @@ class Slide(Figure):
         style: FlowStyle | None = None,
         font: FontInput | None = None,
         background: Color | None = None,
+        solver: FlowSolver = "fast",
         caption: str | None = None,
         label: str | None = None,
         numbered: bool | None = None,
@@ -1035,6 +1036,7 @@ class Slide(Figure):
             style=self.slide_style.flow_style if style is None else style,
             font=font,
             background=background,
+            solver=solver,
             caption=caption,
             label=label,
             numbered=numbered,

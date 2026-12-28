@@ -10,12 +10,13 @@ from typing import TYPE_CHECKING, Any, Iterator, Literal, Mapping, Sequence
 from xml.sax.saxutils import escape as xml_escape
 import numpy as np
 
-from . import _flow_layouts, _flow_vpsc, canvas as _canvas_mod
+from . import _flow_layouts, _flow_milp, _flow_vpsc, canvas as _canvas_mod
 from ._palettes import (
     FLOW_THEMES,
     ArrowStyle,
     Color,
     Directed,
+    FlowSolver,
     FlowThemeName,
     NodeShape,
     Number,
@@ -177,9 +178,33 @@ class Flow(Canvas):
         font: FontInput | None = None,
         background: Color | None = None,
         auto_bounds: bool = True,
+        solver: FlowSolver = "fast",
+        time_limit: Number | None = 5.0,
+        mip_rel_gap: Number = 0.01,
+        fallback: bool = True,
         executables: ExecutablePaths | None = None,
     ) -> None:
-        """Create an empty flow-diagram canvas whose defaults come from ``style``."""
+        """Create an empty flow-diagram canvas whose defaults come from ``style``.
+
+        Pass ``solver="milp"`` (requires optional ``scipy>=1.9``, i.e.
+        ``pip install "svgflow[optimize]"``) to enable global joint Mixed-Integer
+        Linear Programming across discrete port choices, obstacle-detour
+        corridors, and discrete 2D label anchors paired with 1D VPSC continuous
+        refinement. ``time_limit`` sets the HiGHS solve cap in seconds (``None``
+        for unlimited), ``mip_rel_gap`` sets the relative optimality gap, and
+        ``fallback=True`` falls back to the fast VPSC router if HiGHS returns no
+        incumbent within ``time_limit``.
+        """
+        norm_solver = solver.strip().lower() if isinstance(solver, str) else ""
+        if norm_solver not in ("fast", "milp"):
+            raise ValueError(f"solver must be 'fast' or 'milp', got {solver!r}")
+        if time_limit is not None and float(time_limit) <= 0.0:
+            raise ValueError(f"time_limit must be positive or None, got {time_limit!r}")
+        if float(mip_rel_gap) < 0.0:
+            raise ValueError(f"mip_rel_gap must be >= 0, got {mip_rel_gap!r}")
+        if norm_solver == "milp":
+            _flow_milp.require_scipy_milp()
+
         resolved_style = style if style is not None else FlowStyle()
         eff_font = resolve_font(font) if font is not None else resolved_style.font
         auto_h = self._isAutoDim(height)
@@ -192,6 +217,12 @@ class Flow(Canvas):
         init_w = 640.0 if auto_w else width
         Canvas.__init__(self, init_h, init_w, background=background, font=eff_font, executables=executables)
         self.style = resolved_style
+        self.solver: FlowSolver = norm_solver  # type: ignore[assignment]
+        self.time_limit: float | None = None if time_limit is None else float(time_limit)
+        self.mip_rel_gap: float = float(mip_rel_gap)
+        self.fallback: bool = bool(fallback)
+        self.solver_diagnostics: _flow_milp.MilpSolverDiagnostics | None = None
+        self._milp_dirty: bool = False
         self.nodes: dict[str, dict[str, Any]] = {}
         self.groups: dict[str, dict[str, Any]] = {}
         self.auto_bounds: bool = bool(auto_bounds)
@@ -227,6 +258,26 @@ class Flow(Canvas):
             raise
         self._batch_depth = max(0, self._batch_depth - 1)
         if self._batch_depth == 0 and self._elbow_records:
+            self._rebuildAllElbows()
+
+    def solve(self) -> None:
+        """Finalize pending global routing and label optimization immediately.
+
+        Called automatically before SVG serialization (:meth:`toSvg`,
+        :meth:`save`, :meth:`export`). Call explicitly when inspecting
+        :attr:`solver_diagnostics` or routed polylines immediately after
+        sequential :meth:`addElbowEdge` calls on a ``solver="milp"`` diagram.
+        """
+        if self.solver == "milp":
+            self._milp_dirty = False
+            self._rebuildAllElbows()
+        elif self._elbow_records:
+            self._rebuildAllElbows()
+
+    def _ensureMilpSolved(self) -> None:
+        """Run one pending global MILP pass if edges or obstacles changed outside ``batch()``."""
+        if self.solver == "milp" and self._milp_dirty and self._batch_depth == 0:
+            self._milp_dirty = False
             self._rebuildAllElbows()
 
     def _routeElbowRecords(self) -> None:
@@ -489,6 +540,8 @@ class Flow(Canvas):
         vals = (float(x0), float(y0), float(x1), float(y1))
         if all(np.isfinite(v) for v in vals):
             self._static_bounds.append((min(vals[0], vals[2]), min(vals[1], vals[3]), max(vals[0], vals[2]), max(vals[1], vals[3])))
+            if self.solver == "milp" and self._elbow_records:
+                self._milp_dirty = True
             self._syncFlowBounds()
 
     def _syncFlowBounds(self) -> None:
@@ -553,6 +606,7 @@ class Flow(Canvas):
 
     def _renderParts(self) -> tuple[list[str], list[str], set[str]]:
         """Serialize flow defs, contents (translated when auto-bounds shifted origin), and used fonts."""
+        self._ensureMilpSolved()
         self._syncFlowBounds()
         defs, contents, fonts = Canvas._renderParts(self)
         if not self.contents:
@@ -960,7 +1014,10 @@ class Flow(Canvas):
         self._wrapFlowTooltip(start_idx, tooltip, default_header=label, latex_header=latex, accent_color=accent)
         self._recordStaticBounds(bx0, by0, bx1, by1)
         if self._elbow_records and self._batch_depth == 0:
-            self._rebuildAllElbows()
+            if self.solver == "milp":
+                self._milp_dirty = True
+            else:
+                self._rebuildAllElbows()
 
     def _nodeBBox(self, node_id: str, pad: float = 0.0) -> tuple[float, float, float, float]:
         """Return ``(x0, y0, x1, y1)`` bounding box of ``node_id`` expanded by ``pad``."""
@@ -1956,19 +2013,24 @@ class Flow(Canvas):
                 if abs(qa[0] - qb[0]) < 1e-5:
                     xs_raw.extend((float(qa[0]) - chan_step, float(qa[0]) + chan_step))
 
-            def _dedup_coords(vals: list[float]) -> list[float]:
-                """Sort Hanan grid coordinates, insert wide-gap midpoints, and merge near-duplicates."""
+            def _dedup_coords(vals: list[float], pinned: Sequence[float] = ()) -> list[float]:
+                """Sort Hanan grid coordinates, insert wide-gap midpoints, and merge near-duplicates while keeping ``pinned`` exact."""
                 sv = sorted(vals)
                 mids = [0.5 * (a + b) for a, b in zip(sv[:-1], sv[1:]) if b - a > 12.0]
-                merged = sorted(sv + mids)
+                pin_list = sorted(set(float(p) for p in pinned))
+                merged = sorted(
+                    [v for v in (sv + mids) if all(abs(v - p) > 0.5 for p in pin_list)] + pin_list
+                )
                 out_c: list[float] = []
                 for v in merged:
-                    if not out_c or abs(v - out_c[-1]) > 0.5:
+                    if not out_c or abs(v - out_c[-1]) > 0.5 or v in pin_list:
                         out_c.append(v)
                 return out_c
 
-            xs = _dedup_coords(xs_raw)
-            ys = _dedup_coords(ys_raw)
+            pin_x = ([float(p1[0])] if from_port in ("N", "S") else []) + ([float(p2[0])] if to_port in ("N", "S") else [])
+            pin_y = ([float(p1[1])] if from_port in ("E", "W") else []) + ([float(p2[1])] if to_port in ("E", "W") else [])
+            xs = _dedup_coords(xs_raw, pin_x)
+            ys = _dedup_coords(ys_raw, pin_y)
             ix_start = min(range(len(xs)), key=lambda i: abs(xs[i] - s1[0]))
             iy_start = min(range(len(ys)), key=lambda i: abs(ys[i] - s1[1]))
             ix_goal = min(range(len(xs)), key=lambda i: abs(xs[i] - s2[0]))
@@ -2484,6 +2546,7 @@ class Flow(Canvas):
         all_edge_segs: Sequence[tuple[int, int, Point, Point]] = (),
         edge_idx: int = -1,
         prior_label_boxes: Sequence[tuple[float, float, float, float]] = (),
+        milp_hint: tuple[int, int, float, int, bool] | None = None,
     ) -> tuple[Any, float, float, TextAnchor, str, str, tuple[float, float, float, float]]:
         """Choose ``(eff_label, lx, ly, anchor, baseline, latex_base, bbox)`` minimizing collisions with labels, nodes, and arrows."""
         segments = list(zip(points[:-1], points[1:]))
@@ -2615,12 +2678,21 @@ class Flow(Canvas):
                                 (px - gap, py, 'end', 'middle', 'middle', 14.0),
                             ]
 
-                    for lx, ly, anc, base_svg, base_tex, side_pen in side_specs:
+                    for side_i, (lx, ly, anc, base_svg, base_tex, side_pen) in enumerate(side_specs):
                         tb = self._flowTextBounds(
                             eff_lbl, lx, ly, text_size, anchor=anc, baseline=base_svg, text_style=text_style, latex=latex
                         )
                         pad_tb = (tb[0] - 2.0, tb[1] - 1.5, tb[2] + 2.0, tb[3] + 1.5)
                         score = side_pen + 26.0 * abs(tf - 0.5) - 0.16 * min(slen, 240.0) + (18.0 if is_wrapped else 0.0)
+                        if (
+                            milp_hint is not None
+                            and len(points) == milp_hint[0]
+                            and s_idx == milp_hint[1]
+                            and abs(tf - milp_hint[2]) <= 0.04
+                            and side_i == milp_hint[3]
+                            and is_wrapped == milp_hint[4]
+                        ):
+                            score -= 55.0
                         for plb in prior_label_boxes:
                             ov_l = self._boxOverlapArea(pad_tb, plb)
                             if ov_l > 0.0:
@@ -2851,6 +2923,7 @@ class Flow(Canvas):
                 all_edge_segs=all_edge_segs,
                 edge_idx=int(rec["idx"]),
                 prior_label_boxes=prior_label_boxes,
+                milp_hint=rec.get("_milp_label_hint"),
             )
             lbl_idx = len(self.contents)
             if latex:
@@ -2898,6 +2971,10 @@ class Flow(Canvas):
             n1, n2 = self.nodes[node1], self.nodes[node2]
             f_port = (from_port or self._portFacing(n1['x'], n1['y'], *wp_list[0])).upper()
             t_port = (to_port or self._portFacing(n2['x'], n2['y'], *wp_list[-1])).upper()
+        elif self.solver == "milp":
+            auto1, auto2 = self._autoPorts(node1, node2)
+            f_port = (from_port or auto1).upper()
+            t_port = (to_port or auto2).upper()
         else:
             f_port, t_port = self._chooseElbowPorts(node1, node2, from_port, to_port, stub, label=label, text_size=text_size)
 
@@ -2939,6 +3016,16 @@ class Flow(Canvas):
         }
         self._elbow_records.append(rec)
         if self._batch_depth > 0:
+            return rec["points"]
+
+        if self.solver == "milp":
+            self._milp_dirty = True
+            p1_init = self.getPort(node1, f_port)  # type: ignore[arg-type]
+            p2_init = self.getPort(node2, t_port)  # type: ignore[arg-type]
+            rec["points"] = (
+                self._simplifyPath([p1_init, *wp_list, p2_init]) if wp_list else [p1_init, p2_init]
+            )
+            rec["segments"] = list(zip(rec["points"][:-1], rec["points"][1:]))
             return rec["points"]
 
         self._routeElbowRecords()
@@ -3034,6 +3121,7 @@ class Flow(Canvas):
 
     def _rebuildAllElbows(self) -> None:
         """Recompute ports, shared slots, obstacle routes, and labels across all elbow edges."""
+        self._milp_dirty = False
         if not self._elbow_records:
             self._syncFlowBounds()
             return
@@ -3050,6 +3138,26 @@ class Flow(Canvas):
                 r["content_start"] = end_pos
                 r["content_end"] = end_pos
             r.pop("cached_emitted", None)
+            r.pop("_milp_label_hint", None)
+
+        if self.solver == "milp":
+            for idx_e, r in enumerate(all_records):
+                r["idx"] = idx_e
+                p = r["params"]
+                wp_list = p["waypoints"]
+                orig_fp, orig_tp = r.get("orig_from_port"), r.get("orig_to_port")
+                if wp_list:
+                    n1, n2 = self.nodes[r["node1"]], self.nodes[r["node2"]]
+                    r["from_port"] = (orig_fp or self._portFacing(n1["x"], n1["y"], *wp_list[0])).upper()
+                    r["to_port"] = (orig_tp or self._portFacing(n2["x"], n2["y"], *wp_list[-1])).upper()
+                else:
+                    auto1, auto2 = self._autoPorts(r["node1"], r["node2"])
+                    r["from_port"] = (orig_fp or auto1).upper()
+                    r["to_port"] = (orig_tp or auto2).upper()
+            self._elbow_records = all_records
+            _flow_milp.solve_all_elbows_milp(self)
+            self._syncElbowMarkupAndLabels()
+            return
 
         self._elbow_records = []
         for idx_e, r in enumerate(all_records):

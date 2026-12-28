@@ -115,6 +115,7 @@ def render_all():
                   "| `MarkerType` | `'circle'`, `'cross'`, `'square'` |\n"
                   "| `LegendAnchor` | `'auto'`, `'NE'`, `'N'`, `'NW'`, `'W'`, `'E'`, `'SW'`, `'S'`, `'SE'` |\n"
                   "| `Port` | `'N'`, `'S'`, `'E'`, `'W'` |\n"
+                  "| `FlowSolver` | `'fast'`, `'milp'` |\n"
                   "| `SvgBackend` / `Backend` | `'inkscape'`, `'dvisvgm'`, `'pdf2svg'` |\n"
                   "| `ExportType` | `'png'`, `'pdf'`, `'svg'` |\n"
                   "| `ExportBackend` | `'inkscape'`, `'playwright'`, `'auto'` |\n"

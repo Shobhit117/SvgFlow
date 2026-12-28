@@ -11,6 +11,13 @@ The package declares NumPy as its dependency, so pip installs them together:
 python -m pip install svgflow
 ```
 
+Optional extras keep the base install lightweight while unlocking specialized backends:
+
+```bash
+python -m pip install "svgflow[optimize]"    # SciPy/HiGHS for Flow(solver="milp")
+python -m pip install "svgflow[playwright]"  # Headless Chromium for standalone KaTeX SVG/PNG/PDF export
+```
+
 For the source checkout containing this guide, run from the repository root:
 
 ```bash

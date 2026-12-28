@@ -132,6 +132,9 @@ def straight_chord(
     t = min(max((w1 * t1 + w2 * t2) / (w1 + w2), lo), hi)
     q1 = flow._portPointAtTransverse(node1, fp, t)
     q2 = flow._portPointAtTransverse(node2, tp, t)
+    ax = 1 if fp in ("E", "W") else 0
+    if abs(float(q1[ax]) - float(q2[ax])) > 1e-4:
+        return None
     main = 0 if fp in ("E", "W") else 1
     if (float(q2[main]) - float(q1[main])) * _DIRS[fp][main] <= 4.0:
         return None
@@ -244,6 +247,8 @@ def _straight_clear(flow: Flow, info: dict[tuple[int, str], dict[str, Any]], idx
     a, b = info[(idx, "from")], info[(idx, "to")]
     q1 = flow._portPointAtTransverse(a["node"], a["port"], t_vals[(idx, "from")])
     q2 = flow._portPointAtTransverse(b["node"], b["port"], t_vals[(idx, "to")])
+    if abs(float(q1[a["ax"]]) - float(q2[a["ax"]])) > 1e-4:
+        return False
     main = 1 - a["ax"]
     if (float(q2[main]) - float(q1[main])) * _DIRS[a["port"]][main] <= 4.0:
         return False
@@ -360,16 +365,82 @@ def _nudge_axis(
             fixed_seps.append((v, fx, 1 if fx <= x else -1))
         lower[v], upper[v] = min(lower[v], x), max(upper[v], x)
 
+    def _collinear_side_pref(ia: int, sa: int, a0: float, a1: float, ib: int, sb: int, b0: float, b1: float) -> int:
+        """Return < 0 if segment ``(ia, sa)`` should sit below/left of ``(ib, sb)`` to avoid crossings, > 0 if above/right."""
+        ov_lo, ov_hi = max(a0, b0), min(a1, b1)
+        pa_pts, pb_pts = paths[ia], paths[ib]
+        xc = 0.5 * (pa_pts[sa][c] + pb_pts[sb][c])
+
+        def _turn_dir(pts_p: list[list[float]], s_idx: int, end_e: float) -> int:
+            """Return transverse turn sign (-1 or +1) where segment ``s_idx`` meets ``end_e``."""
+            p_start, p_end = pts_p[s_idx], pts_p[s_idx + 1]
+            if abs(p_start[e] - end_e) <= 1e-3 and s_idx > 0:
+                d_val = pts_p[s_idx - 1][c] - xc
+                return 1 if d_val > 1e-3 else (-1 if d_val < -1e-3 else 0)
+            if abs(p_end[e] - end_e) <= 1e-3 and s_idx + 2 < len(pts_p):
+                d_val = pts_p[s_idx + 2][c] - xc
+                return 1 if d_val > 1e-3 else (-1 if d_val < -1e-3 else 0)
+            return 0
+
+        net = 0
+        for end_val, is_lo in ((ov_lo, True), (ov_hi, False)):
+            a_cont = (a0 < end_val - 1e-3) if is_lo else (a1 > end_val + 1e-3)
+            b_cont = (b0 < end_val - 1e-3) if is_lo else (b1 > end_val + 1e-3)
+            ta = _turn_dir(pa_pts, sa, end_val)
+            tb = _turn_dir(pb_pts, sb, end_val)
+            if a_cont and not b_cont and tb != 0:
+                net += -tb
+            elif b_cont and not a_cont and ta != 0:
+                net += ta
+            elif not a_cont and not b_cont and ta != 0 and tb == -ta:
+                net += ta
+        return net
+
+    collinear_pairs: list[tuple[int, int, int]] = []
     for va in range(k):
         xa, a0, a1, ia, sa = segs[va]
         for vb in range(va + 1, k):
             xb, b0, b1, ib, sb = segs[vb]
             if min(a1, b1) - max(a0, b0) <= 0.5 or (ia == ib and abs(sa - sb) == 2):
                 continue
-            if xa < xb - 1e-6 or (abs(xa - xb) <= 1e-6 and (ia, sa) < (ib, sb)):
+            if xa < xb - 1e-6:
                 order_cons.append((va, vb, sep))
-            else:
+            elif xb < xa - 1e-6:
                 order_cons.append((vb, va, sep))
+            else:
+                pref = _collinear_side_pref(ia, sa, a0, a1, ib, sb, b0, b1)
+                if pref < 0:
+                    collinear_pairs.append((abs(pref), va, vb))
+                elif pref > 0:
+                    collinear_pairs.append((abs(pref), vb, va))
+                elif (ia, sa) < (ib, sb):
+                    collinear_pairs.append((0, va, vb))
+                else:
+                    collinear_pairs.append((0, vb, va))
+
+    if collinear_pairs:
+        collinear_pairs.sort(key=lambda t: (-t[0], t[1], t[2]))
+        adj: dict[int, set[int]] = {}
+
+        def _reaches(src: int, dst: int) -> bool:
+            """Return True if ``dst`` is reachable from ``src`` in ``adj``."""
+            stack = [src]
+            seen: set[int] = set()
+            while stack:
+                cur = stack.pop()
+                if cur == dst:
+                    return True
+                for nxt in adj.get(cur, ()):
+                    if nxt not in seen:
+                        seen.add(nxt)
+                        stack.append(nxt)
+            return False
+
+        for _, left_v, right_v in collinear_pairs:
+            if _reaches(right_v, left_v):
+                left_v, right_v = right_v, left_v
+            adj.setdefault(left_v, set()).add(right_v)
+            order_cons.append((left_v, right_v, sep))
 
     desired = [s[0] for s in segs]
     for scale in (1.0, 0.6, 0.0):

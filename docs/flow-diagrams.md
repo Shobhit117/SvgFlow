@@ -205,6 +205,20 @@ Multiple auto-routed elbow edges sharing the same cardinal face are spread
 along that side automatically, and parallel trunks separate into distinct lanes.
 `stub` controls the nominal straight departure/arrival space before bending.
 
+### How elbow coordinates are chosen (VPSC)
+
+Which faces an edge uses and which way it goes around obstacles are discrete choices
+made by the port chooser and the grid router. All continuous coordinates are then solved
+exactly with [`svgflow.vpsc`](flow-layout-optimization.md), a small quadratic-programming
+solver:
+
+- **Port attachments** are solved jointly: every endpoint stays on the corner-safe flat
+  part of its face, neighbouring endpoints on a face stay at least 10.5 px apart, and
+  edges between opposing faces snap into straight 2-point arrows whenever their walls overlap.
+  The port chooser also avoids faces too short to hold another arrow at that spacing.
+- **Corridor nudging** spaces parallel segments that share a corridor evenly, with hard
+  clearance from nodes and without flipping any bend.
+
 `corner_radius=0` creates sharp corners. Positive radii round bends and are
 limited by available adjacent segment lengths. `addElbowEdge()` defaults to
 **directed=True**, unlike the other edge methods.

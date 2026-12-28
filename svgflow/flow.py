@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Iterator, Literal, Mapping, Sequence
 from xml.sax.saxutils import escape as xml_escape
 import numpy as np
 
-from . import _flow_layouts, canvas as _canvas_mod
+from . import _flow_layouts, _flow_vpsc, canvas as _canvas_mod
 from ._palettes import (
     FLOW_THEMES,
     ArrowStyle,
@@ -228,6 +228,10 @@ class Flow(Canvas):
         self._batch_depth = max(0, self._batch_depth - 1)
         if self._batch_depth == 0 and self._elbow_records:
             self._rebuildAllElbows()
+
+    def _routeElbowRecords(self) -> None:
+        """Pass 1: (re)route every elbow record with VPSC port placement and corridor nudging."""
+        _flow_vpsc.route_all_elbows(self)
 
     def _defaultEdgeTextSize(self) -> float:
         """Return the effective default edge-label font size from :attr:`style`."""
@@ -1725,6 +1729,16 @@ class Flow(Canvas):
                 return (s_idx, cnt)
         return (0, cnt)
 
+    def _faceOverflow(self, node_id: str, port: str, count: int) -> int:
+        """Return how many of ``count`` endpoints exceed the face's capacity at 10.5 px spacing (0 if they fit)."""
+        if count <= 1:
+            return 0
+        node = self.nodes[node_id]
+        center = float(node["y"] if port in ("E", "W") else node["x"])
+        lo, hi = self._portWallRange(node_id, port, count, center)
+        capacity = 1 + int((hi - lo) / 10.5 + 1e-9)
+        return max(0, count - capacity)
+
     def _chooseElbowPorts(
         self,
         node1: str,
@@ -1753,7 +1767,7 @@ class Flow(Canvas):
         p1_0 = self._portPointWithSlot(node1, f0, *fs0)
         p2_0 = self._portPointWithSlot(node2, t0, *ts0)
         pts0 = (
-            self._tryStraightenOpposingPorts(node1, f0, fs0, node2, t0, ts0, stub, prior)
+            _flow_vpsc.straight_chord(self, node1, f0, fs0, node2, t0, ts0, stub, prior)
             or self._routeOrthogonal(p1_0, self._PORT_DIRS[f0], p2_0, self._PORT_DIRS[t0], stub)
         )
 
@@ -1778,8 +1792,10 @@ class Flow(Canvas):
                     same_row_backward_tight = True
 
         # Keep standard facing ports whenever the direct route is free of other nodes, trunks, and crossings!
+        overflow0 = self._faceOverflow(node1, f0, fs0[1]) + self._faceOverflow(node2, t0, ts0[1])
         if (
             not same_row_backward_tight
+            and overflow0 == 0
             and not self._routeHitsObstacles(pts0, node1, node2, clearance, prior)
             and self._countRouteCrossings(pts0, prior) == 0
         ):
@@ -1824,6 +1840,7 @@ class Flow(Canvas):
             pb = self._portPointWithSlot(node2, tp, *ts_c)
             min_len = abs(float(pb[0]) - float(pa[0])) + abs(float(pb[1]) - float(pa[1]))
             tight_pen = 650.0 if (same_row_backward_tight and (fp, tp) == (f0, t0)) else 0.0
+            tight_pen += 420.0 * (self._faceOverflow(node1, fp, fs_c[1]) + self._faceOverflow(node2, tp, ts_c[1]))
             base_lb = tight_pen + 0.35 * min_len + 22.0 * idx_c
             if base_lb >= best_cost:
                 continue
@@ -1831,7 +1848,7 @@ class Flow(Canvas):
             if base_lb + 55.0 * shared_faces >= best_cost:
                 continue
             pts = (
-                self._tryStraightenOpposingPorts(node1, fp, fs_c, node2, tp, ts_c, stub, prior_trunks)
+                _flow_vpsc.straight_chord(self, node1, fp, fs_c, node2, tp, ts_c, stub, prior_trunks)
                 or self._routeWithObstacles(node1, pa, fp, node2, pb, tp, stub, prior_trunks)
             )
             hits_node = self._routeHitsObstacles(pts, node1, node2, clearance * 0.7, ())
@@ -1870,26 +1887,34 @@ class Flow(Canvas):
         st = max(8.0, float(stub))
         base_pts = self._routeOrthogonal(p1, d1, p2, d2, st)
         clearance = max(8.0, 0.45 * st)
-        if not self._routeHitsObstacles(base_pts, node1, node2, clearance, prior_segs):
+        if (
+            not self._routeHitsObstacles(base_pts, node1, node2, clearance, prior_segs)
+            and self._countRouteCrossings(base_pts, prior_segs) == 0
+        ):
             return base_pts
 
-        def _clear_stub_pt(nid_s: str, pt_s: Point, port_s: str, d_s: tuple[int, int]) -> Point:
-            """Extend stub past the node's outer AABB so recessed ports on diamonds/ellipses never trap Dijkstra."""
+        def _clear_stub_pt(
+            nid_s: str, pt_s: Point, port_s: str, d_s: tuple[int, int], stub_len: float, margin_len: float
+        ) -> Point:
+            """Extend stub by ``stub_len`` and at least ``margin_len`` past the node's outer AABB."""
             nb0, nb1, nb2, nb3 = self._nodeBBox(nid_s, pad=0.0)
-            out_margin = max(6.0, 0.45 * st)
-            sx, sy = float(pt_s[0]) + st * d_s[0], float(pt_s[1]) + st * d_s[1]
+            sx, sy = float(pt_s[0]) + stub_len * d_s[0], float(pt_s[1]) + stub_len * d_s[1]
             if port_s == 'W':
-                sx = min(sx, nb0 - out_margin)
+                sx = min(sx, nb0 - margin_len)
             elif port_s == 'E':
-                sx = max(sx, nb2 + out_margin)
+                sx = max(sx, nb2 + margin_len)
             elif port_s == 'N':
-                sy = min(sy, nb1 - out_margin)
+                sy = min(sy, nb1 - margin_len)
             elif port_s == 'S':
-                sy = max(sy, nb3 + out_margin)
+                sy = max(sy, nb3 + margin_len)
             return (sx, sy)
 
-        s1 = _clear_stub_pt(node1, p1, from_port, d1)
-        s2 = _clear_stub_pt(node2, p2, to_port, d2)
+        out_margin = max(6.0, 0.45 * st)
+        min_st = min(st, max(9.0, out_margin))
+        s1 = _clear_stub_pt(node1, p1, from_port, d1, st, out_margin)
+        s2 = _clear_stub_pt(node2, p2, to_port, d2, st, out_margin)
+        s1_min = _clear_stub_pt(node1, p1, from_port, d1, min_st, min(out_margin, min_st))
+        s2_min = _clear_stub_pt(node2, p2, to_port, d2, min_st, min(out_margin, min_st))
         chan_step = max(18.0, 1.35 * self._defaultEdgeTextSize())
 
         any_group_avoid = any(g.get("avoid_non_members", False) for g in self._groups)
@@ -1900,13 +1925,13 @@ class Flow(Canvas):
         )
 
         for pad_try, avoid_grp_bodies in search_tries:
-            xs_raw: list[float] = [s1[0], s2[0], 0.5 * (s1[0] + s2[0])]
-            ys_raw: list[float] = [s1[1], s2[1], 0.5 * (s1[1] + s2[1])]
+            xs_raw: list[float] = [s1[0], s2[0], s1_min[0], s2_min[0], 0.5 * (s1[0] + s2[0])]
+            ys_raw: list[float] = [s1[1], s2[1], s1_min[1], s2_min[1], 0.5 * (s1[1] + s2[1])]
             obs_boxes: list[tuple[str, tuple[float, float, float, float]]] = []
+            end_clear = min(max(2.5, out_margin - 1.5), pad_try * 0.78)
             for nid in self.nodes:
                 if nid in (node1, node2):
-                    end_pad = 1.5 if self.nodes[nid].get("type") in ("rectangle", "stadium") else -1.5
-                    obs_boxes.append((nid, self._nodeBBox(nid, pad=end_pad)))
+                    obs_boxes.append((nid, self._nodeBBox(nid, pad=end_clear)))
                 else:
                     obs_boxes.append((nid, self._nodeBBox(nid, pad=pad_try * 0.78)))
                 gx0, gy0, gx1, gy1 = self._nodeBBox(nid, pad=max(pad_try, st))
@@ -1948,8 +1973,12 @@ class Flow(Canvas):
             iy_start = min(range(len(ys)), key=lambda i: abs(ys[i] - s1[1]))
             ix_goal = min(range(len(xs)), key=lambda i: abs(xs[i] - s2[0]))
             iy_goal = min(range(len(ys)), key=lambda i: abs(ys[i] - s2[1]))
-            start_grid = (xs[ix_start], ys[iy_start])
-            goal_grid = (xs[ix_goal], ys[iy_goal])
+            ix_smin = min(range(len(xs)), key=lambda i: abs(xs[i] - s1_min[0]))
+            iy_smin = min(range(len(ys)), key=lambda i: abs(ys[i] - s1_min[1]))
+            ix_gmin = min(range(len(xs)), key=lambda i: abs(xs[i] - s2_min[0]))
+            iy_gmin = min(range(len(ys)), key=lambda i: abs(ys[i] - s2_min[1]))
+            start_min_grid = (xs[ix_smin], ys[iy_smin])
+            goal_min_grid = (xs[ix_gmin], ys[iy_gmin])
 
             def _stub_guard_box(
                 port_pt: Point,
@@ -1973,8 +2002,8 @@ class Flow(Canvas):
                 xm = 0.5 * (float(port_pt[0]) + float(grid_pt[0]))
                 return (xm - pad_t, min(ya, yb), xm + pad_t, max(ya, yb))
 
-            stub1_guard = _stub_guard_box(p1, start_grid, d1)
-            stub2_guard = _stub_guard_box(p2, goal_grid, d2)
+            stub1_guard = _stub_guard_box(p1, start_min_grid, d1)
+            stub2_guard = _stub_guard_box(p2, goal_min_grid, d2)
 
             def _seg_blocked(a: Point, b: Point, *, skip_nid: str | None = None, check_stubs: bool = False) -> bool:
                 """Return True if orthogonal segment ``a -> b`` intersects any padded obstacle or stub guard."""
@@ -1987,9 +2016,40 @@ class Flow(Canvas):
                         return True
                 return False
 
-            if _seg_blocked(p1, start_grid, skip_nid=node1) or _seg_blocked(
-                goal_grid, p2, skip_nid=node2
-            ):
+            def _stub_candidates(
+                ix_a: int, iy_a: int, ix_b: int, iy_b: int, port_pt: Point, skip_id: str
+            ) -> list[tuple[int, int, float]]:
+                """Collect unblocked grid points ``(ix, iy, stub_cost)`` between ``s_min`` and nominal ``s``."""
+                if ix_a == ix_b:
+                    pairs = [(ix_a, j) for j in range(min(iy_a, iy_b), max(iy_a, iy_b) + 1)]
+                else:
+                    pairs = [(i, iy_a) for i in range(min(ix_a, ix_b), max(ix_a, ix_b) + 1)]
+                nom_pt = (xs[ix_b], ys[iy_b])
+                nom_d = max(1e-6, math.hypot(nom_pt[0] - float(port_pt[0]), nom_pt[1] - float(port_pt[1])))
+                min_pt = (xs[ix_a], ys[iy_a])
+                min_d = math.hypot(min_pt[0] - float(port_pt[0]), min_pt[1] - float(port_pt[1]))
+                span_d = max(1e-6, nom_d - min_d)
+                out_pts: list[tuple[int, int, float]] = []
+                for cx, cy in pairs:
+                    gpt = (xs[cx], ys[cy])
+                    if _seg_blocked(port_pt, gpt, skip_nid=skip_id):
+                        continue
+                    cur_d = math.hypot(gpt[0] - float(port_pt[0]), gpt[1] - float(port_pt[1]))
+                    short_frac = max(0.0, min(1.0, (nom_d - cur_d) / span_d)) if nom_d > min_d + 0.5 else 0.0
+                    # Count any prior perpendicular trunks crossed (or touched at gpt) by the port<->gpt stub!
+                    ext_pt = (
+                        float(gpt[0]) + (2.0 if float(gpt[0]) < float(port_pt[0]) - 1e-5 else (-2.0 if float(gpt[0]) > float(port_pt[0]) + 1e-5 else 0.0)),
+                        float(gpt[1]) + (2.0 if float(gpt[1]) < float(port_pt[1]) - 1e-5 else (-2.0 if float(gpt[1]) > float(port_pt[1]) + 1e-5 else 0.0)),
+                    )
+                    # ext_pt nudges 2px outward from port_pt past gpt so a trunk sitting right on gpt is counted
+                    out_ext = (2.0 * float(gpt[0]) - ext_pt[0], 2.0 * float(gpt[1]) - ext_pt[1])
+                    stub_cr = self._countRouteCrossings([port_pt, out_ext], prior_segs)
+                    out_pts.append((cx, cy, cur_d + 28.0 * short_frac + 140.0 * stub_cr))
+                return out_pts
+
+            start_cands = _stub_candidates(ix_smin, iy_smin, ix_start, iy_start, p1, node1)
+            goal_cands = _stub_candidates(ix_gmin, iy_gmin, ix_goal, iy_goal, p2, node2)
+            if not start_cands or not goal_cands:
                 continue
 
             init_dir = 0 if d1[0] != 0 else 1  # 0 = horizontal, 1 = vertical
@@ -2051,26 +2111,32 @@ class Flow(Canvas):
                         continue
                     jh_lo = bisect_right(ys, qy - soft_tol)
                     jh_hi = bisect_left(ys, qy + soft_tol)
-                    if jh_lo >= jh_hi:
-                        continue
                     ih_lo = max(0, bisect_right(xs, qx0 + 1.0) - 1)
                     ih_hi = min(nx - 1, bisect_left(xs, qx1 - 1.0))
-                    if ih_lo >= ih_hi:
-                        continue
-                    for j_idx in range(jh_lo, jh_hi):
-                        sep = abs(ys[j_idx] - qy)
-                        if sep >= soft_tol:
-                            continue
-                        is_hard = sep < hard_tol
-                        row_h = h_cost[j_idx]
-                        for i_idx in range(ih_lo, ih_hi):
-                            if row_h[i_idx] < 0.0:
+                    if jh_lo < jh_hi and ih_lo < ih_hi:
+                        for j_idx in range(jh_lo, jh_hi):
+                            sep = abs(ys[j_idx] - qy)
+                            if sep >= soft_tol:
                                 continue
-                            x_a = xs[i_idx]
-                            x_b = xs[i_idx + 1]
-                            ov = (x_b if x_b < qx1 else qx1) - (x_a if x_a > qx0 else qx0)
-                            if ov > 1.0:
-                                row_h[i_idx] += (4500.0 + 4.0 * ov) if is_hard else (75.0 + 1.5 * ov)
+                            is_hard = sep < hard_tol
+                            row_h = h_cost[j_idx]
+                            for i_idx in range(ih_lo, ih_hi):
+                                if row_h[i_idx] < 0.0:
+                                    continue
+                                x_a = xs[i_idx]
+                                x_b = xs[i_idx + 1]
+                                ov = (x_b if x_b < qx1 else qx1) - (x_a if x_a > qx0 else qx0)
+                                if ov > 1.0:
+                                    row_h[i_idx] += (4500.0 + 4.0 * ov) if is_hard else (28.0 + 0.35 * ov)
+                    # Penalize perpendicular vertical steps crossing this horizontal prior segment
+                    if ny > 1:
+                        ic_lo = bisect_right(xs, qx0 + 1.5)
+                        ic_hi = bisect_left(xs, qx1 - 1.5)
+                        j_cr = bisect_right(ys, qy + 1e-4) - 1
+                        if ic_lo < ic_hi and 0 <= j_cr < ny - 1 and ys[j_cr] <= qy + 1e-4 < ys[j_cr + 1]:
+                            for i_idx in range(ic_lo, ic_hi):
+                                if v_cost[i_idx][j_cr] >= 0.0:
+                                    v_cost[i_idx][j_cr] += 140.0
                 elif abs(qax - qbx) < 1e-5:
                     if ny <= 1:
                         continue
@@ -2080,37 +2146,59 @@ class Flow(Canvas):
                         continue
                     iv_lo = bisect_right(xs, qx - soft_tol)
                     iv_hi = bisect_left(xs, qx + soft_tol)
-                    if iv_lo >= iv_hi:
-                        continue
                     jv_lo = max(0, bisect_right(ys, qy0 + 1.0) - 1)
                     jv_hi = min(ny - 1, bisect_left(ys, qy1 - 1.0))
-                    if jv_lo >= jv_hi:
-                        continue
-                    for i_idx in range(iv_lo, iv_hi):
-                        sep = abs(xs[i_idx] - qx)
-                        if sep >= soft_tol:
-                            continue
-                        is_hard = sep < hard_tol
-                        col_v = v_cost[i_idx]
-                        for j_idx in range(jv_lo, jv_hi):
-                            if col_v[j_idx] < 0.0:
+                    if iv_lo < iv_hi and jv_lo < jv_hi:
+                        for i_idx in range(iv_lo, iv_hi):
+                            sep = abs(xs[i_idx] - qx)
+                            if sep >= soft_tol:
                                 continue
-                            y_a = ys[j_idx]
-                            y_b = ys[j_idx + 1]
-                            ov = (y_b if y_b < qy1 else qy1) - (y_a if y_a > qy0 else qy0)
-                            if ov > 1.0:
-                                col_v[j_idx] += (4500.0 + 4.0 * ov) if is_hard else (75.0 + 1.5 * ov)
+                            is_hard = sep < hard_tol
+                            col_v = v_cost[i_idx]
+                            for j_idx in range(jv_lo, jv_hi):
+                                if col_v[j_idx] < 0.0:
+                                    continue
+                                y_a = ys[j_idx]
+                                y_b = ys[j_idx + 1]
+                                ov = (y_b if y_b < qy1 else qy1) - (y_a if y_a > qy0 else qy0)
+                                if ov > 1.0:
+                                    col_v[j_idx] += (4500.0 + 4.0 * ov) if is_hard else (28.0 + 0.35 * ov)
+                    # Penalize perpendicular horizontal steps crossing this vertical prior segment
+                    if nx > 1:
+                        jc_lo = bisect_right(ys, qy0 + 1.5)
+                        jc_hi = bisect_left(ys, qy1 - 1.5)
+                        i_cr = bisect_right(xs, qx + 1e-4) - 1
+                        if jc_lo < jc_hi and 0 <= i_cr < nx - 1 and xs[i_cr] <= qx + 1e-4 < xs[i_cr + 1]:
+                            for j_idx in range(jc_lo, jc_hi):
+                                if h_cost[j_idx][i_cr] >= 0.0:
+                                    h_cost[j_idx][i_cr] += 140.0
 
-            # Flat-state Dijkstra over state = (ix * ny + iy) * 2 + dir (0 = horiz, 1 = vert).
+            # Flat-state Dijkstra over state = (ix * ny + iy) * 2 + dir (0 = horiz, 1 = vert),
+            # plus one virtual super-goal state = n_states selecting the lowest-cost arrival stub.
             ny2 = ny * 2
             n_states = nx * ny2
+            super_goal = n_states
             inf_v = float("inf")
-            dist_arr = [inf_v] * n_states
-            parent_arr = [-1] * n_states
-            start_state = ix_start * ny2 + iy_start * 2 + init_dir
-            goal_base = ix_goal * ny2 + iy_goal * 2
-            dist_arr[start_state] = 0.0
-            pq_f: list[tuple[float, int]] = [(0.0, start_state)]
+            dist_arr = [inf_v] * (n_states + 1)
+            parent_arr = [-1] * (n_states + 1)
+            pq_f: list[tuple[float, int]] = []
+            start_cells: set[tuple[int, int]] = set()
+            for sx_c, sy_c, scost in start_cands:
+                st_id = sx_c * ny2 + sy_c * 2 + init_dir
+                dist_arr[st_id] = scost
+                pq_f.append((scost, st_id))
+                start_cells.add((sx_c, sy_c))
+            goal_map: dict[tuple[int, int], float] = {(gx_c, gy_c): gcost for gx_c, gy_c, gcost in goal_cands}
+            for sx_c, sy_c, scost in start_cands:
+                g_pen0 = goal_map.get((sx_c, sy_c))
+                if g_pen0 is not None and (init_dir != goal_dir or (d1[0] == -d2[0] and d1[1] == -d2[1])):
+                    st_id0 = sx_c * ny2 + sy_c * 2 + init_dir
+                    gtot0 = scost + (60.0 if init_dir != goal_dir else 0.0) + g_pen0
+                    if gtot0 + 1e-6 < dist_arr[super_goal]:
+                        dist_arr[super_goal] = gtot0
+                        parent_arr[super_goal] = st_id0
+                        pq_f.append((gtot0, super_goal))
+            heapq.heapify(pq_f)
             goal_state_id = -1
             d1x, d1y = d1[0], d1[1]
             d2x, d2y = d2[0], d2[1]
@@ -2121,14 +2209,14 @@ class Flow(Canvas):
                 cost, state = heappop(pq_f)
                 if cost > dist_arr[state] + 1e-6:
                     continue
-                if state == goal_base or state == goal_base + 1:
-                    goal_state_id = state
+                if state == super_goal:
+                    goal_state_id = parent_arr[super_goal]
                     break
                 c_dir = state & 1
                 rem = state >> 1
                 cx_i = rem // ny
                 cy_i = rem - cx_i * ny
-                is_start = (cx_i == ix_start) and (cy_i == iy_start)
+                is_start = (cx_i, cy_i) in start_cells
                 row_hc = h_cost[cy_i]
                 col_vc = v_cost[cx_i]
 
@@ -2137,56 +2225,76 @@ class Flow(Canvas):
                     ec = row_hc[cx_i - 1]
                     if ec >= 0.0 and not (is_start and d1x > 0):
                         nx_i = cx_i - 1
-                        is_goal = (nx_i == ix_goal) and (cy_i == iy_goal)
-                        if not (is_goal and d2x < 0):
-                            ncost = cost + ec + (60.0 if c_dir != 0 else 0.0) + (60.0 if (is_goal and goal_dir != 0) else 0.0)
-                            nstate = state - ny2 - c_dir
-                            if ncost + 1e-6 < dist_arr[nstate]:
-                                dist_arr[nstate] = ncost
-                                parent_arr[nstate] = state
-                                heappush(pq_f, (ncost, nstate))
+                        ncost = cost + ec + (60.0 if c_dir != 0 else 0.0)
+                        nstate = state - ny2 - c_dir
+                        if ncost + 1e-6 < dist_arr[nstate]:
+                            dist_arr[nstate] = ncost
+                            parent_arr[nstate] = state
+                            heappush(pq_f, (ncost, nstate))
+                        g_pen = goal_map.get((nx_i, cy_i))
+                        if g_pen is not None and not (d2x < 0):
+                            gtot = ncost + (60.0 if goal_dir != 0 else 0.0) + g_pen
+                            if gtot + 1e-6 < dist_arr[super_goal]:
+                                dist_arr[super_goal] = gtot
+                                parent_arr[super_goal] = nstate
+                                heappush(pq_f, (gtot, super_goal))
 
                 # 2) Step East: (cx_i + 1, cy_i, dir=0)
                 if cx_i + 1 < nx:
                     ec = row_hc[cx_i]
                     if ec >= 0.0 and not (is_start and d1x < 0):
                         nx_i = cx_i + 1
-                        is_goal = (nx_i == ix_goal) and (cy_i == iy_goal)
-                        if not (is_goal and d2x > 0):
-                            ncost = cost + ec + (60.0 if c_dir != 0 else 0.0) + (60.0 if (is_goal and goal_dir != 0) else 0.0)
-                            nstate = state + ny2 - c_dir
-                            if ncost + 1e-6 < dist_arr[nstate]:
-                                dist_arr[nstate] = ncost
-                                parent_arr[nstate] = state
-                                heappush(pq_f, (ncost, nstate))
+                        ncost = cost + ec + (60.0 if c_dir != 0 else 0.0)
+                        nstate = state + ny2 - c_dir
+                        if ncost + 1e-6 < dist_arr[nstate]:
+                            dist_arr[nstate] = ncost
+                            parent_arr[nstate] = state
+                            heappush(pq_f, (ncost, nstate))
+                        g_pen = goal_map.get((nx_i, cy_i))
+                        if g_pen is not None and not (d2x > 0):
+                            gtot = ncost + (60.0 if goal_dir != 0 else 0.0) + g_pen
+                            if gtot + 1e-6 < dist_arr[super_goal]:
+                                dist_arr[super_goal] = gtot
+                                parent_arr[super_goal] = nstate
+                                heappush(pq_f, (gtot, super_goal))
 
                 # 3) Step North: (cx_i, cy_i - 1, dir=1)
                 if cy_i > 0:
                     ec = col_vc[cy_i - 1]
                     if ec >= 0.0 and not (is_start and d1y > 0):
                         ny_i = cy_i - 1
-                        is_goal = (cx_i == ix_goal) and (ny_i == iy_goal)
-                        if not (is_goal and d2y < 0):
-                            ncost = cost + ec + (60.0 if c_dir != 1 else 0.0) + (60.0 if (is_goal and goal_dir != 1) else 0.0)
-                            nstate = state - 2 + (1 - c_dir)
-                            if ncost + 1e-6 < dist_arr[nstate]:
-                                dist_arr[nstate] = ncost
-                                parent_arr[nstate] = state
-                                heappush(pq_f, (ncost, nstate))
+                        ncost = cost + ec + (60.0 if c_dir != 1 else 0.0)
+                        nstate = state - 2 + (1 - c_dir)
+                        if ncost + 1e-6 < dist_arr[nstate]:
+                            dist_arr[nstate] = ncost
+                            parent_arr[nstate] = state
+                            heappush(pq_f, (ncost, nstate))
+                        g_pen = goal_map.get((cx_i, ny_i))
+                        if g_pen is not None and not (d2y < 0):
+                            gtot = ncost + (60.0 if goal_dir != 1 else 0.0) + g_pen
+                            if gtot + 1e-6 < dist_arr[super_goal]:
+                                dist_arr[super_goal] = gtot
+                                parent_arr[super_goal] = nstate
+                                heappush(pq_f, (gtot, super_goal))
 
                 # 4) Step South: (cx_i, cy_i + 1, dir=1)
                 if cy_i + 1 < ny:
                     ec = col_vc[cy_i]
                     if ec >= 0.0 and not (is_start and d1y < 0):
                         ny_i = cy_i + 1
-                        is_goal = (cx_i == ix_goal) and (ny_i == iy_goal)
-                        if not (is_goal and d2y > 0):
-                            ncost = cost + ec + (60.0 if c_dir != 1 else 0.0) + (60.0 if (is_goal and goal_dir != 1) else 0.0)
-                            nstate = state + 2 + (1 - c_dir)
-                            if ncost + 1e-6 < dist_arr[nstate]:
-                                dist_arr[nstate] = ncost
-                                parent_arr[nstate] = state
-                                heappush(pq_f, (ncost, nstate))
+                        ncost = cost + ec + (60.0 if c_dir != 1 else 0.0)
+                        nstate = state + 2 + (1 - c_dir)
+                        if ncost + 1e-6 < dist_arr[nstate]:
+                            dist_arr[nstate] = ncost
+                            parent_arr[nstate] = state
+                            heappush(pq_f, (ncost, nstate))
+                        g_pen = goal_map.get((cx_i, ny_i))
+                        if g_pen is not None and not (d2y > 0):
+                            gtot = ncost + (60.0 if goal_dir != 1 else 0.0) + g_pen
+                            if gtot + 1e-6 < dist_arr[super_goal]:
+                                dist_arr[super_goal] = gtot
+                                parent_arr[super_goal] = nstate
+                                heappush(pq_f, (gtot, super_goal))
 
             if goal_state_id >= 0:
                 chain: list[Point] = []
@@ -2617,19 +2725,12 @@ class Flow(Canvas):
 
         return self.getPort(node_id, port)  # type: ignore[arg-type]
 
-    def _portTransverseRange(
-        self,
-        node_id: str,
-        port: str,
-        slot_idx: int,
-        slot_count: int,
-    ) -> tuple[float, float]:
-        """Return non-colliding transverse interval ``[lo, hi]`` for ``(node_id, port, slot_idx)``."""
+    def _portWallRange(self, node_id: str, port: str, slot_count: int, t_cur: float) -> tuple[float, float]:
+        """Return the corner-safe usable transverse interval of face ``port`` (always containing ``t_cur``)."""
         ax = 1 if port in ("E", "W") else 0
         node = self.nodes[node_id]
         ntype = node["type"]
         c_t = float(node["y"] if ax == 1 else node["x"])
-        t_cur = float(self._portPointWithSlot(node_id, port, slot_idx, slot_count)[ax])
 
         if ntype == "rectangle":
             span = float(node["h"] if ax == 1 else node["w"])
@@ -2673,73 +2774,7 @@ class Flow(Canvas):
                 s_lo, s_hi = x_lo + 5.0, x_hi - 5.0
         else:
             return (t_cur, t_cur)
-
-        lo, hi = min(s_lo, t_cur), max(s_hi, t_cur)
-        min_sep = 10.5
-        if slot_count > 1:
-            if slot_idx > 0:
-                t_prev = float(self._portPointWithSlot(node_id, port, slot_idx - 1, slot_count)[ax])
-                vor_lo = 0.5 * (t_prev + t_cur) + 0.5 * min_sep
-                lo = max(lo, min(t_cur, vor_lo))
-            if slot_idx < slot_count - 1:
-                t_next = float(self._portPointWithSlot(node_id, port, slot_idx + 1, slot_count)[ax])
-                vor_hi = 0.5 * (t_cur + t_next) - 0.5 * min_sep
-                hi = min(hi, max(t_cur, vor_hi))
-        return (lo, hi)
-
-    def _tryStraightenOpposingPorts(
-        self,
-        node1: str,
-        fp: str,
-        from_slot: tuple[int, int],
-        node2: str,
-        tp: str,
-        to_slot: tuple[int, int],
-        stub: Number,
-        prior_segs: Sequence[tuple[Point, Point]],
-    ) -> list[Point] | None:
-        """Return a straight 2-point arrow ``[q1, q2]`` if opposing faces overlap cleanly in Voronoi transverse intervals."""
-        p1 = self._portPointWithSlot(node1, fp, *from_slot)
-        p2 = self._portPointWithSlot(node2, tp, *to_slot)
-        d1, d2 = self._PORT_DIRS[fp], self._PORT_DIRS[tp]
-        is_horiz_opp = fp in ("E", "W") and d1[0] == -d2[0] and (float(p2[0]) - float(p1[0])) * d1[0] > 4.0
-        is_vert_opp = fp in ("N", "S") and d1[1] == -d2[1] and (float(p2[1]) - float(p1[1])) * d1[1] > 4.0
-        if not (is_horiz_opp or is_vert_opp):
-            return None
-        ax = 1 if is_horiz_opp else 0
-        t1, t2 = float(p1[ax]), float(p2[ax])
-        c1 = float(self.nodes[node1]["y" if ax == 1 else "x"])
-        c2 = float(self.nodes[node2]["y" if ax == 1 else "x"])
-        span1 = float(self.nodes[node1]["h" if ax == 1 else "w"])
-        span2 = float(self.nodes[node2]["h" if ax == 1 else "w"])
-        should_align = (from_slot[1] > 1 or to_slot[1] > 1) or (abs(c1 - c2) <= 0.45 * max(span1, span2))
-        if not should_align:
-            return None
-        lo1, hi1 = self._portTransverseRange(node1, fp, *from_slot)
-        lo2, hi2 = self._portTransverseRange(node2, tp, *to_slot)
-        ov_lo, ov_hi = max(lo1, lo2), min(hi1, hi2)
-        if ov_lo > ov_hi + 1e-6:
-            return None
-        span_iv1 = max(0.0, hi1 - lo1)
-        span_iv2 = max(0.0, hi2 - lo2)
-        if from_slot[1] > 1 and to_slot[1] == 1 and span_iv2 <= span_iv1 + 1e-6:
-            target_t = t2
-        elif to_slot[1] > 1 and from_slot[1] == 1 and span_iv1 <= span_iv2 + 1e-6:
-            target_t = t1
-        else:
-            r1 = max(3.5, 0.5 * span_iv1)
-            r2 = max(3.5, 0.5 * span_iv2)
-            w1 = (2.0 if (from_slot[1] == 1 and to_slot[1] > 1) else 1.0) / (r1 * r1)
-            w2 = (2.0 if (to_slot[1] == 1 and from_slot[1] > 1) else 1.0) / (r2 * r2)
-            target_t = (w1 * t1 + w2 * t2) / (w1 + w2)
-        t_star = min(max(target_t, ov_lo), min(ov_hi, max(ov_lo, ov_hi)))
-        q1 = self._portPointAtTransverse(node1, fp, t_star)
-        q2 = self._portPointAtTransverse(node2, tp, t_star)
-        fwd = (float(q2[0]) - float(q1[0])) * d1[0] if is_horiz_opp else (float(q2[1]) - float(q1[1])) * d1[1]
-        clearance = max(8.0, 0.45 * max(8.0, float(stub)))
-        if fwd > 4.0 and not self._routeHitsObstacles([q1, q2], node1, node2, clearance, prior_segs):
-            return [q1, q2]
-        return None
+        return (min(s_lo, t_cur), max(s_hi, t_cur))
 
     def _computeElbowPoints(
         self,
@@ -2755,9 +2790,6 @@ class Flow(Canvas):
         waypoints = p["waypoints"]
         if waypoints:
             return self._simplifyPath([self.getPort(node1, fp), *waypoints, self.getPort(node2, tp)])
-        straight = self._tryStraightenOpposingPorts(node1, fp, from_slot, node2, tp, to_slot, p["stub"], prior_segs)
-        if straight is not None:
-            return straight
         p1 = self._portPointWithSlot(node1, fp, *from_slot)
         p2 = self._portPointWithSlot(node2, tp, *to_slot)
         return self._routeWithObstacles(node1, p1, fp, node2, p2, tp, p["stub"], prior_segs)
@@ -2909,23 +2941,7 @@ class Flow(Canvas):
         if self._batch_depth > 0:
             return rec["points"]
 
-        slot_map = self._computePortSlots()
-        # Pass 1: route polylines in sequential order (preserving shared-face port spreading and channel offsets).
-        running_segs: list[tuple[Point, Point]] = list(self._static_edge_segs)
-        for cur_rec in self._elbow_records:
-            r_idx = int(cur_rec["idx"])
-            new_fs = slot_map.get((r_idx, "from"), (0, 1))
-            new_ts = slot_map.get((r_idx, "to"), (0, 1))
-            need_reroute = (not cur_rec["points"]) or (
-                cur_rec["auto_ports"] and (new_fs != cur_rec["from_slot"] or new_ts != cur_rec["to_slot"])
-            )
-            cur_rec["from_slot"] = new_fs
-            cur_rec["to_slot"] = new_ts
-            if need_reroute:
-                pts_r = self._computeElbowPoints(cur_rec, new_fs, new_ts, running_segs)
-                cur_rec["points"][:] = pts_r
-                cur_rec["segments"] = list(zip(pts_r[:-1], pts_r[1:])) if len(pts_r) >= 2 else []
-            running_segs.extend(cur_rec["segments"])
+        self._routeElbowRecords()
 
         if len(rec["points"]) < 2:
             self._elbow_records.pop()
@@ -3056,22 +3072,7 @@ class Flow(Canvas):
                     text_size=p["text_size"],
                 )
             self._elbow_records.append(r)
-            slot_map = self._computePortSlots()
-            running_segs: list[tuple[Point, Point]] = list(self._static_edge_segs)
-            for cur_rec in self._elbow_records:
-                c_idx = int(cur_rec["idx"])
-                new_fs = slot_map.get((c_idx, "from"), (0, 1))
-                new_ts = slot_map.get((c_idx, "to"), (0, 1))
-                need_reroute = (not cur_rec["points"]) or (
-                    cur_rec["auto_ports"] and (new_fs != cur_rec["from_slot"] or new_ts != cur_rec["to_slot"])
-                )
-                cur_rec["from_slot"] = new_fs
-                cur_rec["to_slot"] = new_ts
-                if need_reroute:
-                    pts_r = self._computeElbowPoints(cur_rec, new_fs, new_ts, running_segs)
-                    cur_rec["points"][:] = pts_r
-                    cur_rec["segments"] = list(zip(pts_r[:-1], pts_r[1:])) if len(pts_r) >= 2 else []
-                running_segs.extend(cur_rec["segments"])
+            self._routeElbowRecords()
 
         self._syncElbowMarkupAndLabels()
 

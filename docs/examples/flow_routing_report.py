@@ -59,14 +59,14 @@ def build_architecture_flow() -> Flow:
             },
             {
                 "id": "vor",
-                "label": "Voronoi\nAlign?",
+                "label": "VPSC Port\nStraight?",
                 "shape": "diamond",
-                "tooltip": ("S-Jog Elimination", "Snaps overlapping opposing faces to a shared t* coordinate when obstacle-free."),
+                "tooltip": ("Exact QP Port Placement", "Joint 1D VPSC solves corner-safe slot coordinates and shared-variable 2-pt arrows."),
             },
             {
                 "id": "hanan",
-                "label": "Hanan-Grid Dijkstra\n_routeWithObstacles\n2|X||Y| states + fillets",
-                "tooltip": ("Obstacle Detouring", "Constructs padded AABB + channel Hanan grid and runs bend-penalized Dijkstra."),
+                "label": "Hanan-Grid Dijkstra\n+ VPSC Corridor Nudge\n2|X||Y| states + fillets",
+                "tooltip": ("Obstacle Detour + Nudging", "Runs bend-penalized Hanan Dijkstra, then separates parallel corridor tracks via X/Y VPSC."),
             },
             {
                 "id": "lbl",
@@ -334,10 +334,10 @@ def build_curved_and_loops_figure() -> Figure:
 
 
 # ---------------------------------------------------------------------------
-# Section 4 Figure: Port Slotting, Concentric 1/Delta U-Turns & Voronoi Alignment
+# Section 4 Figure: Port Slotting, Concentric 1/Delta U-Turns & VPSC Alignment
 # ---------------------------------------------------------------------------
 def build_slotting_and_voronoi_figure() -> Figure:
-    """Demonstrate 1/Delta concentric U-turn nesting and Voronoi opposing-port straightening."""
+    """Demonstrate 1/Delta concentric U-turn nesting and VPSC opposing-port straightening."""
     fig = Figure(
         470,
         980,
@@ -347,7 +347,7 @@ def build_slotting_and_voronoi_figure() -> Figure:
         width_ratios=[1.15, 1.0],
         style=PlotStyle.theme("ocean", base_size=11.5),
         background="white",
-        title="Topological Port Slotting, Concentric 1/Δ U-Turn Nesting & Voronoi Alignment",
+        title="Topological Port Slotting, Concentric 1/Δ U-Turn Nesting & VPSC Alignment",
     )
 
     # Top row (spanning both cols): 5-stage pipeline with 3 concentric S->S feedback loops
@@ -372,13 +372,13 @@ def build_slotting_and_voronoi_figure() -> Figure:
     f_top.addElbowEdge("n4", "n2", label="macro expand", color="#d97706", dashed=True)
     f_top.addElbowEdge("n5", "n1", label="full rebuild on ABI drift", color="#dc2626", dashed=True)
 
-    # Bottom-left: Voronoi opposing-port straightening across multi-slot fan-out
+    # Bottom-left: VPSC opposing-port straightening across multi-slot fan-out
     f_bl = fig.subflow(
         1, 0,
         style=FlowStyle.theme("teal", text_size=11.5, edge_text_size=10.5),
-        caption="Voronoi transverse interval overlap snaps opposing faces into straight 2-point arrows",
+        caption="Shared-variable VPSC QP snaps opposing faces into centered straight 2-point arrows",
     )
-    f_bl.addNode("hub", 110, 115, shape=("rectangle", 152, 128, 12), label="Tall Router\n(3 East slots)\n[lo, hi] Voronoi")
+    f_bl.addNode("hub", 110, 115, shape=("rectangle", 152, 128, 12), label="Tall Router\n(3 East slots)\n[lo, hi] VPSC QP")
     f_bl.addNode("t1", 345, 58, shape=("rectangle", 38, 126, 8), label="Fast Tier (y=58)")
     f_bl.addNode("t2", 345, 115, shape=("rectangle", 38, 126, 8), label="Batch Tier (y=115)")
     f_bl.addNode("t3", 345, 172, shape=("rectangle", 38, 126, 8), label="Cold Tier (y=172)")
@@ -931,6 +931,16 @@ def build_report() -> HtmlReport:
             "ACM Transactions on Graphics, 3(1), 1–22.",
             "https://doi.org/10.1145/357332.357333",
         ),
+        "dwyer2006": (
+            "Dwyer, T., Marriott, K., & Stuckey, P. J. (2006). Fast Node Overlap Removal (VPSC). "
+            "Proc. 13th Int. Symp. Graph Drawing (GD 2005), LNCS 3843, 153–164.",
+            "https://doi.org/10.1007/11618058_15",
+        ),
+        "wybrow2010": (
+            "Wybrow, M., Marriott, K., & Stuckey, P. J. (2010). Orthogonal Connector Routing. "
+            "Proc. 17th Int. Symp. Graph Drawing (GD 2009), LNCS 5849, 219–231.",
+            "https://doi.org/10.1007/978-3-642-11805-0_22",
+        ),
     })
 
     # =========================================================================
@@ -1162,11 +1172,12 @@ def build_report() -> HtmlReport:
     # =========================================================================
     # SECTION 4: THE TWO-PASS ORTHOGONAL ELBOW ROUTER
     # =========================================================================
-    report.addSection("Pass 1: Port Optimization, $1/\\Delta$ Nesting & Voronoi Alignment", label="sec:elbow")
+    report.addSection("Pass 1: Port Optimization, $1/\\Delta$ Nesting & VPSC Port QP", label="sec:elbow")
     report.addText([
-        "Orthogonal (`addElbowEdge`) routing is decomposed into **five geometric stages** across Pass 1 (polyline synthesis) "
-        "and Pass 2 (global label optimization). Before running any grid search, Stages 1–3 choose optimal exit/entry "
-        "faces, untangle multi-edge port crowding, and eliminate artificial staircase jags.",
+        "Orthogonal (`addElbowEdge`) routing is decomposed into **six geometric stages** across Pass 1 (polyline synthesis "
+        "in `flow.py` + `_flow_vpsc.py`) and Pass 2 (global label optimization). Before running any grid search, Stages 1–3 "
+        "choose optimal exit/entry faces, order shared-face slots without crossings, and solve a global **VPSC quadratic program** "
+        "{cite:dwyer2006} for exact corner-safe port coordinates and 2-point straight alignments.",
     ])
 
     report.addSubsection("Stage 1: Multi-Objective Port-Pair Selection (`_chooseElbowPorts`)", label="sec:ports")
@@ -1175,11 +1186,12 @@ def build_report() -> HtmlReport:
         "pair: `('E', 'W')` / `('W', 'E')` when $|\\Delta x| \\ge |\\Delta y|$, or `('S', 'N')` / `('N', 'S')` vertically "
         "(with an asymmetric backward-diagonal rule: when $\\Delta x < 0$ and $|\\Delta y| \\ge 0.5|\\Delta x|$, vertical "
         "`S→N` / `N→S` ports are preferred immediately so backward diagonal feedback arrows do not cram into horizontal corridors).",
-        "**Fast $O(1)$ exit with prospective slotting**: `_chooseElbowPorts` predicts the topological slot `_prospectiveSlot` "
-        "each endpoint would occupy on `(f0, t0)` and checks Voronoi opposing-port straightening (`_tryStraightenOpposingPorts`) "
-        "or the closed-form orthogonal polyline (`_routeOrthogonal`). If it hits zero nodes, overlaps zero prior trunks, has zero "
-        "crossings, and is not a `same_row_backward_tight` feedback edge (a same-row $\\Delta x < 0$ edge whose inter-node gap is "
-        "narrower than $2.2 \\cdot \\text{stub}$ or narrower than its own label width), `(f0, t0)` is accepted immediately!",
+        "**Fast $O(1)$ exit with prospective slotting & capacity check**: `_chooseElbowPorts` predicts the topological slot "
+        "`_prospectiveSlot` each endpoint would occupy on `(f0, t0)`, checks face capacity (`_faceOverflow` at $10.5\\text{ px}$ "
+        "slot spacing), and tests single-edge closed-form QP straightening (`_flow_vpsc.straight_chord`) or `_routeOrthogonal`. "
+        "If it hits zero nodes, overlaps zero prior trunks, has zero crossings, causes zero face overflow, and is not a "
+        "`same_row_backward_tight` feedback edge (a same-row $\\Delta x < 0$ edge whose inter-node gap is narrower than "
+        "$2.2 \\cdot \\text{stub}$ or narrower than its own label width), `(f0, t0)` is accepted immediately!",
         "**Branch-and-bound candidate search**: Otherwise, `Flow` builds an ordered candidate list of up to 10 `(from_port, to_port)` "
         "pairs (including `('S', 'S')` and `('N', 'N')` U-turn bypasses for horizontal skips/loops, or `('E', 'E')` / `('W', 'W')` "
         "for vertical loops). Candidates whose optimistic Manhattan lower bound already exceeds `best_cost` are pruned "
@@ -1187,7 +1199,8 @@ def build_report() -> HtmlReport:
     ])
     report.addEquation(
         r"J(f, t) = 10^6\,\mathbb{I}_{\text{node}} + 800\,\mathbb{I}_{\text{trunk}} + 180\,N_{\text{cross}} "
-        r"+ 55\,N_{\text{shared}} + 45\,N_{\text{bends}} + 0.35\,L_{\text{path}} + 22\,\operatorname{rank}(f,t) + 650\,\mathbb{I}_{\text{tight}}",
+        r"+ 55\,N_{\text{shared}} + 45\,N_{\text{bends}} + 0.35\,L_{\text{path}} + 22\,\operatorname{rank}(f,t) "
+        r"+ 650\,\mathbb{I}_{\text{tight}} + 420\,N_{\text{overflow}}",
         caption="Multi-objective port-pair cost function minimized by `Flow._chooseElbowPorts`.",
         label="eq:port-cost",
     )
@@ -1214,25 +1227,26 @@ def build_report() -> HtmlReport:
         label="eq:slot-key",
     )
 
-    report.addSubsection("Stage 3: Voronoi Transverse Intervals & 2-Point Straightening", label="sec:voronoi")
+    report.addSubsection("Stage 3: Joint VPSC Port Placement & 2-Point Straightening (`_flow_vpsc`)", label="sec:voronoi")
     report.addText([
-        "Port slotting introduces a subtle side effect: if a tall hub node has 3 outgoing `E` slots ($y \\in \\{79, 115, 151\\}$) "
-        "connecting to three separate downstream boxes whose single `W` slots sit at slightly different heights "
-        "($y \\in \\{58, 115, 172\\}$), naive routing draws unnecessary 4-point Z-jogs even though each downstream box's "
-        "flat West face overlaps the hub's East face!",
-        "Before invoking orthogonal routing, `_tryStraightenOpposingPorts` computes each endpoint's **Voronoi non-colliding "
-        "transverse interval** `[lo, hi]` via `_portTransverseRange`: inset from rounded corners and arrowhead barbs "
-        "($\\max(r_x + 3.5,\\, 5.5)\\text{ px}$ on rectangles) and clamped midway to adjacent slots on the same face "
-        "($\\tfrac{1}{2}(t_{\\text{adj}} + t_{\\text{cur}}) \\pm 5.25\\text{ px}$, preserving $\\ge 10.5\\text{ px}$ neighbor clearance). "
-        "Whenever two opposing faces (`E↔W` or `S↔N`) have overlapping Voronoi intervals "
-        "($\\max(\\text{lo}_1, \\text{lo}_2) \\le \\min(\\text{hi}_1, \\text{hi}_2)$) and the direct chord $[q_1(t^*), q_2(t^*)]$ "
-        "is obstacle-free, both endpoints snap to a shared coordinate $t^*$ prioritizing the narrower/single-slot face's center "
-        "(inverse-slack weighted), emitting a centered **2-point straight arrow** ({ref:fig:slotting-voronoi}, bottom-left).",
+        "Port slotting introduces a subtle coupling problem: if a tall hub node has 3 outgoing `E` slots "
+        "connecting to three separate downstream boxes whose single `W` faces sit at $y \\in \\{58, 115, 172\\}$, "
+        "independent per-face slot spacing draws unnecessary 4-point Z-jogs even though each downstream box's "
+        "flat West wall overlaps the hub's East wall!",
+        "Rather than clamping endpoints one edge at a time with ad-hoc heuristics, `_flow_vpsc._solve_port_attachments` "
+        "solves a **joint 1D VPSC (Variable Placement with Separation Constraints) quadratic program** {cite:dwyer2006} "
+        "via `svgflow.vpsc.solve_vpsc`: every endpoint's transverse coordinate $t_i$ is bounded by its corner-safe flat wall "
+        "`_portWallRange` (inset by $\\max(r_x + 3.5,\\, 5.5)\\text{ px}$ on rectangles so arrowhead barbs never intrude onto "
+        "rounded corners), separated from neighbors on the same face by hard constraints $t_{i+1} - t_i \\ge 10.5\\text{ px}$, "
+        "and pulled toward its natural slot $t_i^0$ with stiffness $w_i \\propto 1 / h_{\\text{wall}}^2$ (with lone endpoints "
+        "$1000\\times$ stiffer than placeholder multi-slot guesses). Opposing-face pairs (`E↔W` or `S↔N`) whose walls overlap "
+        "share a **single coupled variable**, snapping directly into centered **2-point straight arrows** ({ref:fig:slotting-voronoi}, "
+        "bottom-left); if a chord hits an obstacle or over-constrains a face, the tightest shared link is released and VPSC re-solves.",
     ])
 
     report.addFigure(
         build_slotting_and_voronoi_figure(),
-        caption="Top: $1/\\Delta$ reciprocal slot ordering nests 3 concentric feedback loops cleanly. Bottom-left: Voronoi interval overlap straightens 1-to-3 fan-out arrows. Bottom-right: automatic port switching around a direct obstacle.",
+        caption="Top: $1/\\Delta$ reciprocal slot ordering nests 3 concentric feedback loops cleanly. Bottom-left: joint VPSC QP straightens 1-to-3 fan-out arrows onto target centers. Bottom-right: automatic port switching around a direct obstacle.",
         label="fig:slotting-voronoi",
         full_width=True,
     )
@@ -1277,8 +1291,14 @@ def build_report() -> HtmlReport:
         "4. **Flat-State Directional Encoding**: Each grid vertex $(i_x, i_y)$ has two directional states "
         "$d \\in \\{0\\text{ (horiz)},\\, 1\\text{ (vert)}\\}$ packed into a single integer ({ref:eq:dijkstra-cost}), "
         "eliminating tuple allocations on the binary heap. After reaching `goal_base` or `goal_base + 1`, "
-        "`_simplifyPath` merges collinear steps, `_erasePolylineLoops` splices out any accidental self-intersecting "
-        "sub-loops, and `_roundedPathData` emits length-clamped quadratic Bezier corner fillets $r = \\min(r_c, \\ell_1/2, \\ell_2/2)$.",
+        "`_simplifyPath` merges collinear steps and `_erasePolylineLoops` splices out any accidental self-intersecting "
+        "sub-loops.",
+        "5. **Global $X$/$Y$ VPSC Corridor Nudging (`_flow_vpsc._nudge_corridors`)**: Once all polylines are routed, "
+        "`libavoid`-style corridor nudging {cite:wybrow2010} collects all movable interior vertical segments into one "
+        "$X$-axis VPSC QP and all movable interior horizontal segments into one $Y$-axis VPSC QP, enforcing hard "
+        "parallel track spacing $\\ge \\max(10,\\; 0.7\\Delta_{\\text{chan}})$, obstacle wall clearance, and minimum "
+        "$6\\text{ px}$ adjacent bend legs before `_roundedPathData` emits length-clamped quadratic Bezier corner fillets "
+        "$r = \\min(r_c, \\ell_1/2, \\ell_2/2)$.",
     ])
     report.addEquation(
         [
@@ -1363,7 +1383,7 @@ def build_report() -> HtmlReport:
             "Penalty Term / Condition": [
                 "Intervening node collision (`hits_node`)",
                 "Collinear prior-trunk hit (`hits_prior`)",
-                "Same-row tight backward gap",
+                "Same-row tight gap / face overflow",
                 "Perpendicular crossing / shared face / bend",
                 "Hard collinear trunk overlap ($\\text{sep} < 4.8\\text{ px}$)",
                 "Soft parallel lane proximity ($\\text{sep} < \\text{soft\\_tol}$)",
@@ -1376,7 +1396,7 @@ def build_report() -> HtmlReport:
             "Exact Cost Formula": [
                 "$+10^6$",
                 "$+800$",
-                "$+350$",
+                "$+650\\,\\mathbb{I}_{\\text{tight}} + 420\\,N_{\\text{overflow}}$",
                 "$+180\\,N_{\\text{cross}} + 55\\,N_{\\text{shared}} + 45\\,N_{\\text{bends}} + 0.35\\,L$",
                 "$+4500 + 4.0\\,\\ell_{\\text{ov}}$",
                 "$+75 + 1.5\\,\\ell_{\\text{ov}}$",

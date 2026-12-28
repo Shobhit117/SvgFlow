@@ -946,9 +946,100 @@ class FlowAutomationTests(unittest.TestCase):
         # 3) Sharp rectangles (rx=0) also maintain >= 5.5 px clearance from corner vertices.
         f_sharp = Flow(200, 400)
         f_sharp.addNode("s1", 100, 100, shape=("rectangle", 40, 90, 0), label="Sharp")
-        lo_s, hi_s = f_sharp._portTransverseRange("s1", "W", 0, 1)
+        lo_s, hi_s = f_sharp._portWallRange("s1", "W", 1, 100.0)
         self.assertGreaterEqual(lo_s, 80.0 + 5.5 - 1e-6)
         self.assertLessEqual(hi_s, 120.0 - 5.5 + 1e-6)
+
+
+class VpscRouterTests(unittest.TestCase):
+    """VPSC router: exact port placement, opposing-face straightening and corridor nudging."""
+
+    @staticmethod
+    def _parallel_violations(flow, min_gap):
+        """Return pairs of parallel, extent-overlapping interior segments from different edges closer than ``min_gap``."""
+        segs = []
+        for rec in flow._elbow_records:
+            pts = rec["points"]
+            for i in range(1, len(pts) - 2):
+                (ax_, ay_), (bx_, by_) = pts[i], pts[i + 1]
+                if abs(ax_ - bx_) < 1e-6:
+                    segs.append((0, ax_, min(ay_, by_), max(ay_, by_), rec["idx"]))
+                else:
+                    segs.append((1, ay_, min(ax_, bx_), max(ax_, bx_), rec["idx"]))
+        bad = []
+        for i, a in enumerate(segs):
+            for b in segs[i + 1:]:
+                if a[0] == b[0] and a[4] != b[4] and min(a[3], b[3]) - max(a[2], b[2]) > 0.5 and abs(a[1] - b[1]) < min_gap:
+                    bad.append((a, b))
+        return bad
+
+    def test_vpsc_fanout_snaps_straight_arrows_to_target_centers(self):
+        f = Flow(240, 460, style=FlowStyle.theme("teal", text_size=11.5))
+        f.addNode("hub", 110, 115, shape=("rectangle", 152, 128, 12), label="Tall Router")
+        for nid, y in (("t1", 58), ("t2", 115), ("t3", 172)):
+            f.addNode(nid, 345, y, shape=("rectangle", 38, 126, 8), label=nid)
+        for nid in ("t1", "t2", "t3"):
+            f.addElbowEdge("hub", nid, label="fan")
+        for rec, y in zip(f._elbow_records, (58.0, 115.0, 172.0)):
+            self.assertEqual(len(rec["points"]), 2)
+            self.assertAlmostEqual(rec["points"][0][1], y, delta=0.05)
+            self.assertAlmostEqual(rec["points"][1][1], y, delta=0.05)
+        ET.fromstring(f.toSvg())
+
+    def test_vpsc_ports_never_touch_rounded_corners_or_crowd(self):
+        # Five edges converge on one short West face: slots must stay on the flat wall and >= sep apart
+        # (or evenly share the wall when it is too short for 10.5 px spacing).
+        f = Flow(400, 600, style=FlowStyle())
+        f.addNode("sink", 480, 200, shape=("rectangle", 80, 120, 10), label="Sink")
+        for k in range(5):
+            f.addNode(f"s{k}", 100, 40 + 80 * k, shape=("rectangle", 36, 90, 8), label=f"S{k}")
+            f.addElbowEdge(f"s{k}", "sink")
+        ys = sorted(rec["points"][-1][1] for rec in f._elbow_records if rec["to_port"] == "W")
+        self.assertGreaterEqual(len(ys), 3)
+        wall_lo, wall_hi = 200 - 40 + 13.5, 200 + 40 - 13.5
+        self.assertGreaterEqual(ys[0], wall_lo - 1e-6)
+        self.assertLessEqual(ys[-1], wall_hi + 1e-6)
+        gaps = [b - a for a, b in zip(ys[:-1], ys[1:])]
+        self.assertGreaterEqual(min(gaps), min(10.5, (wall_hi - wall_lo) / (len(ys) - 1)) - 1e-6)
+        for rec in f._elbow_records:
+            if rec["to_port"] in ("N", "S"):
+                self.assertTrue(480 - 60 + 13.5 - 1e-6 <= rec["points"][-1][0] <= 480 + 60 - 13.5 + 1e-6)
+
+    def test_vpsc_corridor_nudging_separates_parallel_segments(self):
+        # Z-jogs between two columns all want the same mid-corridor x: nudging must separate them.
+        f = Flow(420, 620, style=FlowStyle())
+        for k in range(4):
+            f.addNode(f"a{k}", 100, 60 + 90 * k, shape=("rectangle", 40, 100, 8), label=f"A{k}")
+            f.addNode(f"b{k}", 500, 60 + 90 * k, shape=("rectangle", 40, 100, 8), label=f"B{k}")
+        for k in range(4):
+            f.addElbowEdge(f"a{k}", f"b{3 - k}")
+        sep = max(10.0, 0.7 * max(18.0, 1.35 * f._defaultEdgeTextSize()))
+        self.assertEqual(self._parallel_violations(f, sep - 1e-6), [])
+        for rec in f._elbow_records:
+            self.assertTrue(_orthogonal(rec["points"]))
+            for nid in f.nodes:
+                if nid not in (rec["node1"], rec["node2"]):
+                    box = f._nodeBBox(nid, pad=1.0)
+                    for p0, p1 in zip(rec["points"][:-1], rec["points"][1:]):
+                        self.assertFalse(Flow._segHitsBox(p0, p1, box))
+        ET.fromstring(f.toSvg())
+
+    def test_vpsc_feedback_loops_and_late_obstacles(self):
+        f = Flow(style=FlowStyle.theme("slate"), background="white")
+        f.addRow(["Load", "Validate", "Transform", "Publish"])
+        f.addElbowEdge("Publish", "Load", label="full retry")
+        f.addElbowEdge("Transform", "Load", from_port="S", to_port="S", label="partial retry")
+        f.addElbowEdge("Publish", "Validate", from_port="S", to_port="S", label="revalidate")
+        sep = max(10.0, 0.7 * max(18.0, 1.35 * f._defaultEdgeTextSize()))
+        self.assertEqual(self._parallel_violations(f, sep - 1e-6), [])
+        # A late obstacle re-routes everything through the VPSC path too.
+        vx, vy = f.nodes["Validate"]["x"], f.nodes["Validate"]["y"]
+        f.addNode("Quarantine", vx, vy + 80, label="Quarantine")
+        box = f._nodeBBox("Quarantine", pad=1.0)
+        for rec in f._elbow_records:
+            for p0, p1 in zip(rec["points"][:-1], rec["points"][1:]):
+                self.assertFalse(Flow._segHitsBox(p0, p1, box))
+        ET.fromstring(f.toSvg())
 
 
 if __name__ == "__main__":

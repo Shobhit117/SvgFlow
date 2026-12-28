@@ -39,6 +39,7 @@ flow edges. Read the guides below for each ingredient.
 | [Recipes](recipes.md) | Data bands, grouped/stacked bars, thresholds, category labels, reusable assets |
 | [Troubleshooting and limits](troubleshooting.md) | Common errors, surprising defaults, viewer differences, unsupported features |
 | [Developer guide & architecture](developer-guide.md) | Module map, internal state machines, and core layout/routing/plotting algorithms |
+| [Flow layout optimization theory](flow-layout-optimization.md) | VPSC quadratic programming, Tamassia network-flow TSM, and MILP/CP-SAT formulations for `Flow` |
 | [Maintenance](maintenance.md) | Rebuilding examples/reference and checking documentation |
 
 Read the first guide, then choose the topic matching your project. Each topic

@@ -580,6 +580,11 @@ def _generate_label_candidates_for_route(
         cand_indices = [s_pin]
 
     node_boxes_pad = [flow._nodeBBox(nid, 3.0) for nid in flow.nodes]
+    soft_node_boxes = [flow._nodeBBox(nid, 10.0) for nid in flow.nodes]
+    group_borders = [
+        ((float(ga[0]), float(ga[1])), (float(gb[0]), float(gb[1])))
+        for ga, gb in flow._groupBorderSegments()
+    ]
     scored_raw: list[tuple[float, float, BBox, BBox, BBox, int, float, int, bool]] = []
 
     for s_idx in cand_indices:
@@ -599,9 +604,13 @@ def _generate_label_candidates_for_route(
             if comp != label:
                 label_variants.append((comp, True))
 
-        t_fracs: tuple[float, ...] = (
-            (0.5, 0.28, 0.72) if (label_segment == "longest" and slen >= 68.0) else (0.5,)
-        )
+        if label_segment == "longest":
+            base_tf = [0.5, 0.28, 0.72] if slen >= 40.0 else [0.5]
+            t_fracs = tuple(flow._segmentWallSplitFracs((ax, ay), (bx, by), base_tf))
+        else:
+            t_fracs = (0.5,)
+        seg_lo = min(float(ax), float(bx)) if is_horiz else min(float(ay), float(by))
+        seg_hi = max(float(ax), float(bx)) if is_horiz else max(float(ay), float(by))
 
         for eff_lbl, is_wrapped in label_variants:
             for tf in t_fracs:
@@ -666,7 +675,8 @@ def _generate_label_candidates_for_route(
                         eff_lbl, lx, ly, text_size, anchor=anc, baseline=base_svg, text_style=text_style, latex=latex
                     )
                     tb = (float(tb_raw[0]), float(tb_raw[1]), float(tb_raw[2]), float(tb_raw[3]))
-                    pad_tb = (tb[0] - 1.5, tb[1] - 1.0, tb[2] + 1.5, tb[3] + 1.0)
+                    pad_tb = (tb[0] - 2.0, tb[1] - 1.5, tb[2] + 2.0, tb[3] + 1.5)
+                    breath_tb = (tb[0] - 8.0, tb[1] - 6.0, tb[2] + 8.0, tb[3] + 6.0)
                     inset_tb = (tb[0] + 1.5, tb[1] + 1.5, tb[2] - 1.5, tb[3] - 1.5)
 
                     node_ov = 0.0
@@ -675,26 +685,53 @@ def _generate_label_candidates_for_route(
                             node_ov += _rect_node_interior_overlap_area(pad_tb, ng, inset=1.0)
                     for ghb in group_header_boxes:
                         node_ov += _rect_overlap_area(pad_tb, ghb)
+                    soft_ov = sum(_rect_overlap_area(tb, snb) for snb in soft_node_boxes)
 
                     stat_lbl_ov = sum(_rect_overlap_area(pad_tb, slb) for slb in static_label_boxes)
                     own_seg_hits = sum(
                         1
                         for sg_j, (qa, qb) in enumerate(segments)
-                        if sg_j != s_idx and _segment_intersects_rect(qa, qb, tb)
+                        if sg_j != s_idx and _segment_intersects_rect(qa, qb, pad_tb)
+                    )
+                    own_corner_near = sum(
+                        1
+                        for sg_j, (qa, qb) in enumerate(segments)
+                        if sg_j != s_idx and _segment_intersects_rect(qa, qb, breath_tb)
                     )
                     stat_seg_hits = sum(
                         1
                         for sa, sb in static_segs
-                        if _segment_intersects_rect((float(sa[0]), float(sa[1])), (float(sb[0]), float(sb[1])), tb)
+                        if _segment_intersects_rect((float(sa[0]), float(sa[1])), (float(sb[0]), float(sb[1])), pad_tb)
                     )
+                    grp_border_hits = sum(1 for ga, gb in group_borders if _segment_intersects_rect(ga, gb, tb))
+                    grp_border_near = sum(
+                        1 for ga, gb in group_borders if _segment_intersects_rect(ga, gb, pad_tb)
+                    ) - grp_border_hits
+
+                    lbl_lo, lbl_hi = (tb[0], tb[2]) if is_horiz else (tb[1], tb[3])
+                    lbl_span = lbl_hi - lbl_lo
+                    crowd_pen = 0.0
+                    if slen < lbl_span + 18.0:
+                        crowd_pen += 3.0 * (lbl_span + 18.0 - slen)
+                        if len(segments) > 1 and slen < lbl_span + 6.0:
+                            crowd_pen += 55.0
+                    if lbl_lo - seg_lo < 8.0:
+                        crowd_pen += 6.5 * (8.0 - max(-12.0, lbl_lo - seg_lo))
+                    if seg_hi - lbl_hi < 8.0:
+                        crowd_pen += 6.5 * (8.0 - max(-12.0, seg_hi - lbl_hi))
 
                     base_c = (
                         side_pen
                         + 26.0 * abs(tf - 0.5)
                         - 0.14 * min(slen, 220.0)
                         + (16.0 if is_wrapped else 0.0)
+                        + crowd_pen
+                        + (65.0 + 1.0 * soft_ov if soft_ov > 0.0 else 0.0)
                         + 220.0 * own_seg_hits
+                        + 85.0 * own_corner_near
                         + W_LBL_EDGE * stat_seg_hits
+                        + 1100.0 * grp_border_hits
+                        + 340.0 * max(0, grp_border_near)
                         + (4500.0 + 20.0 * stat_lbl_ov if stat_lbl_ov > 0.5 else 0.0)
                         + (2400.0 + 14.0 * node_ov if node_ov > 0.5 else 0.0)
                     )

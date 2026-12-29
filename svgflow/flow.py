@@ -239,6 +239,7 @@ class Flow(Canvas):
         self._pair_edge_curvatures: dict[tuple[str, str], list[tuple[str, str, float]]] = {}
         self._elbow_records: list[dict[str, Any]] = []
         self._groups: list[dict[str, Any]] = []
+        self._group_bg_cursor: int = 0
         self._group_cursor: int = 0
         self._batch_depth: int = 0
 
@@ -1125,12 +1126,16 @@ class Flow(Canvas):
                 ux, uy = float(np.sin(np.deg2rad(rot))), float(-np.cos(np.deg2rad(rot)))
                 g_px = float(text_size) * float(gap)
                 node_boxes = [self._nodeBBox(nid, 3.0) for nid in self.nodes]
+                soft_node_boxes = [self._nodeBBox(nid, 10.0) for nid in self.nodes]
+                group_borders = self._groupBorderSegments()
                 if self._groups:
                     for g in self._groups:
                         hb = g.get("header_box")
                         if hb is not None:
                             node_boxes.append((hb[0] - 2.0, hb[1] - 2.0, hb[2] + 2.0, hb[3] + 2.0))
-                t_cands = (0.5, 0.34, 0.66, 0.24, 0.76) if seg_len >= 64.0 else (0.5,)
+                            soft_node_boxes.append((hb[0] - 6.0, hb[1] - 6.0, hb[2] + 6.0, hb[3] + 6.0))
+                base_tc = [0.5, 0.34, 0.66, 0.24, 0.76] if seg_len >= 64.0 else ([0.5, 0.32, 0.68] if seg_len >= 40.0 else [0.5])
+                t_cands = tuple(self._segmentWallSplitFracs((float(a1), float(b1)), (float(a2), float(b2)), base_tc))
                 best_sl: tuple[float, float, str, tuple[float, float, float, float]] | None = None
                 best_s_score = float("inf")
                 for tf in t_cands:
@@ -1143,7 +1148,7 @@ class Flow(Canvas):
                             eff_label, lx_s, ly_s, text_size, rotation=rot, anchor="middle",
                             baseline="auto" if b_mode == "text-top" else b_mode, text_style=text_style, latex=latex
                         )
-                        pad_tb = (tb_s[0] - 2.0, tb_s[1] - 1.5, tb_s[2] + 2.0, tb_s[3] + 1.5)
+                        pad_tb = (tb_s[0] - 2.5, tb_s[1] - 2.0, tb_s[2] + 2.5, tb_s[3] + 2.0)
                         sc_s = side_pen + 34.0 * abs(tf - 0.5)
                         for plb in self._static_label_boxes:
                             ov_l = self._boxOverlapArea(pad_tb, plb)
@@ -1153,9 +1158,18 @@ class Flow(Canvas):
                             ov_n = self._boxOverlapArea(pad_tb, nb)
                             if ov_n > 0.0:
                                 sc_s += 2800.0 + 14.0 * ov_n
+                        for snb in soft_node_boxes:
+                            ov_sn = self._boxOverlapArea(tb_s, snb)
+                            if ov_sn > 0.0:
+                                sc_s += 70.0 + 1.2 * ov_sn
                         for qa, qb in prior_segs_snap:
-                            if self._segHitsBox(qa, qb, tb_s):
+                            if self._segHitsBox(qa, qb, pad_tb):
                                 sc_s += 650.0
+                        for ga, gb in group_borders:
+                            if self._segHitsBox(ga, gb, tb_s):
+                                sc_s += 1150.0
+                            elif self._segHitsBox(ga, gb, pad_tb):
+                                sc_s += 360.0
                         if sc_s < best_s_score:
                             best_s_score = sc_s
                             best_sl = (lx_s, ly_s, b_mode, tb_s)
@@ -1193,6 +1207,7 @@ class Flow(Canvas):
                 out_side = 1.0 if offset >= 0 else -1.0
                 extra = float(text_size) * float(gap)
                 node_boxes = [self._nodeBBox(nid, 3.0) for nid in self.nodes]
+                group_borders = self._groupBorderSegments()
                 if self._groups:
                     for g in self._groups:
                         hb = g.get("header_box")
@@ -1227,7 +1242,7 @@ class Flow(Canvas):
                         tb_c = self._flowTextBounds(
                             label, lx_c, ly_c, text_size, rotation=rot_t, anchor="middle", baseline=b_mode, text_style=text_style, latex=latex
                         )
-                        pad_tb = (tb_c[0] - 2.0, tb_c[1] - 1.5, tb_c[2] + 2.0, tb_c[3] + 1.5)
+                        pad_tb = (tb_c[0] - 2.5, tb_c[1] - 2.0, tb_c[2] + 2.5, tb_c[3] + 2.0)
                         sc_c = side_pen + 38.0 * abs(t_param - 0.5)
                         for plb in self._static_label_boxes:
                             ov_l = self._boxOverlapArea(pad_tb, plb)
@@ -1238,8 +1253,13 @@ class Flow(Canvas):
                             if ov_n > 0.0:
                                 sc_c += 2800.0 + 14.0 * ov_n
                         for qa, qb in prior_segs_snap:
-                            if self._segHitsBox(qa, qb, tb_c):
+                            if self._segHitsBox(qa, qb, pad_tb):
                                 sc_c += 650.0
+                        for ga, gb in group_borders:
+                            if self._segHitsBox(ga, gb, tb_c):
+                                sc_c += 1150.0
+                            elif self._segHitsBox(ga, gb, pad_tb):
+                                sc_c += 360.0
                         if sc_c < best_c_score:
                             best_c_score = sc_c
                             best_cl = (lx_c, ly_c, rot_t, b_mode, tb_c)
@@ -2532,6 +2552,67 @@ class Flow(Canvas):
         oh = min(a[3], b[3]) - max(a[1], b[1])
         return (ow * oh) if (ow > 0.0 and oh > 0.0) else 0.0
 
+    def _groupBorderSegments(self) -> list[tuple[Point, Point]]:
+        """Return outer border segments of all active subgraph/swimlane containers for label avoidance."""
+        if not self._groups:
+            return []
+        segs: list[tuple[Point, Point]] = []
+        for g in self._groups:
+            gx0, gy0, gx1, gy1 = (float(v) for v in g["box"])
+            segs.extend((
+                ((gx0, gy0), (gx1, gy0)),
+                ((gx1, gy0), (gx1, gy1)),
+                ((gx0, gy1), (gx1, gy1)),
+                ((gx0, gy0), (gx0, gy1)),
+            ))
+        return segs
+
+    def _segmentWallSplitFracs(
+        self,
+        a: Point,
+        b: Point,
+        base_fracs: Sequence[float],
+    ) -> list[float]:
+        """Augment ``base_fracs`` with clear sub-interval midpoints when group walls cross ``a -> b``."""
+        out = list(base_fracs)
+        if not self._groups:
+            return out
+        ax, ay = float(a[0]), float(a[1])
+        bx, by = float(b[0]), float(b[1])
+        dx, dy = bx - ax, by - ay
+        slen = math.hypot(dx, dy)
+        if slen < 32.0:
+            return out
+        cuts: list[float] = []
+        for (wx0, wy0), (wx1, wy1) in self._groupBorderSegments():
+            ux, uy = float(wx1) - float(wx0), float(wy1) - float(wy0)
+            denom = dx * uy - dy * ux
+            if abs(denom) < 1e-6:
+                continue
+            rx, ry = float(wx0) - ax, float(wy0) - ay
+            t_seg = (rx * uy - ry * ux) / denom
+            u_wall = (rx * dy - ry * dx) / denom
+            if 0.04 < t_seg < 0.96 and -0.02 <= u_wall <= 1.02:
+                cuts.append(t_seg)
+        if not cuts:
+            return out
+        cuts.sort()
+        dedup_cuts = [0.0]
+        for c_val in cuts:
+            if c_val - dedup_cuts[-1] > 0.04:
+                dedup_cuts.append(c_val)
+        if 1.0 - dedup_cuts[-1] > 0.04:
+            dedup_cuts.append(1.0)
+        else:
+            dedup_cuts[-1] = 1.0
+        for t0, t1 in zip(dedup_cuts[:-1], dedup_cuts[1:]):
+            if (t1 - t0) * slen < 18.0:
+                continue
+            tm = min(0.88, max(0.12, 0.5 * (t0 + t1)))
+            if all(abs(tm - et) > 0.025 for et in out):
+                out.append(tm)
+        return out
+
     def _selectBestElbowLabel(
         self,
         points: Sequence[Point],
@@ -2548,7 +2629,7 @@ class Flow(Canvas):
         prior_label_boxes: Sequence[tuple[float, float, float, float]] = (),
         milp_hint: tuple[int, int, float, int, bool] | None = None,
     ) -> tuple[Any, float, float, TextAnchor, str, str, tuple[float, float, float, float]]:
-        """Choose ``(eff_label, lx, ly, anchor, baseline, latex_base, bbox)`` minimizing collisions with labels, nodes, and arrows."""
+        """Choose ``(eff_label, lx, ly, anchor, baseline, latex_base, bbox)`` minimizing collisions with labels, nodes, group walls, and arrows."""
         segments = list(zip(points[:-1], points[1:]))
         seg_lens = [float(math.hypot(b[0] - a[0], b[1] - a[1])) for a, b in segments]
         max_len = max(seg_lens, default=0.0)
@@ -2563,11 +2644,18 @@ class Flow(Canvas):
             cand_indices = [int(label_segment)]
 
         node_boxes = [self._nodeBBox(nid, 3.0) for nid in self.nodes]
+        soft_node_boxes = [self._nodeBBox(nid, 10.5) for nid in self.nodes]
+        group_borders = self._groupBorderSegments()
+        port_boxes = [
+            (float(pt_ep[0]) - 10.0, float(pt_ep[1]) - 10.0, float(pt_ep[0]) + 10.0, float(pt_ep[1]) + 10.0)
+            for pt_ep in (points[0], points[-1])
+        ]
         if self._groups:
             for g in self._groups:
                 hb = g.get("header_box")
                 if hb is not None:
                     node_boxes.append((hb[0] - 2.0, hb[1] - 2.0, hb[2] + 2.0, hb[3] + 2.0))
+                    soft_node_boxes.append((hb[0] - 6.0, hb[1] - 6.0, hb[2] + 6.0, hb[3] + 6.0))
         best_choice: tuple[Any, float, float, TextAnchor, str, str, tuple[float, float, float, float]] | None = None
         best_score = float("inf")
 
@@ -2579,7 +2667,11 @@ class Flow(Canvas):
             next_pt = points[s_idx + 2] if (s_idx + 2) < len(points) else (float(self.nodes[node2]['x']), float(self.nodes[node2]['y']))
 
             label_variants: list[tuple[Any, bool]] = [(label, False)]
-            t_list: list[float] = [0.5, 0.30, 0.70, 0.18, 0.82] if (label_segment == 'longest' and slen >= 72.0) else [0.5]
+            if label_segment == 'longest':
+                base_t = [0.5, 0.30, 0.70, 0.18, 0.82] if slen >= 72.0 else ([0.5, 0.30, 0.70] if slen >= 40.0 else [0.5])
+                t_list = self._segmentWallSplitFracs((ax, ay), (bx, by), base_t)
+            else:
+                t_list = [0.5]
             if is_horiz:
                 comp = self._compactEdgeLabelForSpan(label, max(slen - 6.0, 28.0), text_size, text_style, latex)
                 if comp != label:
@@ -2621,6 +2713,8 @@ class Flow(Canvas):
                             label_variants.append((comp_p, True))
 
             t_fracs = tuple(t_list)
+            seg_lo = min(float(ax), float(bx)) if is_horiz else min(float(ay), float(by))
+            seg_hi = max(float(ax), float(bx)) if is_horiz else max(float(ay), float(by))
 
             for eff_lbl, is_wrapped in label_variants:
                 for tf in t_fracs:
@@ -2642,7 +2736,7 @@ class Flow(Canvas):
                         else:
                             side_specs = [
                                 (px, py - gap, 'middle', 'auto', 'text-top', 0.0),
-                                (px, py + gap, 'middle', 'hanging', 'hanging', 14.0),
+                                (px, py + gap, 'middle', 'hanging', 'hanging', 6.0),
                             ]
                         # If an unbreakable label (e.g. wide inline math) is wider than a short inter-node gap,
                         # also offer a lifted/dropped clearance slot just outside the flanking node tops/bottoms.
@@ -2675,15 +2769,29 @@ class Flow(Canvas):
                         else:
                             side_specs = [
                                 (px + gap, py, 'start', 'middle', 'middle', 0.0),
-                                (px - gap, py, 'end', 'middle', 'middle', 14.0),
+                                (px - gap, py, 'end', 'middle', 'middle', 4.0),
                             ]
 
                     for side_i, (lx, ly, anc, base_svg, base_tex, side_pen) in enumerate(side_specs):
                         tb = self._flowTextBounds(
                             eff_lbl, lx, ly, text_size, anchor=anc, baseline=base_svg, text_style=text_style, latex=latex
                         )
-                        pad_tb = (tb[0] - 2.0, tb[1] - 1.5, tb[2] + 2.0, tb[3] + 1.5)
-                        score = side_pen + 26.0 * abs(tf - 0.5) - 0.16 * min(slen, 240.0) + (18.0 if is_wrapped else 0.0)
+                        pad_tb = (tb[0] - 2.5, tb[1] - 2.0, tb[2] + 2.5, tb[3] + 2.0)
+                        breath_tb = (tb[0] - 8.5, tb[1] - 6.5, tb[2] + 8.5, tb[3] + 6.5)
+                        score = side_pen + 34.0 * abs(tf - 0.5) - 0.16 * min(slen, 240.0) + (18.0 if is_wrapped else 0.0)
+                        lbl_lo, lbl_hi = (tb[0], tb[2]) if is_horiz else (tb[1], tb[3])
+                        lbl_span = lbl_hi - lbl_lo
+                        want_len = lbl_span + 18.0
+                        if slen < want_len:
+                            score += 3.2 * (want_len - slen)
+                            if len(segments) > 1 and slen < lbl_span + 6.0:
+                                score += 65.0
+                        clr_lo = lbl_lo - seg_lo
+                        clr_hi = seg_hi - lbl_hi
+                        if clr_lo < 8.0:
+                            score += 7.5 * (8.0 - max(-12.0, clr_lo))
+                        if clr_hi < 8.0:
+                            score += 7.5 * (8.0 - max(-12.0, clr_hi))
                         if (
                             milp_hint is not None
                             and len(points) == milp_hint[0]
@@ -2701,11 +2809,27 @@ class Flow(Canvas):
                             ov_n = self._boxOverlapArea(pad_tb, nb)
                             if ov_n > 0.0:
                                 score += 2600.0 + 12.0 * ov_n
+                        for snb in soft_node_boxes:
+                            ov_sn = self._boxOverlapArea(tb, snb)
+                            if ov_sn > 0.0:
+                                score += 75.0 + 1.2 * ov_sn
+                        for pbx in port_boxes:
+                            if self._boxOverlapArea(tb, pbx) > 0.0:
+                                score += 45.0
                         for e_i, sg_i, qa, qb in all_edge_segs:
                             if e_i == edge_idx and sg_i == s_idx:
                                 continue
-                            if self._segHitsBox(qa, qb, tb):
+                            if self._segHitsBox(qa, qb, pad_tb):
                                 score += 650.0
+                            elif e_i == edge_idx and self._segHitsBox(qa, qb, breath_tb):
+                                score += 110.0
+                        for ga, gb in group_borders:
+                            if self._segHitsBox(ga, gb, tb):
+                                score += 1150.0
+                            elif self._segHitsBox(ga, gb, pad_tb):
+                                score += 360.0
+                            elif self._segHitsBox(ga, gb, breath_tb):
+                                score += 55.0
                         if score < best_score:
                             best_score = score
                             best_choice = (eff_lbl, lx, ly, anc, base_svg, base_tex, tb)

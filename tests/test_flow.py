@@ -1041,6 +1041,109 @@ class VpscRouterTests(unittest.TestCase):
                 self.assertFalse(Flow._segHitsBox(p0, p1, box))
         ET.fromstring(f.toSvg())
 
+    def test_dag_disjoint_groups_deoverlap_wall_gaps_and_straight_chains(self):
+        nodes_spec = [
+            {"id": "panel", "label": "Panel & Calendar\nFeatures", "shape": "stadium"},
+            {"id": "sbc", "label": "SBC Router\n$ADI, CV^2$", "shape": "diamond", "group": "Forecasting & Regime Routing"},
+            {"id": "prob", "label": "Probabilistic Models\n$f_{i,t+h}(k)$", "group": "Forecasting & Regime Routing"},
+            {"id": "lt", "label": "Lead-Time PMF\n$P(L_i = \\ell)$", "shape": "parallelogram", "group": "Stochastic DDLT Engine"},
+            {"id": "ddlt", "label": "Numba / FFT DDLT\n$D_{i,t}^{L+R}$", "group": "Stochastic DDLT Engine"},
+            {"id": "pol", "label": "Newsvendor & Policy\n$S_{i,t}^*(\\lambda_t^*)$", "shape": "stadium", "group": "Replenishment Control"},
+        ]
+        edges_spec = [
+            ("panel", "sbc", "history"),
+            ("panel", "lt", "ASN / LT"),
+            ("sbc", "prob", "route"),
+            ("prob", "ddlt", "$f_{i,t+h}$"),
+            ("lt", "ddlt", "$P(L_i)$"),
+            ("ddlt", "pol", "$F_{D^{L+R}}$"),
+        ]
+
+        for direction in ("LR", "RL", "TB", "BT"):
+            f = Flow(style=FlowStyle.theme("ocean"), background="white")
+            f.addDag(nodes=nodes_spec, edges=edges_spec, direction=direction)
+            svg = f.toSvg()
+            ET.fromstring(svg)
+
+            # 1) All 3 disjoint groups must be strictly non-overlapping with >= 18 px clearance
+            g_boxes = [g["box"] for g in f.groups.values()]
+            self.assertEqual(len(g_boxes), 3)
+            for i in range(len(g_boxes)):
+                for j in range(i + 1, len(g_boxes)):
+                    ba, bb = g_boxes[i], g_boxes[j]
+                    self.assertEqual(
+                        Flow._boxOverlapArea(ba, bb),
+                        0.0,
+                        msg=f"Disjoint groups {i} and {j} overlap in direction={direction}: {ba} vs {bb}",
+                    )
+                    sep_x = max(0.0, max(ba[0], bb[0]) - min(ba[2], bb[2]))
+                    sep_y = max(0.0, max(ba[1], bb[1]) - min(ba[3], bb[3]))
+                    self.assertGreaterEqual(
+                        max(sep_x, sep_y),
+                        18.0,
+                        msg=f"Insufficient group gap in direction={direction}: sep_x={sep_x:.1f}, sep_y={sep_y:.1f}",
+                    )
+
+            # 2) 1-to-1 / intra-group chains snap to collinear centerlines & straight 2-pt arrows
+            #    (in TB/BT, ddlt->pol crosses a group's top edge where the group title sits, so it
+            #    cleanly detours around header_box instead of striking through the group title text)
+            coord_key = "y" if direction in ("LR", "RL") else "x"
+            self.assertAlmostEqual(f.nodes["sbc"][coord_key], f.nodes["prob"][coord_key], places=2)
+            self.assertAlmostEqual(f.nodes["ddlt"][coord_key], f.nodes["pol"][coord_key], places=2)
+            by_pair = {(r["node1"], r["node2"]): r for r in f._elbow_records}
+            self.assertEqual(len(by_pair[("sbc", "prob")]["points"]), 2)
+            self.assertEqual(len(by_pair[("lt", "ddlt")]["points"]), 2)
+            if direction in ("LR", "RL"):
+                self.assertEqual(len(by_pair[("ddlt", "pol")]["points"]), 2)
+            else:
+                pts_dp = by_pair[("ddlt", "pol")]["points"]
+                for g in f.groups.values():
+                    hb = g.get("header_box")
+                    if hb is not None:
+                        for p0, p1 in zip(pts_dp[:-1], pts_dp[1:]):
+                            self.assertFalse(Flow._segHitsBox(p0, p1, hb))
+
+            # 3) No edge label box crosses any group border line or node box
+            borders = f._groupBorderSegments()
+            for rec in f._elbow_records:
+                tb = rec.get("cached_lbl_tb")
+                self.assertIsNotNone(tb)
+                for ga, gb in borders:
+                    self.assertFalse(
+                        Flow._segHitsBox(ga, gb, tb),
+                        msg=f"Label {rec['params']['label']!r} hit group border {(ga, gb)} in {direction}: {tb}",
+                    )
+
+        # 4) Symmetric 1-to-2 forks preserve midpoint balance rather than snapping off-center
+        f_sym = Flow(style=FlowStyle.theme("slate"), background="white")
+        f_sym.addDag(
+            nodes=["src", "top_b", "bot_b", "snk"],
+            edges=[("src", "top_b"), ("src", "bot_b"), ("top_b", "snk"), ("bot_b", "snk")],
+            direction="LR",
+        )
+        mid_y = 0.5 * (f_sym.nodes["top_b"]["y"] + f_sym.nodes["bot_b"]["y"])
+        self.assertAlmostEqual(f_sym.nodes["src"]["y"], mid_y, delta=1.5)
+        self.assertAlmostEqual(f_sym.nodes["snk"]["y"], mid_y, delta=1.5)
+
+    def test_group_headers_paint_above_all_group_backgrounds_with_translucent_fill(self):
+        # Even if two manual groups overlap geometrically, every group background paints
+        # before every group header so a group fill can never hide another group's title.
+        f = Flow(300, 520, style=FlowStyle.theme("ocean"), background="white")
+        f.addNode("a", 180, 125, label="Upper Node")
+        f.addNode("b", 260, 165, label="Lower Node")
+        f.addGroup(["b"], label="Larger Lower Group", pad=(36, 18, 36, 28))
+        f.addGroup(["a"], label="Smaller Upper Group", pad=16)
+
+        svg = f.toSvg()
+        root = ET.fromstring(svg)
+        self.assertIn('fill-opacity="0.440"', svg)
+        last_bg_pos = max(m.start() for m in __import__("re").finditer(r'class="sf-flow-group"', svg))
+        first_hdr_pos = min(m.start() for m in __import__("re").finditer(r'class="sf-flow-group-header"', svg))
+        first_node_pos = svg.index("Upper Node")
+        self.assertLess(last_bg_pos, first_hdr_pos)
+        self.assertLess(first_hdr_pos, first_node_pos)
+        self.assertIsNotNone(root)
+
 
 if __name__ == "__main__":
     unittest.main()

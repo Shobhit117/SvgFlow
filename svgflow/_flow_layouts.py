@@ -8,6 +8,7 @@ from xml.sax.saxutils import escape as xml_escape
 import numpy as np
 
 from ._palettes import Color, Directed, NodeShape, Number, Point, TextAnchor, TextBaseline, _parse_rgb_stop
+from .vpsc import SeparationConstraint, VpscInfeasibleError, solve_vpsc
 
 if TYPE_CHECKING:
     from .flow import Flow
@@ -787,6 +788,7 @@ def _resolveGroupPalette(
     text_color: Color | None,
     *,
     variant: int = 0,
+    semi_transparent: bool = False,
 ) -> tuple[Color, Color, Color, Color]:
     """Return ``(fill_color, border_color, header_band_fill, title_color)`` harmonized with :attr:`style`."""
     s = self.style
@@ -812,13 +814,19 @@ def _resolveGroupPalette(
             base_c = _parse_rgb_stop(str(self.background)) if self.background else (int(nr * 0.55), int(ng * 0.55), int(nb * 0.55))
         except ValueError:
             base_c = (int(nr * 0.55), int(ng * 0.55), int(nb * 0.55))
-        t_fill = 0.24 if (variant % 2 == 0) else 0.34
+        if semi_transparent:
+            t_fill = 0.42 if (variant % 2 == 0) else 0.56
+        else:
+            t_fill = 0.24 if (variant % 2 == 0) else 0.34
         def_fill = _mix(base_c, (nr, ng, nb), t_fill)
         def_border = _mix((nr, ng, nb), (br, bg, bb), 0.58)
         band_fill = _mix(base_c, (br, bg, bb), 0.26)
     else:
         white = (255, 255, 255)
-        t_fill = 0.08 if (variant % 2 == 0) else 0.13
+        if semi_transparent:
+            t_fill = 0.19 if (variant % 2 == 0) else 0.29
+        else:
+            t_fill = 0.08 if (variant % 2 == 0) else 0.13
         def_fill = _mix(white, (br, bg, bb), t_fill)
         def_border = _mix(white, (br, bg, bb), 0.52)
         band_fill = _mix(white, (br, bg, bb), 0.17)
@@ -834,24 +842,64 @@ def _resolveGroupPalette(
     eff_text = (s.text_color if text_color is None else text_color)
     return eff_fill, eff_border, band_fill, eff_text
 
-def _insertBackgroundGroupMarkup(self, svg_group: str, record: dict[str, Any]) -> None:
-    """Insert ``svg_group`` behind all nodes/edges, ordering outer groups behind nested inner groups."""
+def _insertBackgroundGroupMarkup(
+    self,
+    svg_group: str,
+    record: dict[str, Any],
+    svg_header: str | None = None,
+) -> None:
+    """Insert ``svg_group`` behind all group headers and nodes/edges, and ``svg_header`` above all group backgrounds."""
     area = float(record["area"])
-    ins_idx = self._group_cursor
+    r_members = record.get("members") or frozenset()
+    r_box = record["box"]
+    bg_cursor = getattr(self, "_group_bg_cursor", self._group_cursor)
+    bg_ins = bg_cursor
     for g in self._groups:
-        if float(g["area"]) < area - 1e-3:
-            ins_idx = min(ins_idx, int(g["content_idx"]))
-    self.contents.insert(ins_idx, svg_group)
+        g_members = g.get("members") or frozenset()
+        is_nested_outer = bool(g_members and r_members and g_members.issubset(r_members) and g_members != r_members)
+        is_overlapping_larger = (
+            self._boxOverlapArea(r_box, g["box"]) > 1e-3 and float(g["area"]) < area - 1e-3
+        )
+        if is_nested_outer or is_overlapping_larger:
+            bg_ins = min(bg_ins, int(g["content_idx"]))
+
+    self.contents.insert(bg_ins, svg_group)
+    self._group_bg_cursor = bg_cursor + 1
     self._group_cursor += 1
     for g in self._groups:
-        if int(g["content_idx"]) >= ins_idx:
+        if int(g["content_idx"]) >= bg_ins:
             g["content_idx"] = int(g["content_idx"]) + 1
+        h_idx = g.get("header_content_idx")
+        if h_idx is not None and int(h_idx) >= bg_ins:
+            g["header_content_idx"] = int(h_idx) + 1
     for rec in self._elbow_records:
-        if int(rec["content_start"]) >= ins_idx:
+        if int(rec["content_start"]) >= bg_ins:
             rec["content_start"] = int(rec["content_start"]) + 1
-        if int(rec["content_end"]) >= ins_idx:
+        if int(rec["content_end"]) >= bg_ins:
             rec["content_end"] = int(rec["content_end"]) + 1
-    record["content_idx"] = ins_idx
+    record["content_idx"] = bg_ins
+
+    if svg_header:
+        hdr_ins = self._group_cursor
+        for g in self._groups:
+            h_idx = g.get("header_content_idx")
+            if h_idx is not None and int(g["content_idx"]) > bg_ins:
+                hdr_ins = min(hdr_ins, int(h_idx))
+        self.contents.insert(hdr_ins, svg_header)
+        self._group_cursor += 1
+        for g in self._groups:
+            h_idx = g.get("header_content_idx")
+            if h_idx is not None and int(h_idx) >= hdr_ins:
+                g["header_content_idx"] = int(h_idx) + 1
+        for rec in self._elbow_records:
+            if int(rec["content_start"]) >= hdr_ins:
+                rec["content_start"] = int(rec["content_start"]) + 1
+            if int(rec["content_end"]) >= hdr_ins:
+                rec["content_end"] = int(rec["content_end"]) + 1
+        record["header_content_idx"] = hdr_ins
+    else:
+        record["header_content_idx"] = None
+
     self._groups.append(record)
 
 @staticmethod
@@ -936,13 +984,20 @@ def addGroup(
 
     s = self.style
     eff_tsize = float(round(0.92 * float(s.text_size), 2) if text_size is None else text_size)
+    auto_semi = fill_opacity is None and color is None
     eff_fill, eff_border, band_fill, eff_tcol = self._resolveGroupPalette(
-        color, border, text_color, variant=len(self._groups)
+        color, border, text_color, variant=len(self._groups), semi_transparent=auto_semi
+    )
+    eff_fill_op = (
+        (0.48 if self._isDarkFlowTheme() else 0.44)
+        if auto_semi
+        else fill_opacity
     )
 
     header_h = 0.0
     tw = th = 0.0
-    if label is not None and str(label) != "":
+    has_label = label is not None and str(label) != ""
+    if has_label:
         tw, th = self._measureEdgeLabelSpan(label, eff_tsize, text_style, latex)
         header_h = th + (14.0 if header_band else 10.0)
         if box is None:
@@ -966,7 +1021,8 @@ def addGroup(
         dash_attr = ' stroke-dasharray="6,4"'
     elif isinstance(dashed, str) and dashed.strip():
         dash_attr = f' stroke-dasharray="{xml_escape(dashed.strip())}"'
-    fill_op_attr = f' fill-opacity="{float(fill_opacity):.3f}"' if fill_opacity is not None else ""
+    fill_op_attr = f' fill-opacity="{float(eff_fill_op):.3f}"' if eff_fill_op is not None else ""
+    band_op_attr = f' fill-opacity="{min(1.0, float(eff_fill_op) + 0.16):.3f}"' if eff_fill_op is not None else ""
 
     self.contents.append(
         f'<rect x="{gx0:.2f}" y="{gy0:.2f}" width="{gw:.2f}" height="{gh:.2f}" rx="{rx:.2f}"'
@@ -975,7 +1031,9 @@ def addGroup(
     )
 
     header_box: tuple[float, float, float, float] | None = None
-    if label is not None and str(label) != "":
+    ty = gy0
+    t_base: TextBaseline = "middle"
+    if has_label:
         if header_band and gh > header_h + 4.0:
             bh = min(gh, header_h + 4.0)
             r_top = min(rx, bh)
@@ -988,18 +1046,30 @@ def addGroup(
                 f"L{gx1:.2f} {gy0 + bh:.2f} Z"
             )
             self.contents.append(
-                f'<path d="{band_d}" fill="{band_fill}" stroke="none" opacity="{float(opacity):.3f}"/>'
+                f'<path d="{band_d}" fill="{band_fill}"{band_op_attr} stroke="none" opacity="{float(opacity):.3f}"/>'
             )
             self.contents.append(
                 f'<line x1="{gx0:.2f}" y1="{gy0 + bh:.2f}" x2="{gx1:.2f}" y2="{gy0 + bh:.2f}"'
                 f' stroke="{eff_border}" stroke-width="{max(1.0, 0.75 * float(thickness)):.2f}" opacity="{float(opacity):.3f}"/>'
             )
             ty = gy0 + 0.5 * bh
-            t_base: TextBaseline = "middle"
+            t_base = "middle"
         else:
             ty = gy0 + 7.0 + 0.5 * th
             t_base = "middle"
 
+    self._wrapFlowTooltip(saved_len, tooltip, default_header=label, latex_header=latex, accent_color=eff_border)
+    bg_els = self.contents[saved_len:]
+    del self.contents[saved_len:]
+    svg_bg_frag = (
+        bg_els[0]
+        if len(bg_els) == 1 and bg_els[0].startswith("<g")
+        else '<g class="sf-flow-group">\n' + "\n".join(bg_els) + "\n</g>"
+    )
+
+    svg_hdr_frag: str | None = None
+    if has_label:
+        hdr_saved_len = len(self.contents)
         if header_align == "left":
             tx = gx0 + 12.0
             t_anc: TextAnchor = "start"
@@ -1031,15 +1101,14 @@ def addGroup(
             gy0 + (min(gh, header_h + 4.0) if header_band else (header_h + 2.0)),
         )
         self._static_label_boxes.append(header_box)
-
-    self._wrapFlowTooltip(saved_len, tooltip, default_header=label, latex_header=latex, accent_color=eff_border)
-    emitted_els = self.contents[saved_len:]
-    del self.contents[saved_len:]
-    svg_frag = (
-        emitted_els[0]
-        if len(emitted_els) == 1 and emitted_els[0].startswith("<g")
-        else '<g class="sf-flow-group">\n' + "\n".join(emitted_els) + "\n</g>"
-    )
+        self._wrapFlowTooltip(hdr_saved_len, tooltip, default_header=label, latex_header=latex, accent_color=eff_border)
+        hdr_els = self.contents[hdr_saved_len:]
+        del self.contents[hdr_saved_len:]
+        svg_hdr_frag = (
+            hdr_els[0]
+            if len(hdr_els) == 1 and hdr_els[0].startswith("<g")
+            else '<g class="sf-flow-group-header">\n' + "\n".join(hdr_els) + "\n</g>"
+        )
 
     grp_id = id if id is not None else f"group_{len(self._groups) + 1}"
     while id is None and grp_id in self.groups:
@@ -1055,9 +1124,10 @@ def addGroup(
         "avoid_non_members": bool(avoid_non_members),
         "area": gw * gh,
         "content_idx": 0,
+        "header_content_idx": None,
     }
     self.groups[grp_id] = rec
-    self._insertBackgroundGroupMarkup(svg_frag, rec)
+    self._insertBackgroundGroupMarkup(svg_bg_frag, rec, svg_header=svg_hdr_frag)
     self._recordStaticBounds(*outer_bounds)
     if self._elbow_records and self._batch_depth == 0:
         self._rebuildAllElbows()
@@ -1399,9 +1469,10 @@ def addDag(
     if not ordered_ids:
         return []
 
-    # Normalize optional declarative groups
+    # Normalize optional declarative groups (including transitive nested group references)
     group_specs: list[dict[str, Any]] = []
     node_to_group: dict[str, int] = {}
+    node_groups: dict[str, list[int]] = {}
     for g_lbl, g_members in inline_groups.items():
         group_specs.append({"label": g_lbl, "nodes": list(g_members)})
     if groups is not None:
@@ -1423,9 +1494,36 @@ def addDag(
                     group_specs.append(gd)
                 else:
                     raise ValueError(f"unsupported group spec in addDag: {g_item!r}")
+
+    grp_id_to_idx: dict[str, int] = {}
     for g_idx, gd in enumerate(group_specs):
-        for m_id in gd["nodes"]:
-            node_to_group.setdefault(str(m_id), g_idx)
+        if gd.get("id") is not None:
+            grp_id_to_idx[str(gd["id"])] = g_idx
+
+    grp_real_members: list[list[str]] = []
+    for g_idx in range(len(group_specs)):
+        seen_g: set[int] = set()
+        real_m: list[str] = []
+        seen_m: set[str] = set()
+
+        def _collect_g(gi: int) -> None:
+            if gi in seen_g:
+                return
+            seen_g.add(gi)
+            for item_id in group_specs[gi]["nodes"]:
+                sid = str(item_id)
+                if sid in cfgs_by_id:
+                    if sid not in seen_m:
+                        seen_m.add(sid)
+                        real_m.append(sid)
+                elif sid in grp_id_to_idx:
+                    _collect_g(grp_id_to_idx[sid])
+
+        _collect_g(g_idx)
+        grp_real_members.append(real_m)
+        for m_id in real_m:
+            node_to_group.setdefault(m_id, g_idx)
+            node_groups.setdefault(m_id, []).append(g_idx)
 
     # Phase 1 & 2: Cycle breaking + slack-tightened rank assignment
     rank_map, rev_set = self._assignDagRanks(
@@ -1456,6 +1554,59 @@ def addDag(
         str(c_item["id"]): (w_r, h_r) for c_item, w_r, h_r in fin_nodes
     }
 
+    # Pre-measure exact group padding and header dimensions for layout separation
+    grp_meta: list[dict[str, Any]] = []
+    for g_idx, gd in enumerate(group_specs):
+        g_pad_l, g_pad_t, g_pad_r, g_pad_b = self._unpackGroupPad(gd.get("pad", 18))
+        g_lbl = gd.get("label", gd.get("title"))
+        g_tsize = float(round(0.92 * float(s.text_size), 2) if gd.get("text_size") is None else gd["text_size"])
+        g_tstyle = gd.get("text_style", "bold")
+        g_latex = bool(gd.get("latex", latex))
+        g_hband = bool(gd.get("header_band", False))
+        if g_lbl is not None and str(g_lbl) != "":
+            g_tw, g_th = self._measureEdgeLabelSpan(g_lbl, g_tsize, g_tstyle, g_latex)
+            g_hdr_h = g_th + (14.0 if g_hband else 10.0)
+            g_min_w = g_tw + 24.0
+        else:
+            g_hdr_h = 0.0
+            g_min_w = 0.0
+        g_pad_t_full = g_pad_t + g_hdr_h
+        m_list = grp_real_members[g_idx]
+        if m_list:
+            r_min_g = min(rank_map[m] for m in m_list)
+            r_max_g = max(rank_map[m] for m in m_list)
+            max_mw = max(size_by_id[m][0] for m in m_list)
+        else:
+            r_min_g, r_max_g, max_mw = 0, -1, 0.0
+        extra_w_each = (
+            0.5 * max(0.0, g_min_w - (max_mw + g_pad_l + g_pad_r))
+            if (m_list and ((horiz and r_min_g == r_max_g) or (not horiz and len(m_list) == 1)))
+            else 0.0
+        )
+        if horiz:
+            cross_lo = g_pad_t_full
+            cross_hi = g_pad_b
+            prim_rank_lo = (g_pad_r if rev_dir else g_pad_l) + extra_w_each
+            prim_rank_hi = (g_pad_l if rev_dir else g_pad_r) + extra_w_each
+        else:
+            cross_lo = g_pad_l + extra_w_each
+            cross_hi = g_pad_r + extra_w_each
+            prim_rank_lo = g_pad_b if rev_dir else g_pad_t_full
+            prim_rank_hi = g_pad_t_full if rev_dir else g_pad_b
+        grp_meta.append({
+            "pad_l": g_pad_l,
+            "pad_t_full": g_pad_t_full,
+            "pad_r": g_pad_r,
+            "pad_b": g_pad_b,
+            "min_w": g_min_w,
+            "r_min": r_min_g,
+            "r_max": r_max_g,
+            "cross_lo": cross_lo,
+            "cross_hi": cross_hi,
+            "prim_rank_lo": prim_rank_lo,
+            "prim_rank_hi": prim_rank_hi,
+        })
+
     # Phase 3: Proper layering with virtual dummy corridor vertices for skip-rank edges
     layer_vertices: list[list[str]] = [[] for _ in range(n_layers)]
     decl_idx = {nid: i for i, nid in enumerate(ordered_ids)}
@@ -1480,12 +1631,16 @@ def addDag(
         elbl = ekw.get("label")
         lw, lh = self._measureEdgeLabelSpan(elbl, eff_etsize, None, latex) if elbl is not None else (0.0, 0.0)
         d_span = max(corridor_cross, (lh if horiz else lw) + 18.0)
+        shared_grps = [g for g in node_groups.get(u, ()) if g in node_groups.get(v, ())]
         prev_v = u
         for r_mid in range(ru + 1, rv):
             d_id = f"__dag_dummy_{dummy_seq}"
             dummy_seq += 1
             dummy_cross_span[d_id] = d_span
             decl_idx[d_id] = len(ordered_ids) + dummy_seq
+            if shared_grps:
+                node_groups[d_id] = list(shared_grps)
+                node_to_group[d_id] = shared_grps[0]
             layer_vertices[r_mid].append(d_id)
             proper_down.setdefault(prev_v, []).append(d_id)
             proper_up.setdefault(d_id, []).append(prev_v)
@@ -1565,10 +1720,12 @@ def addDag(
     base_node_gap = float(node_gap) if node_gap is not None else max(26.0, 2.1 * eff_tsize)
     if node_gap is not None and float(node_gap) < 0.0:
         raise ValueError("node_gap must be a non-negative number")
+    group_gap = max(20.0, 1.5 * eff_tsize, 0.75 * base_node_gap)
 
     layer_cross_sizes: list[list[float]] = []
     layer_cross_gaps: list[list[float]] = []
     layer_prim_spans: list[float] = []
+    cross_size_by_v: dict[str, float] = {}
 
     for r_i in range(n_layers):
         v_list = layer_vertices[r_i]
@@ -1577,10 +1734,14 @@ def addDag(
         for v in v_list:
             if v in size_by_id:
                 nw, nh = size_by_id[v]
-                c_sizes.append(nh if horiz else nw)
+                csz = nh if horiz else nw
+                c_sizes.append(csz)
+                cross_size_by_v[v] = csz
                 p_max = max(p_max, nw if horiz else nh)
             else:
-                c_sizes.append(dummy_cross_span[v])
+                csz = dummy_cross_span[v]
+                c_sizes.append(csz)
+                cross_size_by_v[v] = csz
         c_gaps: list[float] = []
         for i_g in range(max(len(v_list) - 1, 0)):
             va, vb = v_list[i_g], v_list[i_g + 1]
@@ -1595,16 +1756,20 @@ def addDag(
                     g_val = max(g_val, (4.6 if horiz else 5.8) * eff_tsize)
                 elif d_cnt == 1:
                     g_val = max(g_val, (3.6 if horiz else 4.6) * eff_tsize)
-            ga, gb = node_to_group.get(va), node_to_group.get(vb)
-            if ga is not None or gb is not None:
-                if ga != gb:
-                    g_val += 46.0 + 1.2 * eff_tsize
+            ga_set = set(node_groups.get(va, ()))
+            gb_set = set(node_groups.get(vb, ()))
+            exited_g = ga_set - gb_set
+            entered_g = gb_set - ga_set
+            if exited_g or entered_g:
+                exit_wall = sum(float(grp_meta[g]["cross_hi"]) for g in exited_g)
+                enter_wall = sum(float(grp_meta[g]["cross_lo"]) for g in entered_g)
+                g_val = max(g_val, exit_wall + group_gap + enter_wall)
             c_gaps.append(g_val)
         layer_cross_sizes.append(c_sizes)
         layer_cross_gaps.append(c_gaps)
         layer_prim_spans.append(p_max)
 
-    # Initialize each layer centered around transverse coordinate 0.0, then refine via isotonic barycenter passes
+    # Initialize each layer centered around transverse coordinate 0.0, then refine via weighted isotonic passes
     cross_pos: dict[str, float] = {}
     for r_i, v_list in enumerate(layer_vertices):
         szs = layer_cross_sizes[r_i]
@@ -1616,7 +1781,16 @@ def addDag(
             if i_v < len(v_list) - 1:
                 cur += szs[i_v] + gps[i_v]
 
-    for it_align in range(10):
+    def _edge_pull_weight(src_v: str, dst_v: str) -> float:
+        """Higher alignment stiffness for intra-group and 1-to-1 chain links."""
+        w_e = 2.4 if (len(proper_down.get(src_v, ())) == 1 and len(proper_up.get(dst_v, ())) == 1) else 1.0
+        ga_v, gb_v = node_to_group.get(src_v), node_to_group.get(dst_v)
+        if ga_v is not None and ga_v == gb_v:
+            w_e += 1.2
+        return w_e
+
+    for it_align in range(12):
+        bidir = it_align >= 10
         rng_l = range(1, n_layers) if (it_align % 2 == 0) else range(n_layers - 2, -1, -1)
         for r_i in rng_l:
             v_list = layer_vertices[r_i]
@@ -1627,12 +1801,25 @@ def addDag(
             for v in v_list:
                 ups = proper_up.get(v, ())
                 downs = proper_down.get(v, ())
-                nbrs = ups if (it_align % 2 == 0 and ups) else (downs if (it_align % 2 == 1 and downs) else (ups + downs))
-                if nbrs:
-                    avg_c = sum(cross_pos[nb] for nb in nbrs) / len(nbrs)
-                    desired.append(0.75 * avg_c + 0.25 * cross_pos[v])
-                    # Dummy corridor vertices pull strongly to stay collinear across skip spans
-                    weights.append(2.5 if v in dummy_cross_span else (1.0 + 0.25 * len(nbrs)))
+                use_up = ups and (bidir or it_align % 2 == 0 or not downs)
+                use_dn = downs and (bidir or it_align % 2 == 1 or not ups)
+                w_sum = 0.0
+                w_tot = 0.0
+                if use_up:
+                    for nb in ups:
+                        we = _edge_pull_weight(nb, v)
+                        w_sum += we * cross_pos[nb]
+                        w_tot += we
+                if use_dn:
+                    for nb in downs:
+                        we = _edge_pull_weight(v, nb)
+                        w_sum += we * cross_pos[nb]
+                        w_tot += we
+                if w_tot > 0.0:
+                    avg_c = w_sum / w_tot
+                    damp = 0.92 if bidir else 0.80
+                    desired.append(damp * avg_c + (1.0 - damp) * cross_pos[v])
+                    weights.append(2.5 if v in dummy_cross_span else (1.0 + 0.25 * (len(ups) + len(downs))))
                 else:
                     desired.append(cross_pos[v])
                     weights.append(0.5)
@@ -1640,15 +1827,39 @@ def addDag(
             for v, c_val in zip(v_list, proj):
                 cross_pos[v] = c_val
 
-    # Inter-layer primary gaps (accounting for labels, fan-out crowding, diamonds, and group boundaries)
+    # Inter-layer primary gaps (accounting for group walls, labels, KaTeX math headroom, diamonds, and fan-out)
     user_lgaps = self._resolveFlowGaps(
         gap if layer_gap is None else layer_gap,
         max(n_layers - 1, 0),
         "layer_gap" if layer_gap is not None else "gap",
     )
     base_lgap = (max(48.0, 3.8 * eff_tsize) if horiz else max(42.0, 3.3 * eff_tsize)) + 0.75 * arrow_len
-    lgaps = [base_lgap] * max(n_layers - 1, 0)
-    cross_counts = [0] * max(n_layers - 1, 0)
+    n_corridors = max(n_layers - 1, 0)
+    clear_lgaps = [base_lgap] * n_corridors
+    cross_counts = [0] * n_corridors
+    wall_hi = [0.0] * n_corridors
+    wall_lo = [0.0] * n_corridors
+
+    for g_idx, g_members in enumerate(grp_real_members):
+        if not g_members:
+            continue
+        gm = grp_meta[g_idx]
+        r_min_g, r_max_g = int(gm["r_min"]), int(gm["r_max"])
+        if 0 <= r_max_g < n_corridors:
+            m_prim = max(
+                (size_by_id[m][0] if horiz else size_by_id[m][1])
+                for m in g_members if rank_map[m] == r_max_g
+            )
+            ov_hi = max(0.0, 0.5 * m_prim + float(gm["prim_rank_hi"]) - 0.5 * layer_prim_spans[r_max_g])
+            wall_hi[r_max_g] = max(wall_hi[r_max_g], ov_hi)
+        if 0 < r_min_g <= n_corridors:
+            rg_in = r_min_g - 1
+            m_prim = max(
+                (size_by_id[m][0] if horiz else size_by_id[m][1])
+                for m in g_members if rank_map[m] == r_min_g
+            )
+            ov_lo = max(0.0, 0.5 * m_prim + float(gm["prim_rank_lo"]) - 0.5 * layer_prim_spans[r_min_g])
+            wall_lo[rg_in] = max(wall_lo[rg_in], ov_lo)
 
     for u_id, v_id, ekw in norm_edges:
         if u_id == v_id or u_id not in rank_map or v_id not in rank_map:
@@ -1662,16 +1873,27 @@ def addDag(
         elbl = ekw.get("label")
         if elbl is not None:
             lw, lh = self._measureEdgeLabelSpan(elbl, eff_etsize, None, latex)
-            need = ((lw + 1.45 * eff_etsize + 0.85 * arrow_len) if horiz else (lh + 1.4 * eff_etsize + 0.7 * arrow_len))
-            per_g = need / (r1 - r0)
+            has_math = bool(latex or ekw.get("latex") or ("$" in str(elbl)) or ("\\(" in str(elbl)))
+            math_pad = 10.0 if has_math else 0.0
+            sha_u = cfgs_by_id[u_id].get("shape") if u_id in cfgs_by_id else None
+            sha_v = cfgs_by_id[v_id].get("shape") if v_id in cfgs_by_id else None
+            has_d_end = (isinstance(sha_u, tuple) and bool(sha_u) and sha_u[0] == "diamond") or (
+                isinstance(sha_v, tuple) and bool(sha_v) and sha_v[0] == "diamond"
+            )
+            tip_pad = 8.0 if has_d_end else 0.0
+            need = (
+                (lw + max(22.0, 1.95 * eff_etsize) + 0.9 * arrow_len + math_pad + tip_pad)
+                if horiz
+                else (lh + max(20.0, 1.8 * eff_etsize) + 0.75 * arrow_len + math_pad + tip_pad)
+            )
+            mid_spans = sum(layer_prim_spans[rm] for rm in range(r0 + 1, r1))
+            per_g = max(0.0, need - mid_spans) / (r1 - r0)
             for rg in range(r0, r1):
-                lgaps[rg] = max(lgaps[rg], per_g)
-        if node_to_group.get(u_id) != node_to_group.get(v_id):
-            for rg in range(r0, r1):
-                lgaps[rg] = max(lgaps[rg], base_lgap + 26.0)
+                clear_lgaps[rg] = max(clear_lgaps[rg], per_g)
 
-    for rg in range(max(n_layers - 1, 0)):
-        lgaps[rg] += min(48.0, 8.0 * max(0, cross_counts[rg] - 2))
+    lgaps: list[float] = []
+    for rg in range(n_corridors):
+        clr = clear_lgaps[rg] + min(48.0, 8.0 * max(0, cross_counts[rg] - 2))
         has_d0 = any(
             isinstance(cfgs_by_id[v].get("shape"), tuple) and cfgs_by_id[v]["shape"][0] == "diamond"
             for v in layer_vertices[rg] if v in cfgs_by_id
@@ -1681,16 +1903,272 @@ def addDag(
             for v in layer_vertices[rg + 1] if v in cfgs_by_id
         )
         if has_d0 and has_d1:
-            lgaps[rg] = max(lgaps[rg], (6.0 if horiz else 4.8) * eff_tsize)
+            clr = max(clr, (6.0 if horiz else 4.8) * eff_tsize)
         elif has_d0 or has_d1:
-            lgaps[rg] = max(lgaps[rg], (5.2 if horiz else 4.0) * eff_tsize)
+            clr = max(clr, (5.2 if horiz else 4.0) * eff_tsize)
+        if wall_hi[rg] > 0.0 and wall_lo[rg] > 0.0:
+            clr = max(clr, group_gap + 16.0)
+        elif wall_hi[rg] > 0.0 or wall_lo[rg] > 0.0:
+            clr = max(clr, base_lgap + 10.0)
+        lgaps.append(wall_hi[rg] + clr + wall_lo[rg])
 
     if user_lgaps is not None:
         lgaps = list(user_lgaps)
 
-    # Shift transverse coordinates to start at pad (+ group header headroom when groups exist)
+    # Provisional primary coordinates for 2D group de-overlap and straight-chain snapping
+    eff_prim_spans_tmp = list(reversed(layer_prim_spans)) if rev_dir else list(layer_prim_spans)
+    eff_lgaps_tmp = list(reversed(lgaps)) if rev_dir else list(lgaps)
+    rel_prim_ordered: list[float] = []
+    p_cur = 0.0
+    for idx_l, sp_l in enumerate(eff_prim_spans_tmp):
+        rel_prim_ordered.append(p_cur + 0.5 * sp_l)
+        if idx_l < len(eff_lgaps_tmp):
+            p_cur += sp_l + eff_lgaps_tmp[idx_l]
+    if rev_dir:
+        rel_prim_ordered.reverse()
+
+    p0_node: dict[str, float] = {}
+    p1_node: dict[str, float] = {}
+    for nid in ordered_ids:
+        pc = rel_prim_ordered[rank_map[nid]]
+        psz = size_by_id[nid][0] if horiz else size_by_id[nid][1]
+        p0_node[nid] = pc - 0.5 * psz
+        p1_node[nid] = pc + 0.5 * psz
+
+    p0_grp: list[float] = [0.0] * len(group_specs)
+    p1_grp: list[float] = [0.0] * len(group_specs)
+    for g_idx, g_members in enumerate(grp_real_members):
+        if not g_members:
+            continue
+        gm = grp_meta[g_idx]
+        gp0 = min(p0_node[m] for m in g_members) - (float(gm["pad_l"]) if horiz else float(gm["pad_t_full"]))
+        gp1 = max(p1_node[m] for m in g_members) + (float(gm["pad_r"]) if horiz else float(gm["pad_b"]))
+        if horiz and gp1 - gp0 < float(gm["min_w"]):
+            ext = 0.5 * (float(gm["min_w"]) - (gp1 - gp0))
+            gp0 -= ext
+            gp1 += ext
+        p0_grp[g_idx], p1_grp[g_idx] = gp0, gp1
+
+    # Global cross-axis VPSC: enforces within-layer node gaps + 2D disjoint group & non-member node clearance
+    all_verts = [v for r_i in range(n_layers) for v in layer_vertices[r_i]]
+    v_to_idx = {v: i for i, v in enumerate(all_verts)}
+    vpsc_desired = [cross_pos[v] for v in all_verts]
+    vpsc_weights = [
+        2.5 if v in dummy_cross_span else (1.0 + 0.25 * (len(proper_up.get(v, ())) + len(proper_down.get(v, ()))))
+        for v in all_verts
+    ]
+    vpsc_cons: list[SeparationConstraint] = []
+    n_base_v = len(all_verts)
+    reach_adj: list[set[int]] = [set() for _ in range(n_base_v)]
+
+    def _can_reach(src_i: int, dst_i: int) -> bool:
+        """Return True if ordering graph already has a directed path ``src_i -> ... -> dst_i``."""
+        if src_i == dst_i:
+            return True
+        stack = [src_i]
+        seen = {src_i}
+        while stack:
+            cur_i = stack.pop()
+            for nxt_i in reach_adj[cur_i]:
+                if nxt_i == dst_i:
+                    return True
+                if nxt_i not in seen:
+                    seen.add(nxt_i)
+                    stack.append(nxt_i)
+        return False
+
+    for r_i, v_list in enumerate(layer_vertices):
+        szs = layer_cross_sizes[r_i]
+        gps = layer_cross_gaps[r_i]
+        for i_g in range(max(len(v_list) - 1, 0)):
+            ia, ib = v_to_idx[v_list[i_g]], v_to_idx[v_list[i_g + 1]]
+            vpsc_cons.append(SeparationConstraint(ia, ib, 0.5 * szs[i_g] + gps[i_g] + 0.5 * szs[i_g + 1]))
+            reach_adj[ia].add(ib)
+
+    if group_specs:
+        c_lo_prov: list[float] = [0.0] * len(group_specs)
+        c_hi_prov: list[float] = [0.0] * len(group_specs)
+        for g_idx, g_members in enumerate(grp_real_members):
+            if not g_members:
+                continue
+            gm = grp_meta[g_idx]
+            clo = min(cross_pos[m] - 0.5 * cross_size_by_v[m] for m in g_members) - float(gm["cross_lo"])
+            chi = max(cross_pos[m] + 0.5 * cross_size_by_v[m] for m in g_members) + float(gm["cross_hi"])
+            if not horiz and chi - clo < float(gm["min_w"]):
+                ext = 0.5 * (float(gm["min_w"]) - (chi - clo))
+                clo -= ext
+                chi += ext
+            c_lo_prov[g_idx], c_hi_prov[g_idx] = clo, chi
+
+        # 1) Disjoint group pairs whose primary-axis intervals overlap
+        for ga in range(len(group_specs)):
+            ma = grp_real_members[ga]
+            if not ma:
+                continue
+            set_a = set(ma)
+            for gb in range(ga + 1, len(group_specs)):
+                mb = grp_real_members[gb]
+                if not mb or not set_a.isdisjoint(mb):
+                    continue
+                if min(p1_grp[ga], p1_grp[gb]) <= max(p0_grp[ga], p0_grp[gb]) - 8.0:
+                    continue
+                mid_a = 0.5 * (c_lo_prov[ga] + c_hi_prov[ga])
+                mid_b = 0.5 * (c_lo_prov[gb] + c_hi_prov[gb])
+                top_g, bot_g = (ga, gb) if mid_a <= mid_b else (gb, ga)
+                top_m, bot_m = grp_real_members[top_g], grp_real_members[bot_g]
+                if any(_can_reach(v_to_idx[bm], v_to_idx[tm]) for bm in bot_m for tm in top_m):
+                    if not any(_can_reach(v_to_idx[tm], v_to_idx[bm]) for tm in top_m for bm in bot_m):
+                        top_g, bot_g = bot_g, top_g
+                        top_m, bot_m = bot_m, top_m
+                    else:
+                        continue
+                sep_idx = len(vpsc_desired)
+                vpsc_desired.append(0.5 * (c_hi_prov[top_g] + c_lo_prov[bot_g]))
+                vpsc_weights.append(1e-5)
+                top_pad = float(grp_meta[top_g]["cross_hi"])
+                bot_pad = float(grp_meta[bot_g]["cross_lo"])
+                if not horiz:
+                    raw_span_top = max(cross_pos[m] + 0.5 * cross_size_by_v[m] for m in top_m) - min(
+                        cross_pos[m] - 0.5 * cross_size_by_v[m] for m in top_m
+                    ) + float(grp_meta[top_g]["pad_l"]) + float(grp_meta[top_g]["pad_r"])
+                    top_pad = max(top_pad, float(grp_meta[top_g]["pad_r"]) + 0.5 * max(0.0, float(grp_meta[top_g]["min_w"]) - raw_span_top))
+                    raw_span_bot = max(cross_pos[m] + 0.5 * cross_size_by_v[m] for m in bot_m) - min(
+                        cross_pos[m] - 0.5 * cross_size_by_v[m] for m in bot_m
+                    ) + float(grp_meta[bot_g]["pad_l"]) + float(grp_meta[bot_g]["pad_r"])
+                    bot_pad = max(bot_pad, float(grp_meta[bot_g]["pad_l"]) + 0.5 * max(0.0, float(grp_meta[bot_g]["min_w"]) - raw_span_bot))
+                for tm in top_m:
+                    vpsc_cons.append(SeparationConstraint(v_to_idx[tm], sep_idx, 0.5 * cross_size_by_v[tm] + top_pad + 0.5 * group_gap))
+                for bm in bot_m:
+                    vpsc_cons.append(SeparationConstraint(sep_idx, v_to_idx[bm], 0.5 * cross_size_by_v[bm] + bot_pad + 0.5 * group_gap))
+                for tm in top_m:
+                    for bm in bot_m:
+                        reach_adj[v_to_idx[tm]].add(v_to_idx[bm])
+
+        # 2) Ungrouped nodes whose primary-axis intervals overlap a group box
+        for g_idx, g_members in enumerate(grp_real_members):
+            if not g_members:
+                continue
+            g_mid = 0.5 * (c_lo_prov[g_idx] + c_hi_prov[g_idx])
+            gm = grp_meta[g_idx]
+            for w_id in ordered_ids:
+                if node_groups.get(w_id):
+                    continue
+                if min(p1_node[w_id], p1_grp[g_idx]) <= max(p0_node[w_id], p0_grp[g_idx]) - 6.0:
+                    continue
+                iw = v_to_idx[w_id]
+                w_above = cross_pos[w_id] <= g_mid
+                if w_above and any(_can_reach(v_to_idx[m], iw) for m in g_members):
+                    if not any(_can_reach(iw, v_to_idx[m]) for m in g_members):
+                        w_above = False
+                    else:
+                        continue
+                elif not w_above and any(_can_reach(iw, v_to_idx[m]) for m in g_members):
+                    if not any(_can_reach(v_to_idx[m], iw) for m in g_members):
+                        w_above = True
+                    else:
+                        continue
+                if w_above:
+                    for m in g_members:
+                        im = v_to_idx[m]
+                        vpsc_cons.append(
+                            SeparationConstraint(iw, im, 0.5 * cross_size_by_v[w_id] + group_gap + float(gm["cross_lo"]) + 0.5 * cross_size_by_v[m])
+                        )
+                        reach_adj[iw].add(im)
+                else:
+                    for m in g_members:
+                        im = v_to_idx[m]
+                        vpsc_cons.append(
+                            SeparationConstraint(im, iw, 0.5 * cross_size_by_v[m] + float(gm["cross_hi"]) + group_gap + 0.5 * cross_size_by_v[w_id])
+                        )
+                        reach_adj[im].add(iw)
+
+    if vpsc_cons:
+        try:
+            v_res = solve_vpsc(vpsc_desired, vpsc_weights, vpsc_cons)
+            for v in all_verts:
+                cross_pos[v] = float(v_res.positions[v_to_idx[v]])
+        except VpscInfeasibleError:
+            pass
+
+    # Straight-chain & near-collinear centerline snapping pass (eliminating micro-jogs on 1-to-1 / intra-group chains)
+    def _is_symmetrically_balanced(vid: str, nbrs_list: Sequence[str]) -> bool:
+        """Return True if multi-branch vertex ``vid`` sits symmetrically near the midpoint of ``nbrs_list``."""
+        if len(nbrs_list) < 2:
+            return False
+        cs = [cross_pos[nb] for nb in nbrs_list if nb in cross_pos]
+        if len(cs) < 2:
+            return False
+        lo_c, hi_c = min(cs), max(cs)
+        if not (lo_c + 2.0 < cross_pos[vid] < hi_c - 2.0):
+            return False
+        return abs(cross_pos[vid] - 0.5 * (lo_c + hi_c)) <= 0.28 * (hi_c - lo_c)
+
+    snap_cands: list[tuple[int, float, str, str]] = []
+    seen_snap_pairs: set[tuple[str, str]] = set()
+    for orig_u, orig_v, _ in norm_edges:
+        if orig_u == orig_v or orig_u not in cfgs_by_id or orig_v not in cfgs_by_id:
+            continue
+        ru, rv = rank_map[orig_u], rank_map[orig_v]
+        if abs(ru - rv) != 1:
+            continue
+        u_l, v_r = (orig_u, orig_v) if ru < rv else (orig_v, orig_u)
+        if (u_l, v_r) in seen_snap_pairs:
+            continue
+        seen_snap_pairs.add((u_l, v_r))
+        dy_uv = abs(cross_pos[u_l] - cross_pos[v_r])
+        out_u = proper_down.get(u_l, ())
+        in_v = proper_up.get(v_r, ())
+        same_g = node_to_group.get(u_l) is not None and node_to_group.get(u_l) == node_to_group.get(v_r)
+        is_1to1 = len(out_u) == 1 and len(in_v) == 1
+        if is_1to1:
+            if dy_uv <= max(64.0, 4.8 * eff_tsize):
+                snap_cands.append((0 if same_g else 1, dy_uv, u_l, v_r))
+        elif len(out_u) == 1 or len(in_v) == 1:
+            if _is_symmetrically_balanced(u_l, out_u) or _is_symmetrically_balanced(v_r, in_v):
+                continue
+            thresh = max(40.0, 3.0 * eff_tsize) if same_g else max(28.0, 2.1 * eff_tsize)
+            if dy_uv <= thresh:
+                snap_cands.append((2 if same_g else 3, dy_uv, u_l, v_r))
+
+    if snap_cands:
+        snap_cands.sort(key=lambda item: (item[0], item[1]))
+        snap_desired = list(vpsc_desired)
+        for v in all_verts:
+            snap_desired[v_to_idx[v]] = cross_pos[v]
+        active_cons = list(vpsc_cons)
+        snapped_out: set[str] = set()
+        snapped_in: set[str] = set()
+        for _, dy_orig, u_l, v_r in snap_cands:
+            if u_l in snapped_out or v_r in snapped_in:
+                continue
+            iu, iv = v_to_idx[u_l], v_to_idx[v_r]
+            cur_dy = abs(cross_pos[u_l] - cross_pos[v_r])
+            if cur_dy <= 1e-4:
+                snapped_out.add(u_l)
+                snapped_in.add(v_r)
+                active_cons.append(SeparationConstraint(iu, iv, 0.0, True))
+                continue
+            trial_cons = [*active_cons, SeparationConstraint(iu, iv, 0.0, True)]
+            try:
+                s_res = solve_vpsc(snap_desired, vpsc_weights, trial_cons)
+            except VpscInfeasibleError:
+                continue
+            max_collateral = max(
+                (
+                    abs(float(s_res.positions[v_to_idx[nid]]) - cross_pos[nid])
+                    for nid in ordered_ids if nid not in (u_l, v_r)
+                ),
+                default=0.0,
+            )
+            if max_collateral <= max(38.0, 0.85 * max(dy_orig, cur_dy) + 12.0):
+                active_cons = trial_cons
+                snapped_out.add(u_l)
+                snapped_in.add(v_r)
+                for v in all_verts:
+                    cross_pos[v] = float(s_res.positions[v_to_idx[v]])
+
+    # Shift transverse and primary coordinates using exact node + group outer envelopes
     p = float(pad)
-    grp_margin = (26.0 + 1.2 * eff_tsize) if group_specs else 0.0
     min_cross = min(
         (cross_pos[nid] - 0.5 * (size_by_id[nid][1] if horiz else size_by_id[nid][0]) for nid in ordered_ids),
         default=0.0,
@@ -1699,8 +2177,26 @@ def addDag(
         (cross_pos[nid] + 0.5 * (size_by_id[nid][1] if horiz else size_by_id[nid][0]) for nid in ordered_ids),
         default=80.0,
     )
-    cross_span_total = (max_cross - min_cross) + 2.0 * (p + grp_margin)
-    prim_span_total = sum(layer_prim_spans) + sum(lgaps) + 2.0 * (p + grp_margin)
+    prim_extra_lo = 0.0
+    prim_extra_hi = 0.0
+    rel_total_prim = sum(eff_prim_spans_tmp) + sum(eff_lgaps_tmp)
+    for g_idx, g_members in enumerate(grp_real_members):
+        if not g_members:
+            continue
+        gm = grp_meta[g_idx]
+        g_clo = min(cross_pos[m] - 0.5 * cross_size_by_v[m] for m in g_members) - float(gm["cross_lo"])
+        g_chi = max(cross_pos[m] + 0.5 * cross_size_by_v[m] for m in g_members) + float(gm["cross_hi"])
+        if not horiz and g_chi - g_clo < float(gm["min_w"]):
+            ext = 0.5 * (float(gm["min_w"]) - (g_chi - g_clo))
+            g_clo -= ext
+            g_chi += ext
+        min_cross = min(min_cross, g_clo)
+        max_cross = max(max_cross, g_chi)
+        prim_extra_lo = max(prim_extra_lo, -p0_grp[g_idx])
+        prim_extra_hi = max(prim_extra_hi, p1_grp[g_idx] - rel_total_prim)
+
+    cross_span_total = (max_cross - min_cross) + 2.0 * p
+    prim_span_total = rel_total_prim + prim_extra_lo + prim_extra_hi + 2.0 * p
 
     req_w = prim_span_total if horiz else cross_span_total
     req_h = cross_span_total if horiz else prim_span_total
@@ -1718,8 +2214,8 @@ def addDag(
     eff_prim_spans = list(reversed(layer_prim_spans)) if rev_dir else layer_prim_spans
     eff_lgaps = list(reversed(lgaps)) if rev_dir else lgaps
 
-    prim_lo = p + grp_margin
-    prim_hi = (float(self.width) if horiz else float(self.height)) - (p + grp_margin)
+    prim_lo = p + prim_extra_lo
+    prim_hi = (float(self.width) if horiz else float(self.height)) - (p + prim_extra_hi)
     max_cap_span = sum(eff_prim_spans) + sum(eff_lgaps)
     if prim_hi - prim_lo > max_cap_span + 1.0:
         mid_p = 0.5 * (prim_lo + prim_hi)
@@ -1744,7 +2240,7 @@ def addDag(
                 self._emitNodeFromDict(cfgs_by_id[nid], nx, ny)
 
         for gd in group_specs:
-            g_nodes = [m for m in gd["nodes"] if m in self.nodes]
+            g_nodes = [m for m in gd["nodes"] if m in self.nodes or m in self.groups]
             if not g_nodes:
                 continue
             g_kw = {

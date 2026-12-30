@@ -274,16 +274,24 @@ $$\sum_{p \in P_e} x_{ep} = 1 \quad \forall e \in E, \qquad \sum_{\ell \in L_{ep
 ### 4.4 Hard Linear Constraints (Zero Big-$M$s)
 
 #### (1) Port-Face & Corridor Track Capacities
-To guarantee that the discrete MILP solution admits a collision-free continuous VPSC refinement, every shared node face and inter-obstacle corridor $r \in \mathcal{R}$ enforces an explicit linear packing bound:
+Every shared node face and bounded two-walled inter-obstacle corridor cross-section $r \in \mathcal{R}$ enforces an explicit linear resource packing bound:
 
 $$\sum_{e \in E} \sum_{p \in P_e} a_{ep,r}\, x_{ep} \;\le\; C_r \qquad \forall r \in \mathcal{R}_{\text{faces}} \cup \mathcal{R}_{\text{corridors}}$$
 
-where $a_{ep,r} \in \{0, 1\}$ indicates whether candidate $(e, p)$ occupies resource $r$, face slot capacity is $C_{v,s} = \lfloor L_{\text{flat}}(v, s) / \delta_{\text{slot}} \rfloor + 1$, and corridor track capacity between obstacle walls $[w_1, w_2]$ is $C_c = \lfloor \max(0,\, w_2 - w_1 - 2\delta_{\text{wall}}) / \delta_{\text{sep}} \rfloor + 1$. (When an edge places an inline label inside corridor $c$, $y_{e,p,\ell}$ additionally consumes $\lceil W_{\text{lbl}} / \delta_{\text{sep}} \rceil$ track units on $c$.)
+where $a_{ep,r} \in \mathbb{Z}_{\ge 0}$ counts parallel segment traversals of candidate $(e, p)$ across resource $r$, face slot capacity is $C_{v,s} = \lfloor L_{\text{flat}}(v, s) / \delta_{\text{slot}} \rfloor + 1$, and corridor track capacity between obstacle walls $[w_1, w_2]$ of width $W_c = w_2 - w_1$ is:
 
-#### (2) Opposing-Face Straight-Chord Compatibility
-Two straight 2-point candidates $(e_1, p_1)$ and $(e_2, p_2)$ sharing a node face $(v, s)$ can both remain straight after VPSC slot separation **if and only if** their target transverse intervals admit at least $\delta_{\text{slot}}$ separation in the same vertical/horizontal order. Any pair violating order or span compatibility receives a hard incompatibility cut:
+$$C_c = \begin{cases} 0 & \text{if } W_c < 2\delta_{\text{wall}} \\ \left\lfloor \dfrac{W_c - 2\delta_{\text{wall}}}{\delta_{\text{sep}}} \right\rfloor + 1 & \text{if } W_c \ge 2\delta_{\text{wall}} \end{cases}$$
 
-$$x_{e_1, p_1} + x_{e_2, p_2} \le 1$$
+When parallel routes place side-attached labels of transverse extent $\Delta_{\text{lbl}}(\ell)$ inside corridor $c$ at the same cross-section, a coupled continuous-width packing constraint reserves the required label clearance so tracks and labels fit simultaneously without VPSC separation collapse:
+
+$$\sum_{e,p} a_{ep,c}\, x_{ep} \;+\; \sum_{(e,p,\ell) \in L_c} \frac{\max\bigl(0,\, \Delta_{\text{lbl}}(\ell) + 2.5 - \delta_{\text{sep}}\bigr)}{\delta_{\text{sep}}}\, y_{e,p,\ell} \;\le\; \frac{W_c - 2\delta_{\text{wall}}}{\delta_{\text{sep}}} + 1$$
+
+#### (2) Opposing-Face Straight-Chord Joint Compatibility
+Pairwise compatibility does not suffice for joint 1D straight-chord feasibility on a shared face $(v, s)$. Sorting straight-chord candidates in topological slot order with obstacle-clipped transverse intervals $[\ell_i, u_i]$, the MILP enforces pairwise order/span cuts ($x_a + x_b \le 1$ when $u_b - \ell_a < \delta_{\text{slot}}$), non-dominated **1D window-packing cuts** across all interval windows $[L, U]$:
+
+$$\sum_{i \,:\, [\ell_i, u_i] \subseteq [L, U]} x_i \;\le\; \left\lfloor \frac{U - L}{\delta_{\text{slot}}} \right\rfloor + 1$$
+
+lifted ordered-span chain cuts when intermediate chords have wider bounds than $[\ell_a, u_b]$, and boundary-push cuts against preceding/succeeding non-straight edges sharing $(v, s)$.
 
 #### (3) Conflict Cliques for Label-Label & Label-Route Non-Overlap
 Two label boxes $R_{e,p,\ell}$ and $R_{f,q,m}$ ($e \neq f$) conflict if $\operatorname{area}(R_{e,p,\ell} \cap R_{f,q,m}) > 0$; a label box $R_{e,p,\ell}$ and non-owning route $(f, q)$ ($f \neq e$) conflict if route $(f, q)$ pierces $R_{e,p,\ell}$.
@@ -292,7 +300,7 @@ Two label boxes $R_{e,p,\ell}$ and $R_{f,q,m}$ ($e \neq f$) conflict if $\operat
 
 $$\sum_{(e,p,\ell) \in Q_{\text{lbl}}} y_{e,p,\ell} \;+\; \sum_{(f,q) \in Q_{\text{rt}}} x_{f,q} \;\le\; 1 \qquad \forall Q \in \mathcal{Q}$$
 
-### 4.5 Topological Crossings & Segment-Aggregated Linearization
+### 4.5 Topological Crossings & Two-Sided RLT Biclique Linearization
 
 #### Subtle Trap: Raw Polyline Intersections Miss Shared-Corridor Crossings
 Before VPSC nudging, two candidates $(e, p)$ and $(f, q)$ traversing the same Hanan corridor share a **collinear** centerline segment $[t_{\text{lo}}, t_{\text{hi}}]$, so a naive perpendicular intersection check reports $0$ crossings!
@@ -308,39 +316,44 @@ $$\operatorname{pref}(t_{\text{lo}}) \neq 0, \qquad \operatorname{pref}(t_{\text
 
 For example, if $p$ enters a vertical corridor from top-left and exits bottom-right while $q$ enters from bottom-left and exits top-right (or an `S`-jog is strictly enclosed inside a wider same-handed `S`-jog), $\operatorname{pref}(t_{\text{lo}}) = -\operatorname{pref}(t_{\text{hi}}) \neq 0$ correctly detects the unavoidable crossing.
 
-#### Segment-Aggregated Crossing Variables (Preventing $O(|E|^2 K^2)$ Blowup)
-Creating auxiliary crossing variables $z_{ep, fq}$ for every crossing candidate pair still scales as $O(|E|^2 K^2)$. Because many candidates of edge $e$ traverse the same orthogonal Hanan grid segment $s$, we aggregate perpendicular crossings by **edge-segment usage**:
+#### Disjoint Level-Set Biclique (RLT) Linearization (Preventing $O(|E|^2 K^2)$ Blowup)
+For each edge pair $e_1 < e_2$ with overlapping candidate bounding envelopes, let $M \in \mathbb{Z}_{\ge 0}^{|P_{e_1}| \times |P_{e_2}|}$ denote the unified integer crossing matrix summing perpendicular intersections, topological shared-corridor inversions, and shared-face port-stub inversions. Writing $M = \sum_{\ell=1}^{M_{\max}} B^{(\ell)}$ where $B_{p,q}^{(\ell)} = \mathbb{I}[M_{p,q} \ge \ell] \in \{0, 1\}$, `decompose_crossing_bicliques` partitions the `1`-entries of each level matrix $B^{(\ell)}$ into a minimum-cardinality set of **pairwise-disjoint combinatorial rectangles (bicliques)** $\{(A_t, C_t)\}_{t=1}^{r_\ell}$:
 
-$$u_{e, s} = \sum_{p \in P_e \,:\, s \in \Gamma_{ep}} x_{ep} \in [0, 1]$$
+$$\bigcup_{t=1}^{r_\ell} (A_t \times C_t) = \bigl\{(p, q) : M_{p,q} \ge \ell\bigr\}, \qquad (A_s \times C_s) \cap (A_t \times C_t) = \emptyset \quad (s \neq t)$$
 
-(which is automatically binary whenever each candidate path is simple). For each perpendicular intersecting Hanan segment pair $(s_H, s_V)$ and edge pair $e < f$ where both $u_{e, s_H}$ and $u_{f, s_V}$ are non-empty, introduce one continuous variable $z_{e,f,s_H,s_V} \ge 0$:
+Because $\sum_{p \in P_{e_1}} x_{e_1,p} = 1$ and $\sum_{q \in P_{e_2}} x_{e_2,q} = 1$ (SOS1 multiple-choice constraints), both $\sum_{p \in A_t} x_{e_1,p} \in [0, 1]$ and $\sum_{q \in C_t} x_{e_2,q} \in [0, 1]$. Each disjoint rectangle $(A_t, C_t)$ requires **one** continuous variable $z_t \ge 0$:
 
-$$z_{e,f,s_H,s_V} \;\ge\; u_{e, s_H} + u_{f, s_V} - 1$$
+$$z_t \;\ge\; \sum_{p \in A_t} x_{e_1, p} + \sum_{q \in C_t} x_{e_2, q} - 1$$
 
-Only shared-corridor topological inversions $\kappa_{ep, fq}^{\text{topo}} > 0$ require direct path-pair indicators $z_{ep, fq}^{\text{topo}} \ge x_{ep} + x_{fq} - 1$ ($z_{ep, fq}^{\text{topo}} \ge 0$), typically reducing auxiliary crossing rows by $5\text{–}10\times$.
+This eliminates Hanan segment-subdivision bookkeeping, reproduces the exact crossing count $M_{p^*,q^*}$ without double-counting, shrinks auxiliary crossing rows below $\min(|P_{e_1}|, |P_{e_2}|)$ per crossing edge pair, and provides an **RLT-strengthened LP relaxation** whenever either or both edges fractionally split flow across topologically similar detour variants.
 
-### 4.6 Objective Function & Design Trade-Offs
+### 4.6 Objective Function & Convex Face-Crowding Staircase
 
-With hard validity enforced by constraints (1)–(3), the single-solve MILP minimizes a calibrated aesthetic objective:
+With hard validity enforced by constraints (1)–(3) (and multi-choice conflict cliques lifted across same-edge SOS1 label sets), the single-solve MILP minimizes a calibrated aesthetic objective:
 
 $$\begin{aligned}
-\min_{x, y, z} \quad & W_{\text{cross}} \left( \sum z_{e,f,s_H,s_V} + \sum \kappa_{ep,fq}^{\text{topo}}\, z_{ep,fq}^{\text{topo}} \right) \\
-& + \sum_{e \in E} \sum_{p \in P_e} \Bigl( W_{\text{bend}} B_{ep} + W_{\text{len}} L_{ep} + W_{\text{center}} D_{ep} \Bigr) x_{ep} \\
-& + W_{\text{lbl}} \sum_{e \in E_{\text{lbl}}} \sum_{p \in P_e} \sum_{\ell \in L_{ep}} A_{e,p,\ell}\, y_{e,p,\ell}
+\min_{x, y, z, \tau} \quad & W_{\text{cross}} \sum_{t} z_t \;+\; \sum_{e \in E} \sum_{p \in P_e} \Bigl( W_{\text{bend}} B_{ep} + W_{\text{len}} L_{ep} + W_{\text{center}} D_{ep}^{\text{str}} \Bigr) x_{ep} \\
+& + W_{\text{center}}\,\delta_{\text{slot}} \sum_{f \in \mathcal{R}_{\text{faces}}} \sum_{j \ge 1} \tau_{f, 2j-1} \;+\; \sum_{e \in E_{\text{lbl}}} \sum_{p \in P_e} \sum_{\ell \in L_{ep}} c_{e,p,\ell}^{\text{lbl}}\, y_{e,p,\ell}
 \end{aligned}$$
 
-where $A_{e,p,\ell} \ge 0$ measures label anchor displacement from the preferred segment midpoint.
+where continuous threshold variables $\tau_{f, 2j-1} \ge \max(0,\, n_f - (2j - 1))$ exploit the exact discrete-convex identity $\lfloor n_f^2 / 4 \rfloor \equiv \sum_{j \ge 1} \max(0,\, n_f - (2j - 1))$ to price post-VPSC multi-slot off-center port displacement across bent routes sharing face $f$ with **zero** extra binary variables.
 
 **Why calibrated single-solve weights beat strict multi-stage lexicographic solves & column generation**:
-1. *No perimeter-lap artifacts*: Strict lexicographic priority ($W_{\text{cross}} / W_{\text{len}} = \infty$) forces an arrow to take a 6-bend, $900\text{ px}$ lap around the entire outer boundary of a diagram just to save one clean perpendicular crossing. Finite calibrated ratios (e.g., $1\text{ crossing} \approx 3.5\text{ bends} \approx 450\text{ px}$) produce natural human-like trade-offs in a **single** HiGHS call without $4\times$ cold-start overhead or dense stage-2 objective cuts ($\sum z \le C^*$) that degrade MIP presolve.
-2. *No column generation / branch-and-price needed*: Because pairwise crossings couple columns *quadratically*, pricing new routes is not an additive dual-weighted shortest-path problem, and `scipy.optimize.milp` exposes no lazy-cut callback API. A small, topologically diverse pool ($K = 8\text{–}12$) solved once in sparse CSR/CSC form captures the discrete optimum cleanly.
+1. *No perimeter-lap artifacts*: Strict lexicographic priority ($W_{\text{cross}} / W_{\text{len}} = \infty$) forces an arrow to take a 6-bend, $900\text{ px}$ lap around the entire outer boundary of a diagram just to save one clean perpendicular crossing. Finite calibrated ratios (e.g., $1\text{ crossing} \approx 4.4\text{ bends} \approx 660\text{ px}$) produce natural human-like trade-offs in a **single** HiGHS call without $4\times$ cold-start overhead or dense stage-2 objective cuts ($\sum z \le C^*$) that degrade MIP presolve.
+2. *No column generation / branch-and-price needed*: Because pairwise crossings couple columns *quadratically*, pricing new routes is not an additive dual-weighted shortest-path problem, and `scipy.optimize.milp` exposes no lazy-cut callback API. A small, topologically diverse pool ($K = 10\text{–}12$) solved once in sparse CSC form captures the discrete optimum cleanly.
 
-### 4.7 Continuous VPSC Handoff, Solver Status & Independent Validation
+### 4.7 Logic-Based Benders VPSC Interface, Post-VPSC Label IP & Optimality Scope
 
-Once HiGHS returns an integer solution $(x^*, y^*)$:
-1. **1D VPSC Continuous Refinement**: Selected routes and port faces pass through `svgflow.vpsc` (`_flow_vpsc.py`) to compute exact corner-safe port coordinates, snap aligned opposing faces into straight lines, and nudge parallel corridor tracks apart.
-2. **Feasibility Feedback & Explicit Diagnostics**: Because constraint (1) enforces exact face and corridor capacities, VPSC is almost always feasible on the first pass. If a coupled multi-corridor constraint graph ever raises `VpscInfeasibleError`, the backend can either add one no-good cut $\sum_{e \in E} x_{e, p^*(e)} \le |E| - 1$ and re-solve (within `time_limit`) or surface an explicit solver status (`"optimal"`, `"feasible_time_limit"`, `"infeasible_candidates"`, `"refinement_failed"`) before any configured fallback to `solver="fast"`.
-3. **Solver-Agnostic Geometric Validation (`svgflow.flow_validator`)**: Every finalized diagram (or standalone prototype `FlowGeometrySnapshot`) is audited by [flow\_validator.py](../svgflow/flow_validator.py) using exact convex signed distance functions across all 6 node shapes (`rectangle`, `stadium`, `circle`, `ellipse`, `diamond`, `parallelogram`):
+Once HiGHS returns an integer master solution $(x^*, y^*)$ (using a 4-tier strict-to-elastic feasibility ladder so over-constrained manual layouts degrade gracefully rather than failing):
+1. **Label-Aware 1D VPSC Continuous Refinement**: Selected routes, opposing-face straight chords, and side-attached corridor label reservations (`_vpsc_label_spec`) pass through `svgflow.vpsc` (`_flow_vpsc.py`) to solve exact corner-safe port coordinates and parallel corridor track coordinates.
+2. **Bellman–Ford IIS Certificates & Local Logic-Based Benders Cuts**: Because a 1D VPSC feasibility system is a difference-constraint network $t_v - t_u \ge d_{uv}$ with box bounds, any infeasibility at full separation (`scale = 1.0`) produces an exact **Irreducible Inconsistent Subsystem (IIS)** (`VpscInfeasibleError.iis_constraints`, `iis_lower`, `iis_upper`)—either a positive-weight directed cycle or an overflowing lower-to-upper bound chain extracted via Bellman–Ford predecessors in `vpsc.py`. Tracing the IIS arcs back to the $2\text{–}5$ offending route and label binaries $(S_x, S_y)$ yields a sparse local **logic-based Benders feasibility cut**:
+   $$\sum_{(e,p) \in S_x} x_{ep} + \sum_{(e,p,\ell) \in S_y} y_{e,p,\ell} \;\le\; |S_x| + |S_y| - 1$$
+   allowing label-only re-anchoring whenever a corridor label triggered the conflict without discarding the entire global routing.
+3. **Exact Post-VPSC Label Polishing IP**: Once VPSC finalizes continuous arrow coordinates, route variables $x^*$ are fixed; a sub-millisecond pure independent-set polishing pass (`0.02 ms` certified fast-path when per-edge argmins are disjoint, HiGHS clique-IP otherwise) binds exact collision-free label placements directly onto the post-VPSC geometry, eliminating pre- vs. post-nudging label drift.
+4. **Explicit Three-Level Optimality Taxonomy & Geometric Validation (`svgflow.flow_validator`)**:
+   - *Master MILP*: Globally optimal discrete port, route, and label selection **within the generated candidate pool $P_e, L_{ep}$** (up to `mip_rel_gap`) under pre-refinement surrogate lengths and exact face/corridor packing bounds.
+   - *1D VPSC + Post-VPSC Label IP*: Unique global quadratic optimum for continuous coordinates under the induced topological ordering, followed by exact post-nudging label assignment.
+   - *Complete Fixed-Node Diagram*: Not an unrestricted continuous 2D geometric global optimum over $\mathbb{R}^{2N}$, and when user-fixed node coordinates physically preclude zero overlap, elastic fallback tiers minimize weighted overlap violations rather than raising infeasibility. Every finalized diagram is audited independently by [flow\_validator.py](../svgflow/flow_validator.py) across all 6 convex node shapes:
 
 ```python
 from svgflow import Flow, FlowStyle
@@ -365,23 +378,23 @@ print(summarize_scoreboard([report]))
 
 | Criterion | Legacy `Flow` Heuristics | Default: VPSC + Hanan (`_flow_vpsc.py`) | Paradigm B: TSM Min-Cost Flow (Tamassia / ELK) | Optional: Hybrid Path-MILP + VPSC (HiGHS) |
 | :--- | :--- | :--- | :--- | :--- |
-| **Hard zero-overlap guarantee** | No (soft penalty weights) | **Yes** along nudged corridors & faces | **Yes** (auto-expands grid coordinates) | **Yes** globally (ports + corridors + 2D labels) |
-| **Joint route + label selection** | No (labels placed post-hoc) | No (labels placed post-hoc) | Via dummy nodes in layered DAGs | **Yes** (linked $x_{ep}, y_{e,p,\ell}$ + conflict cliques) |
-| **Order independence** | Only inside `with flow.batch()` | Within batch / layout passes | **Yes** (global network flow) | **Yes** (joint global MILP optimum) |
-| **Works with manual `addNode(x, y)`** | **Yes** | **Yes** | Partial (compaction moves node coords) | **Yes** (fixed or bounded node coordinates) |
-| **Typical runtime ($30$ nodes, $45$ edges)** | $\sim 2\text{ ms}$ | $\sim 3\text{–}8\text{ ms}$ | $\sim 5\text{–}15\text{ ms}$ | $\sim 25\text{–}250\text{ ms}$ (candidate pool + HiGHS) |
+| **Non-overlap guarantee** | No (soft penalty weights) | **Hard** along nudged 1D corridors & faces | **Hard** (auto-expands grid coordinates) | **Hard** over candidate pool (elastic fallback if layout is over-constrained) |
+| **Joint route + label selection** | No (labels placed post-hoc) | No (labels placed post-hoc) | Via dummy nodes in layered DAGs | **Yes** (linked $x_{ep}, y_{e,p,\ell}$ + mixed cliques + post-VPSC polishing IP) |
+| **Order independence** | Only inside `with flow.batch()` | Within batch / layout passes | **Yes** (global network flow) | **Yes** (joint MILP + global post-VPSC label IP) |
+| **Works with manual `addNode(x, y)`** | **Yes** | **Yes** | Partial (compaction moves node coords) | **Yes** (fixed node coordinates + Benders IIS cuts) |
+| **Measured runtime ($10\text{–}30$ nodes)** | $\sim 2\text{ ms}$ | $\sim 3\text{–}8\text{ ms}$ | $\sim 5\text{–}15\text{ ms}$ | $\sim 120\text{–}950\text{ ms}$ typical (`1.5–2.5 s` on dense 30-edge meshes) |
 | **Dependencies** | `numpy` only | **`numpy` only** (shipped default) | `numpy` only | Optional `scipy>=1.9` (`svgflow[optimize]`) |
 
 ### Implementation Status & Empirical Results
 
-1. **Completed — Core 1D VPSC Engine & Independent Validator (Zero New Dependencies)**:
-   - Exact primal active-set 1D VPSC solver in [vpsc.py](../svgflow/vpsc.py) + default elbow port/corridor integration in [\_flow\_vpsc.py](../svgflow/_flow_vpsc.py).
+1. **Completed — Core 1D VPSC Engine, Bellman–Ford IIS Certificates & Independent Validator (Zero New Dependencies)**:
+   - Exact primal active-set 1D VPSC solver with positive-cycle / bound-chain IIS extraction in [vpsc.py](../svgflow/vpsc.py) + label-aware port/corridor integration in [\_flow\_vpsc.py](../svgflow/_flow_vpsc.py).
    - Solver-independent geometric validator and aesthetic metrics scoreboard in [flow\_validator.py](../svgflow/flow_validator.py), wired into all stress-test suites.
-2. **Completed — Optional Hybrid Path-MILP + VPSC Backend (`svgflow[optimize]`)**:
-   - Implemented in [\_flow\_milp.py](../svgflow/_flow_milp.py) and exposed on `Flow(..., solver="fast" | "milp", time_limit=5.0, mip_rel_gap=0.01, fallback=True)`, `Figure.subflow(..., solver=...)`, and `Slide.subflow(..., solver=...)` with lazy `scipy.optimize.milp` import and structured `flow.solver_diagnostics`.
+2. **Completed — Optional Hybrid Path-MILP + Logic-Based Benders VPSC Backend (`svgflow[optimize]`)**:
+   - Implemented in [\_flow\_milp.py](../svgflow/_flow_milp.py) (obstacle-bounded corridor & label-width packing, 1D straight-chord window cuts, RLT biclique crossing covers, convex face-crowding staircases, local IIS Benders cuts, and post-VPSC label polishing IP) and exposed on `Flow(..., solver="fast" | "milp", time_limit=5.0, mip_rel_gap=0.01, fallback=True)`, `Figure.subflow(..., solver=...)`, and `Slide.subflow(..., solver=...)`.
    - Verified head-to-head against `solver="fast"` with [flow\_validator.py](../svgflow/flow_validator.py):
-     - **14 adversarial stress diagrams** (`166` nodes, `201` elbow edges): `14/14` valid (`0` errors), crossings **`40` $\to$ `13` (`-67.5%`)**, bends **`213` $\to$ `163` (`-23.5%`)**, label-edge overlaps **`7` $\to$ `2` (`-71%`)**.
-     - **42 unseen seeded random/adversarial diagrams** (`318` nodes, `421` elbow edges): crossings **`138` $\to$ `70` (`-49.3%`)**, bends **`692` $\to$ `577` (`-16.6%`)**, straight arrows **`134` $\to$ `143`**, label-edge overlaps **`2` $\to$ `0`**, average HiGHS solve time `631 ms` (`41/42` proven optimal within `5.0 s`).
+     - **17 adversarial stress & architectural diagrams** (`187` nodes, `222` elbow edges): **`17/17` valid (`0` errors, `0` warnings)**, crossings **`40` $\to$ `14` (`-65.0%`)**, bends **`226` $\to$ `190` (`-15.9%`)**, label–other-edge overlaps **`6` $\to$ `0` (`-100%`)**, worst parallel separation **`10.5 px`**.
+     - **42 unseen seeded random/adversarial diagrams** (`318` nodes, `421` elbow edges): crossings **`138` $\to$ `70` (`-49.3%`)**, bends **`692` $\to$ `577` (`-16.6%`)**, straight arrows **`134` $\to$ `143`**, label–other-edge overlaps **`2` $\to$ `0` (`-100%`)**.
 
 ---
 

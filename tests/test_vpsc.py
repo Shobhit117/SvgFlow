@@ -154,8 +154,40 @@ class VpscErrorTests(unittest.TestCase):
             solve_vpsc([0.0], lower=[5.0], upper=[4.0])
 
     def test_inconsistent_equalities_are_infeasible(self):
-        with self.assertRaises(VpscInfeasibleError):
+        with self.assertRaises(VpscInfeasibleError) as ctx:
             solve_vpsc([0.0, 0.0, 0.0], None, [(0, 1, 2.0, True), (1, 2, 2.0, True), (0, 2, 5.0, True)])
+        self.assertEqual(set(ctx.exception.iis_constraints), {0, 1, 2})
+
+    def test_infeasibility_iis_certificates_localize_minimal_subset(self):
+        # 1. 3-cycle embedded inside a 6-variable graph with unrelated slack constraints:
+        #    constraints 1, 2, 3 form x1-x0>=5, x2-x1>=5, x0-x2>=5 (sum 0 >= 15); constraints 0 & 4 are harmless.
+        cons_cyc = [(3, 4, 2.0), (0, 1, 5.0), (1, 2, 5.0), (2, 0, 5.0), (4, 5, 3.0)]
+        with self.assertRaises(VpscInfeasibleError) as ctx_cyc:
+            solve_vpsc([0.0] * 6, None, cons_cyc)
+        self.assertEqual(set(ctx_cyc.exception.iis_constraints), {1, 2, 3})
+        self.assertIsNone(ctx_cyc.exception.iis_lower)
+        self.assertIsNone(ctx_cyc.exception.iis_upper)
+
+        # 2. Bound-overflow chain embedded inside unrelated variables:
+        #    lo[1]=0 --(c1: +10)--> v2 --(c3: +10)--> v3 <= hi[3]=15 (0 + 20 > 15); c0 and c2 are unrelated!
+        cons_bnd = [(0, 4, 3.0), (1, 2, 10.0), (4, 5, 3.0), (2, 3, 10.0)]
+        lo = [-100.0, 0.0, -100.0, -100.0, -100.0, -100.0]
+        hi = [100.0, 100.0, 100.0, 15.0, 100.0, 100.0]
+        with self.assertRaises(VpscInfeasibleError) as ctx_bnd:
+            solve_vpsc([0.0] * 6, None, cons_bnd, lower=lo, upper=hi)
+        self.assertEqual(ctx_bnd.exception.iis_constraints, (1, 3))
+        self.assertEqual(ctx_bnd.exception.iis_lower, 1)
+        self.assertEqual(ctx_bnd.exception.iis_upper, 3)
+
+        # 3. Direct inverted bounds on variable 2 + positive self-loop on constraint 1
+        with self.assertRaises(VpscInfeasibleError) as ctx_inv:
+            solve_vpsc([0.0, 0.0, 0.0], lower=[0.0, 0.0, 9.0], upper=[5.0, 5.0, 4.0])
+        self.assertEqual(ctx_inv.exception.iis_lower, 2)
+        self.assertEqual(ctx_inv.exception.iis_upper, 2)
+
+        with self.assertRaises(VpscInfeasibleError) as ctx_self:
+            solve_vpsc([0.0, 0.0], None, [(0, 1, 2.0), (1, 1, 3.0)])
+        self.assertEqual(ctx_self.exception.iis_constraints, (1,))
 
     def test_invalid_input(self):
         with self.assertRaises(ValueError):

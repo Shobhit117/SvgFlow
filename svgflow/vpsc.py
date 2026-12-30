@@ -55,7 +55,27 @@ class SeparationConstraint(NamedTuple):
 
 
 class VpscInfeasibleError(ValueError):
-    """Raised when no positions satisfy all separation constraints and bounds simultaneously."""
+    """Raised when no positions satisfy all separation constraints and bounds simultaneously.
+
+    Attributes:
+        iis_constraints: Tuple of input constraint indices forming an irreducible inconsistent
+            directed cycle or lower-to-upper bound chain.
+        iis_lower: Variable index whose lower bound anchors an infeasible bound chain, if any.
+        iis_upper: Variable index whose upper bound terminates an infeasible bound chain, if any.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        iis_constraints: Sequence[int] = (),
+        iis_lower: int | None = None,
+        iis_upper: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.iis_constraints: tuple[int, ...] = tuple(int(i) for i in iis_constraints)
+        self.iis_lower: int | None = None if iis_lower is None else int(iis_lower)
+        self.iis_upper: int | None = None if iis_upper is None else int(iis_upper)
 
 
 @dataclass(frozen=True)
@@ -134,21 +154,31 @@ def solve_vpsc(
     scale = max(1.0, max((float(v.max()) for v in finite_vals if v.size), default=1.0))
     eps = tol * scale
 
-    if np.any(lo == np.inf) or np.any(hi == -np.inf) or np.any(lo > hi + eps):
-        raise VpscInfeasibleError("some lower bound exceeds its upper bound")
+    bad_bounds = (lo == np.inf) | (hi == -np.inf) | (lo > hi + eps)
+    if np.any(bad_bounds):
+        v_bad = int(np.flatnonzero(bad_bounds)[0])
+        raise VpscInfeasibleError(
+            "some lower bound exceeds its upper bound",
+            iis_lower=v_bad,
+            iis_upper=v_bad,
+        )
     # Self-constraints x_i - x_i >= gap are either trivially satisfied or infeasible.
     self_loop = L == R
     if np.any(self_loop):
         bad = (G > eps) | (EQ & (np.abs(G) > eps))
         if np.any(self_loop & bad):
-            raise VpscInfeasibleError("a constraint relates a variable to itself with a nonzero gap")
+            c_bad = int(keep[np.flatnonzero(self_loop & bad)[0]])
+            raise VpscInfeasibleError(
+                "a constraint relates a variable to itself with a nonzero gap",
+                iis_constraints=(c_bad,),
+            )
         keep, L, R, G, EQ = keep[~self_loop], L[~self_loop], R[~self_loop], G[~self_loop], EQ[~self_loop]
 
     if n == 0:
         z = np.zeros(0)
         return VpscResult(z, np.zeros(user_m), z, z, np.zeros(user_m, dtype=bool), 0.0, 0)
 
-    x = _feasible_start(t0, lo, hi, L, R, G, EQ, eps, initial)
+    x = _feasible_start(t0, lo, hi, keep, L, R, G, EQ, eps, initial)
     lam_tol = tol * max(1.0, float(w.max()) * scale)
     solver = _BlockActiveSet(t0, w, lo, hi, L, R, G, EQ, x, eps, lam_tol)
     limit = int(max_iter) if max_iter is not None else 50 * (n + int(L.size)) + 100
@@ -233,8 +263,109 @@ def _parse_constraints(
 # --------------------------------------------------------------------------- #
 
 
+def _extract_positive_cycle(
+    n: int,
+    src: np.ndarray,
+    dst: np.ndarray,
+    wgt: np.ndarray,
+    arc_user: np.ndarray,
+) -> tuple[int, ...]:
+    """Return user constraint indices forming a positive-weight directed cycle via Bellman-Ford predecessors."""
+    dist = np.zeros(n, dtype=float)
+    pred_node = np.full(n, -1, dtype=np.intp)
+    pred_arc = np.full(n, -1, dtype=np.intp)
+    m_arcs = int(src.size)
+    last_v = -1
+    for _ in range(n + 1):
+        last_v = -1
+        for k in range(m_arcs):
+            u_k = int(src[k])
+            v_k = int(dst[k])
+            cand = dist[u_k] + float(wgt[k])
+            if cand > dist[v_k] + 1e-12:
+                dist[v_k] = cand
+                pred_node[v_k] = u_k
+                pred_arc[v_k] = int(arc_user[k])
+                last_v = v_k
+        if last_v == -1:
+            break
+    if last_v == -1:
+        return ()
+    cur = last_v
+    for _ in range(n):
+        nxt = int(pred_node[cur])
+        if nxt < 0:
+            break
+        cur = nxt
+    cycle_arcs: list[int] = []
+    seen_nodes: dict[int, int] = {}
+    v = cur
+    while v >= 0 and v not in seen_nodes:
+        seen_nodes[v] = len(cycle_arcs)
+        c_id = int(pred_arc[v])
+        if c_id >= 0:
+            cycle_arcs.append(c_id)
+        v = int(pred_node[v])
+    if v in seen_nodes:
+        cycle_arcs = cycle_arcs[seen_nodes[v] :]
+    cycle_arcs.reverse()
+    return tuple(dict.fromkeys(cycle_arcs))
+
+
+def _extract_bound_overflow_chain(
+    lo: np.ndarray,
+    hi: np.ndarray,
+    floor: float,
+    src: np.ndarray,
+    dst: np.ndarray,
+    wgt: np.ndarray,
+    arc_user: np.ndarray,
+    eps: float,
+) -> tuple[tuple[int, ...], int | None, int | None]:
+    """Return ``(iis_constraints, iis_lower, iis_upper)`` for an infeasible lower-to-upper bound path."""
+    n = int(lo.size)
+    dist = np.where(np.isfinite(lo), lo, floor).astype(float, copy=True)
+    pred_node = np.full(n, -1, dtype=np.intp)
+    pred_arc = np.full(n, -1, dtype=np.intp)
+    m_arcs = int(src.size)
+    for _ in range(n):
+        changed = False
+        for k in range(m_arcs):
+            u_k = int(src[k])
+            v_k = int(dst[k])
+            cand = dist[u_k] + float(wgt[k])
+            if cand > dist[v_k] + 1e-12:
+                dist[v_k] = cand
+                pred_node[v_k] = u_k
+                pred_arc[v_k] = int(arc_user[k])
+                changed = True
+        if not changed:
+            break
+    over = np.flatnonzero(dist > hi + eps)
+    if over.size == 0:
+        return ((), None, None)
+    w_end = int(over[int(np.argmax(dist[over] - hi[over]))])
+    chain_arcs: list[int] = []
+    seen_v: set[int] = set()
+    v = w_end
+    while pred_node[v] >= 0 and v not in seen_v:
+        seen_v.add(v)
+        c_id = int(pred_arc[v])
+        if c_id >= 0:
+            chain_arcs.append(c_id)
+        v = int(pred_node[v])
+    chain_arcs.reverse()
+    u_start = v if np.isfinite(lo[v]) else None
+    return (tuple(dict.fromkeys(chain_arcs)), u_start, w_end)
+
+
 def _closure(
-    x: np.ndarray, src: np.ndarray, dst: np.ndarray, wgt: np.ndarray, eps: float
+    x: np.ndarray,
+    src: np.ndarray,
+    dst: np.ndarray,
+    wgt: np.ndarray,
+    arc_user: np.ndarray,
+    eps: float,
 ) -> np.ndarray:
     """Push ``x`` right until ``x[dst] >= x[src] + wgt`` holds (Bellman-Ford longest-path closure)."""
     x = x.copy()
@@ -246,7 +377,11 @@ def _closure(
         if not np.any(new > x + eps):
             return new
         x = new
-    raise VpscInfeasibleError("separation constraints contain a positive-length cycle")
+    cyc = _extract_positive_cycle(int(x.size), src, dst, wgt, arc_user)
+    raise VpscInfeasibleError(
+        "separation constraints contain a positive-length cycle",
+        iis_constraints=cyc,
+    )
 
 
 def _is_feasible(
@@ -265,7 +400,7 @@ def _is_feasible(
 
 def _feasible_start(
     t0: np.ndarray, lo: np.ndarray, hi: np.ndarray,
-    L: np.ndarray, R: np.ndarray, G: np.ndarray, EQ: np.ndarray,
+    keep: np.ndarray, L: np.ndarray, R: np.ndarray, G: np.ndarray, EQ: np.ndarray,
     eps: float, initial: Any,
 ) -> np.ndarray:
     """Return a feasible point (warm start, clipped-ideal closure, or least feasible solution)."""
@@ -276,16 +411,23 @@ def _feasible_start(
     src = np.concatenate([L, R[EQ]])
     dst = np.concatenate([R, L[EQ]])
     wgt = np.concatenate([G, -G[EQ]])
-    x = _closure(np.clip(t0, lo, hi), src, dst, wgt, eps)
+    arc_user = np.concatenate([keep, keep[EQ]])
+    x = _closure(np.clip(t0, lo, hi), src, dst, wgt, arc_user, eps)
     if np.all(x <= hi + eps):
         return x
     # Least feasible solution: every variable starts at its lower bound (or a floor so low that it
     # can never be the reason an upper bound is exceeded), then propagates along the constraints.
     finite = [t0, lo[np.isfinite(lo)], hi[np.isfinite(hi)]]
     floor = min(float(v.min()) for v in finite if v.size) - float(np.abs(G).sum()) - 1.0
-    x = _closure(np.where(np.isfinite(lo), lo, floor), src, dst, wgt, eps)
+    x = _closure(np.where(np.isfinite(lo), lo, floor), src, dst, wgt, arc_user, eps)
     if np.any(x > hi + eps):
-        raise VpscInfeasibleError("separation constraints cannot fit within the given bounds")
+        chain_c, u_lo, w_hi = _extract_bound_overflow_chain(lo, hi, floor, src, dst, wgt, arc_user, eps)
+        raise VpscInfeasibleError(
+            "separation constraints cannot fit within the given bounds",
+            iis_constraints=chain_c,
+            iis_lower=u_lo,
+            iis_upper=w_hi,
+        )
     return x
 
 

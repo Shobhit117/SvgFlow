@@ -3033,22 +3033,26 @@ class Flow(Canvas):
 
         placed_tb: tuple[float, float, float, float] | None = None
         if label is not None:
-            gap = float(text_size) * float(self.style.label_gap) + float(thickness) / 2.0
-            eff_lbl, lx, ly, anchor, baseline, tex_base, tb = self._selectBestElbowLabel(
-                points,
-                label_segment,
-                node1,
-                node2,
-                label,
-                text_size,
-                text_style,
-                latex,
-                gap,
-                all_edge_segs=all_edge_segs,
-                edge_idx=int(rec["idx"]),
-                prior_label_boxes=prior_label_boxes,
-                milp_hint=rec.get("_milp_label_hint"),
-            )
+            milp_placed = rec.get("_milp_placed_label")
+            if milp_placed is not None and rec.get("_milp_placed_pts") == points:
+                eff_lbl, lx, ly, anchor, baseline, tex_base, tb = milp_placed
+            else:
+                gap = float(text_size) * float(self.style.label_gap) + float(thickness) / 2.0
+                eff_lbl, lx, ly, anchor, baseline, tex_base, tb = self._selectBestElbowLabel(
+                    points,
+                    label_segment,
+                    node1,
+                    node2,
+                    label,
+                    text_size,
+                    text_style,
+                    latex,
+                    gap,
+                    all_edge_segs=all_edge_segs,
+                    edge_idx=int(rec["idx"]),
+                    prior_label_boxes=prior_label_boxes,
+                    milp_hint=rec.get("_milp_label_hint"),
+                )
             lbl_idx = len(self.contents)
             if latex:
                 self.addLaTeX(eff_lbl, lx, ly, scale=text_size / 16, baseline=tex_base, anchor=anchor, color=text_color)
@@ -3263,6 +3267,9 @@ class Flow(Canvas):
                 r["content_end"] = end_pos
             r.pop("cached_emitted", None)
             r.pop("_milp_label_hint", None)
+            r.pop("_milp_placed_label", None)
+            r.pop("_milp_placed_pts", None)
+            r.pop("_vpsc_label_spec", None)
 
         if self.solver == "milp":
             for idx_e, r in enumerate(all_records):

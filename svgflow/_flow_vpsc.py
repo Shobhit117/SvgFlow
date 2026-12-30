@@ -256,12 +256,112 @@ def _straight_clear(flow: Flow, info: dict[tuple[int, str], dict[str, Any]], idx
     return not flow._routeHitsObstacles([q1, q2], a["node"], b["node"], clearance, ())
 
 
+def extract_port_slot_iis(
+    flow: Flow,
+    slot_map: dict[tuple[int, str], tuple[int, int]],
+    desired_straight: set[int],
+) -> set[int] | None:
+    """Check whether ``desired_straight`` chords are jointly slot-feasible; return conflicting IIS edges if not."""
+    if not desired_straight:
+        return None
+    info: dict[tuple[int, str], dict[str, Any]] = {}
+    faces: dict[tuple[str, str], list[tuple[int, int, str]]] = {}
+    for rec in flow._elbow_records:
+        if rec["params"]["waypoints"] or not rec.get("auto_ports", False):
+            continue
+        idx = int(rec["idx"])
+        for side, nid, port in (("from", rec["node1"], rec["from_port"]), ("to", rec["node2"], rec["to_port"])):
+            s_idx, s_cnt = slot_map.get((idx, side), (0, 1))
+            ax = 1 if port in ("E", "W") else 0
+            t_slot, lo, hi, w = _endpoint_spec(flow, nid, port, s_idx, s_cnt)
+            info[(idx, side)] = {
+                "node": nid, "port": port, "ax": ax, "t": t_slot, "lo": lo, "hi": hi,
+                "w": w, "stub": float(rec["params"]["stub"]),
+            }
+            faces.setdefault((nid, port), []).append((s_idx, idx, side))
+
+    eff_shared = {i for i in desired_straight if (i, "from") in info and (i, "to") in info}
+    if not eff_shared:
+        return None
+
+    var_of: dict[tuple[int, str], int] = {}
+    var_edge: list[int] = []
+    desired: list[float] = []
+    weights: list[float] = []
+    lower: list[float] = []
+    upper: list[float] = []
+    for key, inf in info.items():
+        idx, _ = key
+        if key in var_of:
+            continue
+        if idx in eff_shared:
+            a, b = info[(idx, "from")], info[(idx, "to")]
+            w = a["w"] + b["w"]
+            var_of[(idx, "from")] = var_of[(idx, "to")] = len(desired)
+            var_edge.append(idx)
+            desired.append((a["w"] * a["t"] + b["w"] * b["t"]) / w)
+            weights.append(w)
+            lower.append(max(a["lo"], b["lo"]))
+            upper.append(min(a["hi"], b["hi"]))
+        else:
+            var_of[key] = len(desired)
+            var_edge.append(idx)
+            desired.append(inf["t"])
+            weights.append(inf["w"])
+            lower.append(inf["lo"])
+            upper.append(inf["hi"])
+
+    constraints: list[tuple[int, int, float]] = []
+    con_edges: list[tuple[int, int]] = []
+    for entries in faces.values():
+        if len(entries) < 2:
+            continue
+        entries = sorted(entries)
+        first = info[(entries[0][1], entries[0][2])]
+        width = first["hi"] - first["lo"]
+        sep = min(PORT_MIN_SEP, width / (len(entries) - 1))
+        for (_, ia, sa), (_, ib, sb) in zip(entries[:-1], entries[1:]):
+            constraints.append((var_of[(ia, sa)], var_of[(ib, sb)], sep))
+            con_edges.append((ia, ib))
+
+    try:
+        res = solve_vpsc(desired, weights, constraints, lower=lower, upper=upper)
+    except VpscInfeasibleError as err:
+        iis_e: set[int] = set()
+        for c_id in err.iis_constraints:
+            if 0 <= c_id < len(con_edges):
+                ea, eb = con_edges[c_id]
+                iis_e.add(ea)
+                iis_e.add(eb)
+        if err.iis_lower is not None and 0 <= err.iis_lower < len(var_edge):
+            iis_e.add(var_edge[err.iis_lower])
+        if err.iis_upper is not None and 0 <= err.iis_upper < len(var_edge):
+            iis_e.add(var_edge[err.iis_upper])
+        return iis_e if iis_e else set(eff_shared)
+
+    t_vals = {key: float(res.positions[v]) for key, v in var_of.items()}
+    for i in sorted(eff_shared):
+        if not _straight_clear(flow, info, i, t_vals):
+            a, b = info[(i, "from")], info[(i, "to")]
+            rel_e = {i}
+            for _, e_f, _ in faces.get((a["node"], a["port"]), ()):
+                rel_e.add(e_f)
+            for _, e_t, _ in faces.get((b["node"], b["port"]), ()):
+                rel_e.add(e_t)
+            return rel_e
+    return None
+
+
 # --------------------------------------------------------------------------- #
 # 2. Corridor nudging
 # --------------------------------------------------------------------------- #
 
 
-def _nudge_corridors(flow: Flow) -> dict[int, list[Point]]:
+def _nudge_corridors(
+    flow: Flow,
+    *,
+    iis_out: list[tuple[set[int], set[int], bool]] | None = None,
+) -> dict[int, list[Point]]:
     """Separate parallel interior segments with one X and one Y VPSC solve; return final points per edge."""
     paths: dict[int, list[list[float]]] = {}
     movable: set[int] = set()
@@ -277,7 +377,7 @@ def _nudge_corridors(flow: Flow) -> dict[int, list[Point]]:
         sep = max(10.0, 0.7 * chan)
         boxes = {nid: flow._nodeBBox(nid, pad=0.0) for nid in flow.nodes}
         for axis in (0, 1):
-            _nudge_axis(flow, paths, movable, axis, sep, boxes)
+            _nudge_axis(flow, paths, movable, axis, sep, boxes, iis_out=iis_out)
     return {idx: flow._simplifyPath([(p[0], p[1]) for p in pts]) for idx, pts in paths.items()}
 
 
@@ -288,6 +388,8 @@ def _nudge_axis(
     axis: int,
     sep: float,
     boxes: dict[str, tuple[float, float, float, float]],
+    *,
+    iis_out: list[tuple[set[int], set[int], bool]] | None = None,
 ) -> None:
     """Nudge segments of constant coordinate ``axis`` (0: vertical segments' x, 1: horizontal segments' y)."""
     c, e = axis, 1 - axis
@@ -311,17 +413,31 @@ def _nudge_axis(
     k = len(segs)
     lower = [float("-inf")] * k
     upper = [float("inf")] * k
+    lbl_lower = [float("-inf")] * k
+    lbl_upper = [float("inf")] * k
     order_cons: list[tuple[int, int, float]] = []
-    fixed_seps: list[tuple[int, float, int]] = []
+    fixed_seps: list[tuple[int, float, int, float, int]] = []
     recs = flow._elbow_records
     extra_boxes: dict[int, list[tuple[float, float, float, float]]] = {}
+    static_lbl_boxes = [
+        (float(b[0]) - 2.0, float(b[1]) - 2.0, float(b[2]) + 2.0, float(b[3]) + 2.0)
+        for b in getattr(flow, "_static_label_boxes", ())
+    ]
 
-    def bound_away(v: int, x: float, other: float, want: float) -> None:
+    # Optional per-segment side-attached label geometry supplied by the MILP backend:
+    # maps variable index v -> (side_sgn in {-1, +1}, transverse_extent, span_lo, span_hi)
+    seg_lbl: dict[int, tuple[int, float, float, float]] = {}
+    for v_i, (_, _, _, idx_s, seg_i) in enumerate(segs):
+        spec = recs[idx_s].get("_vpsc_label_spec")
+        if spec is not None and int(spec[0]) == seg_i and int(spec[1]) == axis and int(spec[2]) in (-1, 1):
+            seg_lbl[v_i] = (int(spec[2]), float(spec[3]), float(spec[4]), float(spec[5]))
+
+    def bound_away(v: int, x: float, other: float, want: float, lo_arr: list[float], hi_arr: list[float]) -> None:
         """Keep variable ``v`` (currently at ``x``) on its side of ``other``, at least ``min(want, now)`` away."""
         if other <= x:
-            lower[v] = max(lower[v], other + min(want, x - other))
+            lo_arr[v] = max(lo_arr[v], other + min(want, x - other))
         else:
-            upper[v] = min(upper[v], other - min(want, other - x))
+            hi_arr[v] = min(hi_arr[v], other - min(want, other - x))
 
     for v, (x, e0, e1, idx, i) in enumerate(segs):
         rec = recs[idx]
@@ -335,35 +451,57 @@ def _nudge_axis(
                     probe_pts=((pts[0][0], pts[0][1]), (pts[-1][0], pts[-1][1])),
                 )
             obstacles.extend(extra_boxes[idx])
+        lbl_info = seg_lbl.get(v)
         for box in obstacles:
             b_c0, b_c1 = (box[0], box[2]) if c == 0 else (box[1], box[3])
             b_e0, b_e1 = (box[1], box[3]) if c == 0 else (box[0], box[2])
             if b_e1 < e0 or b_e0 > e1:
                 continue
             if b_c1 <= x + 1e-6:
-                bound_away(v, x, b_c1, clr)
+                bound_away(v, x, b_c1, clr, lower, upper)
+                if lbl_info is not None and lbl_info[0] == -1 and b_e1 >= lbl_info[2] and b_e0 <= lbl_info[3]:
+                    bound_away(v, x, b_c1, max(clr, lbl_info[1] + 2.5), lbl_lower, lbl_upper)
             elif b_c0 >= x - 1e-6:
-                bound_away(v, x, b_c0, clr)
+                bound_away(v, x, b_c0, clr, lower, upper)
+                if lbl_info is not None and lbl_info[0] == 1 and b_e1 >= lbl_info[2] and b_e0 <= lbl_info[3]:
+                    bound_away(v, x, b_c0, max(clr, lbl_info[1] + 2.5), lbl_lower, lbl_upper)
             else:  # already inside a (padded) obstacle footprint: do not move
                 lower[v] = max(lower[v], x)
                 upper[v] = min(upper[v], x)
+        for sbox in static_lbl_boxes:
+            sb_c0, sb_c1 = (sbox[0], sbox[2]) if c == 0 else (sbox[1], sbox[3])
+            sb_e0, sb_e1 = (sbox[1], sbox[3]) if c == 0 else (sbox[0], sbox[2])
+            if sb_e1 < e0 or sb_e0 > e1:
+                continue
+            if sb_c1 <= x + 1e-6:
+                bound_away(v, x, sb_c1, 2.5, lbl_lower, lbl_upper)
+            elif sb_c0 >= x - 1e-6:
+                bound_away(v, x, sb_c0, 2.5, lbl_lower, lbl_upper)
         # Neighbouring bends: the perpendicular legs on both sides must never flip direction.
         pts = paths[idx]
-        n = len(pts)
         for j, other_pt in ((i - 2, pts[i - 1]), (i + 2, pts[i + 2])):
             other = other_pt[c]
             ml = min(MIN_LEG, abs(x - other))
             ov = var_of.get((idx, j))
             if ov is None:
-                bound_away(v, x, other, MIN_LEG)
+                bound_away(v, x, other, MIN_LEG, lower, upper)
             elif j > i:
                 order_cons.append((v, ov, ml) if x < other else (ov, v, ml))
         # Fixed parallel segments that overlap this one's extent: push away to full sep when room permits.
         for fx, f0, f1, fidx, fi in fixed:
             if min(e1, f1) - max(e0, f0) <= 0.5 or (fidx == idx and abs(fi - i) == 2):
                 continue
-            fixed_seps.append((v, fx, 1 if fx <= x else -1))
+            sgn_f = 1 if fx <= x else -1
+            lbl_extra = 0.0
+            if lbl_info is not None:
+                # sgn_f == 1 means fixed seg is below/left of v (side -1 of v); sgn_f == -1 means above/right (side +1)
+                if (sgn_f == 1 and lbl_info[0] == -1) or (sgn_f == -1 and lbl_info[0] == 1):
+                    if min(f1, lbl_info[3]) - max(f0, lbl_info[2]) > 0.0:
+                        lbl_extra = max(0.0, lbl_info[1] + 2.5 - sep)
+            fixed_seps.append((v, fx, sgn_f, lbl_extra, fidx))
         lower[v], upper[v] = min(lower[v], x), max(upper[v], x)
+        lbl_lower[v] = max(lower[v], min(lbl_lower[v], x))
+        lbl_upper[v] = min(upper[v], max(lbl_upper[v], x))
 
     def _collinear_side_pref(ia: int, sa: int, a0: float, a1: float, ib: int, sb: int, b0: float, b1: float) -> int:
         """Return < 0 if segment ``(ia, sa)`` should sit below/left of ``(ib, sb)`` to avoid crossings, > 0 if above/right."""
@@ -442,20 +580,118 @@ def _nudge_axis(
             adj.setdefault(left_v, set()).add(right_v)
             order_cons.append((left_v, right_v, sep))
 
+    def _pair_label_gap(left_v: int, right_v: int) -> float:
+        """Return desired label-clearing transverse gap when ``left_v`` sits before ``right_v``."""
+        want_g = sep
+        _, a0, a1, _, _ = segs[left_v]
+        _, b0, b1, _, _ = segs[right_v]
+        la = seg_lbl.get(left_v)
+        lb = seg_lbl.get(right_v)
+        if la is not None and la[0] == 1 and min(la[3], b1) - max(la[2], b0) > 0.0:
+            want_g = max(want_g, la[1] + 3.0)
+        if lb is not None and lb[0] == -1 and min(lb[3], a1) - max(lb[2], a0) > 0.0:
+            want_g = max(want_g, lb[1] + 3.0)
+        if (
+            la is not None
+            and lb is not None
+            and la[0] == 1
+            and lb[0] == -1
+            and min(la[3], lb[3]) - max(la[2], lb[2]) > -2.0
+        ):
+            want_g = max(want_g, la[1] + lb[1] + 3.5)
+        return want_g
+
+    has_lbl_guidance = bool(seg_lbl or static_lbl_boxes)
+    trial_modes: list[tuple[bool, float]] = [(True, 1.0)] if has_lbl_guidance else []
+    trial_modes.extend([(False, 1.0), (False, 0.6), (False, 0.0)])
+
     desired = [s[0] for s in segs]
-    for scale in (1.0, 0.6, 0.0):
-        lo_try = list(lower)
-        hi_try = list(upper)
-        if scale > 0.0:
-            for v_f, fx, sgn in fixed_seps:
+    for use_lbl, scale in trial_modes:
+        lo_try = list(lbl_lower if use_lbl else lower)
+        hi_try = list(lbl_upper if use_lbl else upper)
+        fx_src_below: dict[int, int] = {}
+        fx_src_above: dict[int, int] = {}
+        if scale > 0.0 and fixed_seps:
+            by_v_below: dict[int, float] = {}
+            by_v_above: dict[int, float] = {}
+            req_below: dict[int, float] = {}
+            req_above: dict[int, float] = {}
+            for v_f, fx, sgn, l_ext, fidx_src in fixed_seps:
+                eff_gap = sep * scale + (l_ext if use_lbl else 0.0)
                 if sgn > 0:
-                    lo_try[v_f] = max(lo_try[v_f], min(hi_try[v_f], fx + sep * scale))
+                    want_lo = fx + eff_gap
+                    if v_f not in req_below or want_lo > req_below[v_f]:
+                        req_below[v_f] = want_lo
+                        by_v_below[v_f] = fx
+                        if fidx_src >= 0:
+                            fx_src_below[v_f] = fidx_src
                 else:
-                    hi_try[v_f] = min(hi_try[v_f], max(lo_try[v_f], fx - sep * scale))
-        cons = [(a, b, g if g != sep else sep * scale) for a, b, g in order_cons]
+                    want_hi = fx - eff_gap
+                    if v_f not in req_above or want_hi < req_above[v_f]:
+                        req_above[v_f] = want_hi
+                        by_v_above[v_f] = fx
+                        if fidx_src >= 0:
+                            fx_src_above[v_f] = fidx_src
+            for v_f in set(req_below) | set(req_above):
+                has_lo = v_f in req_below
+                has_hi = v_f in req_above
+                if has_lo and has_hi:
+                    w_lo, w_hi = req_below[v_f], req_above[v_f]
+                    if w_lo <= w_hi:
+                        lo_try[v_f] = max(lo_try[v_f], min(hi_try[v_f], w_lo))
+                        hi_try[v_f] = min(hi_try[v_f], max(lo_try[v_f], w_hi))
+                    else:
+                        # Tightly sandwiched between two fixed segments: center symmetrically
+                        # rather than letting sequential bound clamping shove v_f into the second wall!
+                        mid_fx = 0.5 * (by_v_below[v_f] + by_v_above[v_f])
+                        clamped_mid = min(hi_try[v_f], max(lo_try[v_f], mid_fx))
+                        lo_try[v_f] = clamped_mid
+                        hi_try[v_f] = clamped_mid
+                elif has_lo:
+                    lo_try[v_f] = max(lo_try[v_f], min(hi_try[v_f], req_below[v_f]))
+                else:
+                    hi_try[v_f] = min(hi_try[v_f], max(lo_try[v_f], req_above[v_f]))
+
+        if use_lbl:
+            cons = [(a, b, (_pair_label_gap(a, b) if g == sep else g)) for a, b, g in order_cons]
+        else:
+            cons = [(a, b, (g if g != sep else sep * scale)) for a, b, g in order_cons]
         try:
             res = solve_vpsc(desired, None, cons, lower=lo_try, upper=hi_try)
-        except VpscInfeasibleError:
+        except VpscInfeasibleError as err:
+            if iis_out is not None and abs(scale - 1.0) <= 1e-9:
+                rt_edges: set[int] = set()
+                lbl_edges: set[int] = set()
+                for c_id in err.iis_constraints:
+                    if 0 <= c_id < len(cons):
+                        va_i, vb_i, gap_i = cons[c_id]
+                        ea_i, eb_i = segs[va_i][3], segs[vb_i][3]
+                        rt_edges.add(ea_i)
+                        rt_edges.add(eb_i)
+                        if use_lbl and gap_i > sep + 1e-6:
+                            if va_i in seg_lbl and seg_lbl[va_i][0] == 1:
+                                lbl_edges.add(ea_i)
+                            if vb_i in seg_lbl and seg_lbl[vb_i][0] == -1:
+                                lbl_edges.add(eb_i)
+                if err.iis_lower is not None and 0 <= err.iis_lower < k:
+                    v_lo = err.iis_lower
+                    e_lo = segs[v_lo][3]
+                    rt_edges.add(e_lo)
+                    if v_lo in fx_src_below:
+                        rt_edges.add(fx_src_below[v_lo])
+                    if use_lbl and v_lo in seg_lbl and seg_lbl[v_lo][0] == -1 and lbl_lower[v_lo] > lower[v_lo] + 1e-6:
+                        lbl_edges.add(e_lo)
+                if err.iis_upper is not None and 0 <= err.iis_upper < k:
+                    v_hi = err.iis_upper
+                    e_hi = segs[v_hi][3]
+                    rt_edges.add(e_hi)
+                    if v_hi in fx_src_above:
+                        rt_edges.add(fx_src_above[v_hi])
+                    if use_lbl and v_hi in seg_lbl and seg_lbl[v_hi][0] == 1 and lbl_upper[v_hi] < upper[v_hi] - 1e-6:
+                        lbl_edges.add(e_hi)
+                rt_edges -= lbl_edges
+                if len(rt_edges) + len(lbl_edges) >= 1:
+                    iis_out.append((rt_edges, lbl_edges, use_lbl))
             continue
         for v, (_, _, _, idx, i) in enumerate(segs):
             pts = paths[idx]
